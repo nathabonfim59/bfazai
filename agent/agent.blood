@@ -30,6 +30,8 @@ pub struct Config {
     pub model: str = ""
     pub effort: str = ""
     pub past: Vec<Past> = []
+    /// The browser extension is connected.
+    pub browser: bool = false
 }
 
 /// What a turn reports.
@@ -91,7 +93,7 @@ fn args(c: Config) -> Vec<str> {
         "--mcp-config", mcp,
         "--allowedTools", "mcp__bfazai__*",
         "--permission-mode", "default",
-        "--append-system-prompt", PROMPT.trim(),
+        "--append-system-prompt", prompt(c.browser),
         "--no-session-persistence",
     ]
     if c.model != "" { for x in ["--model", c.model.clone()] { a.push(x.clone()) } }

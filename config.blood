@@ -33,7 +33,7 @@ pub struct Settings {
     pub speak_replies: bool = false
 }
 
-fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
+pub fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
     let dir: str = std.sys.Env.var(xdg) ?? ""
     if dir.starts_with("/") { dir } else { "${std.sys.Env.var("HOME") ?? ""}/$fallback" }
 }

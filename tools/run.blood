@@ -45,6 +45,7 @@ pub fn Job.watch(j: Job, mut fds: Vec<bfazai.sys.PollFd>) {
 /// Stops a job where it is. Held keys and buttons are the caller's to release.
 pub fn Tools.stop(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job) -> bool needs { bfazai.sys.Sys, std.sys.Clock } {
     if j.work is .Input { .. } { hud.pass_through(false) }
+    if j.command != "" { t.browser.leave(j.command, std.sys.Clock.now()) }
     let ok: bool = true
     if j.child is .Some(c) {
         ok = c.kill_group()
@@ -117,6 +118,23 @@ fn step(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<R
         .Clear(id) => {
             hud.clear(id)
             .Some(Reply { text: if id == "" { "Cleared all annotations." } else { "Cleared annotation $id." } })
+        },
+        .Browser { name, method, args, connection, acts } => {
+            if !j.started {
+                j.command = t.browser.start(connection, method, args, acts, now, std.sys.Clock.wall().ns) catch { bfazai.Fail { msg } => fail browser_fail(name, msg) }
+                j.started = true
+            }
+            let got: Option<Result<str, str>> = t.browser.result(j.command)
+            let .Some(r) = got else {
+                // The bridge says when there is something new; this is only a backstop.
+                j.due = now + 20 * bfazai.MS
+                return .None
+            }
+            j.command = ""
+            match r {
+                .Ok(json) => .Some(browser_reply(name, method, json)?),
+                .Err(e) => fail browser_fail(name, e),
+            }
         },
         .Wait { ns, done } => {
             if !j.started {

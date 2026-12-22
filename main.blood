@@ -15,6 +15,7 @@ usage: bfazai [command]
   ctl yolo on|off|toggle  toggle approvals between yolo (ask for nothing) and the default
   ctl status        print the current state as JSON
   mcp               MCP stdio server for Claude (bfazai starts it)
+  browser install [chrome|chromium|helium|brave|all]  connect the browser extension
   doctor            check the setup and print fixes
   version
 """
@@ -38,6 +39,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, 
     match first {
         "ctl" => ctl(rest)?,
         "mcp" => bfazai.mcp.serve()?,
+        "browser" => browser(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
         "doctor" => {
             let n: u64 = bfazai.doctor.run()?
@@ -50,10 +52,21 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, 
         "--help" => std.sys.Stdio.write_out(USAGE)?,
         "daemon" => bfazai.daemon.run(daemon_options(rest)?)?,
         _ => {
+            if first.starts_with("chrome-extension://") {
+                bfazai.browser.host(first)?
+                return
+            }
             if first != "" && !first.starts_with("-") { fail Fail { msg: "unknown command ${quote(first)}\n\n$USAGE" } }
             bfazai.daemon.run(daemon_options(args)?)?
         },
     }
+}
+
+fn browser(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.sys.IoError } {
+    if args.is_empty() || args.len() > 2 || args[0] != "install" { fail Fail { msg: "usage: bfazai browser install [chrome|chromium|helium|brave|all]" } }
+    for p in bfazai.browser.install(if args.len() == 2 { args[1] } else { "all" })? { std.sys.Stdio.write_out("wrote $p\n")? }
+    let dir: str = bfazai.browser.extension_dir()
+    std.sys.Stdio.write_out("Now open chrome://extensions, turn on Developer mode, choose \"Load unpacked\" and pick ${if dir == "" { "the extension folder" } else { dir }}\n")?
 }
 
 fn daemon_options(args: Vec<str>) -> bfazai.daemon.Options fails { Fail } {

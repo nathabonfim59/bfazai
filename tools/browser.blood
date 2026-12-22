@@ -1,0 +1,148 @@
+/// The browser tools: checked commands for the page in the connected browser profile.
+namespace bfazai.tools
+
+const PAGE_TEXT_MAX: u64 = 65536
+const TAB_IMAGE_MAX: u64 = 5242880
+const TAB_EDGE_MAX: u64 = 8000
+const TAB_NOTICE: str = "This image is the active browser tab, not a desktop screenshot: its pixels are not desktop coordinates and cannot be used with desktop pointer tools."
+const PAGE_KEYS: [str; 16] = [
+    "enter", "space", "spacebar", "escape", "esc", "backspace", "delete", "arrowup", "arrowdown", "arrowleft", "arrowright",
+    "home", "end", "pageup", "pagedown", " ",
+]
+
+fn browser_fail(name: str, why: str) -> bfazai.Fail {
+    bfazai.Fail { msg: if why == bfazai.browser.GONE { why.clone() } else { "tools: $name: $why" } }
+}
+
+fn wrong_arg(name: str, why: str) -> bfazai.Fail { bfazai.Fail { msg: "tools: $name: $why" } }
+
+/// Text for the page: at most `max` bytes and nothing a browser would cut at.
+fn page_text(name: str, a: std.json.Value, key: str, max: u64) -> str fails { bfazai.Fail } {
+    let s: str = str_arg(a, key)
+    if s.len() > max { fail wrong_arg(name, "\"$key\" is longer than $max bytes") }
+    if s.contains("\0") { fail wrong_arg(name, "\"$key\" must not contain NUL bytes") }
+    s
+}
+
+/// The snapshot and ref a call names, checked; both or neither.
+fn page_ref(name: str, a: std.json.Value) -> Option<(str, str)> fails { bfazai.Fail } {
+    if has(a, "snapshot_id") != has(a, "ref") { fail wrong_arg(name, "snapshot_id and ref are required together") }
+    if !has(a, "ref") { return .None }
+    let id: str = page_text(name, a, "snapshot_id", 128)?
+    if id == "" || one_line(id) != id { fail wrong_arg(name, "\"snapshot_id\" must be the id from browser_snapshot") }
+    let r: str = str_arg(a, "ref")
+    let ok: bool = r.starts_with("@e") && r.len() > 2 && r.len() <= 32 && r.byte(2) != '0'
+    for i in 2..std.num.max(r.len(), 2) { if r.byte(i) < '0' || r.byte(i) > '9' { ok = false } }
+    if !ok { fail wrong_arg(name, "\"ref\" must be an element ref like \"@e1\" from browser_snapshot") }
+    .Some((id, r))
+}
+
+fn browser_call(t: Tools, name: str, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
+    let method: str = name.replace("browser_", "")
+    let tab: i32 = int_arg(a, "tab_id")
+    let o: bfazai.Obj = bfazai.obj()
+    let (id, r) = page_ref(name, a)? ?? ("", "")
+    if id != "" {
+        o.text("snapshot_id", id)
+        o.text("ref", r)
+    }
+    if has(a, "tab_id") { o.raw("tab_id", "$tab") }
+    let url: str = ""
+    let host: str = ""
+    if has(a, "url") {
+        url = str_arg(a, "url").trim()
+        host = url_host(url, name, 4096)?
+        o.text("url", url)
+    }
+    let at: str = "$r in snapshot $id"
+    let (verb, target, detail) = match method {
+        "tabs" => ("", "Listing browser tabs", "list browser tabs"),
+        "snapshot" => ("", "Reading the browser page", "read a browser snapshot of the active tab"),
+        "screenshot" => ("", "Looking at the browser tab", "capture the active browser tab"),
+        "text" => ("", "Reading text in the browser", if id == "" { "read text of the active browser tab" } else { "read text of $at" }),
+        "activate" => ("Activating", "tab $tab", "activate browser tab $tab"),
+        "close" => ("Closing", "tab $tab", "close browser tab $tab"),
+        "open" => ("Opening", host, "open $url in a new browser tab"),
+        "navigate" => ("Navigating", host, "navigate browser tab $tab to $url"),
+        "click" => ("Clicking", r, "click $at"),
+        "fill" => {
+            let s: str = page_text(name, a, "text", 10000)?
+            o.text("text", s)
+            ("Filling", r, "fill $at with ${std.text.char_count(s)} characters: ${bfazai.quote(s)}")
+        },
+        "select" => {
+            let s: str = page_text(name, a, "value", 1000)?
+            o.text("value", s)
+            ("Selecting", r, "select option ${bfazai.quote(s)} for $at")
+        },
+        "press" => {
+            let k: str = str_arg(a, "key")
+            let low: str = if k == " " { k.clone() } else { std.text.ascii_lower_str(k.trim()) }
+            if !PAGE_KEYS.any({ x => x == low }) {
+                fail wrong_arg(name, "\"key\" must be a supported control key (Enter, Space, Escape, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown), got ${bfazai.quote(bfazai.clip(k, 32))}")
+            }
+            o.text("key", k)
+            ("Pressing", k, "press key ${bfazai.quote(k)} on $at")
+        },
+        "scroll" => {
+            let way: str = str_arg(a, "direction")
+            let px: i32 = int_arg(a, "pixels")
+            if !["up", "down", "left", "right"].any({ x => x == way }) { fail wrong_arg(name, "\"direction\" must be up, down, left or right, got ${bfazai.quote(way)}") }
+            if px < 1 || px > 10000 { fail wrong_arg(name, "\"pixels\" must be 1 to 10000, got $px") }
+            o.text("direction", way)
+            o.raw("pixels", "$px")
+            ("Scrolling", r, "scroll $r $way by $px pixels in snapshot $id")
+        },
+        _ => ("", "Waiting in the browser", wait_for(name, a, tab, url, mut o)?),
+    }
+    if t.browser.connection() == "" { fail bfazai.Fail { msg: bfazai.browser.GONE.clone() } }
+    let label: str = str_arg(a, "label")
+    let title: str = if verb == "" { target } else { "$verb “${bfazai.clip(one_line(if label != "" { label } else { target }), 40)}” in the browser" }
+    Prepared {
+        tool: name.clone(),
+        title,
+        detail: with_detail(detail, a),
+        mutates: verb != "",
+        work: .Browser { name: name.clone(), method, args: o.end(), connection: t.browser.connection(), acts: verb != "" },
+    }
+}
+
+fn wait_for(name: str, a: std.json.Value, tab: i32, url: str, mut o: bfazai.Obj) -> str fails { bfazai.Fail } {
+    let both: Vec<str> = []
+    if has(a, "selector") {
+        let s: str = page_text(name, a, "selector", 512)?
+        if s.trim() == "" { fail wrong_arg(name, "\"selector\" must not be empty") }
+        o.text("selector", s)
+        both.push("selector ${bfazai.quote(s)}")
+    }
+    if url != "" { both.push("url $url") }
+    if both.is_empty() { fail wrong_arg(name, "requires \"selector\" or \"url\"") }
+    let ms: i32 = 30000
+    if has(a, "timeout_ms") {
+        ms = int_arg(a, "timeout_ms")
+        if ms < 1 || ms > 30000 { fail wrong_arg(name, "\"timeout_ms\" must be 1 to 30000, got $ms") }
+        o.raw("timeout_ms", "$ms")
+    }
+    "wait in browser tab $tab for ${std.text.join(both, " and ")} (timeout $ms ms)"
+}
+
+/// The page's answer, checked: it comes from a program that reads untrusted pages.
+fn browser_reply(name: str, method: str, json: str) -> Reply fails { bfazai.Fail } {
+    let v: std.json.Value = std.json.Value.parse(json) catch { std.json.Bad { .. } => fail wrong_arg(name, "malformed browser result") }
+    let .Some(tv) = v.get_view("text") else { fail wrong_arg(name, "browser result is missing text") }
+    let .Some(text) = tv.as_str() else { fail wrong_arg(name, "browser result text must be a string") }
+    if text.len() > PAGE_TEXT_MAX { fail wrong_arg(name, "browser result text is larger than $PAGE_TEXT_MAX bytes") }
+    if method != "screenshot" { return Reply { text } }
+    let data: str = str_arg(v, "data")
+    if str_arg(v, "mimeType") != "image/png" { fail wrong_arg(name, "image must be a PNG") }
+    if data == "" || data.len() > TAB_IMAGE_MAX { fail wrong_arg(name, "image is missing or larger than $TAB_IMAGE_MAX bytes") }
+    let raw: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { _ => fail wrong_arg(name, "image data is not valid base64") }
+    let magic: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+    let ok: bool = raw.len() > 33
+    for i in 0..8 { if ok && raw[i] != magic[i] { ok = false } }
+    if !ok { fail wrong_arg(name, "image data is not a valid image") }
+    let w: u64 = std.bytes.load_u32_be(raw, 16).to_u64()
+    let h: u64 = std.bytes.load_u32_be(raw, 20).to_u64()
+    if w == 0 || h == 0 || w > TAB_EDGE_MAX || h > TAB_EDGE_MAX { fail wrong_arg(name, "image of ${w}x$h pixels is not usable") }
+    Reply { text: "$text\n$TAB_NOTICE", image: data }
+}

@@ -26,7 +26,7 @@ fn aimed() -> Tools {
 
 test "every descriptor loads" {
     let t: Tools = aimed()
-    assert t.list.len() == 22
+    assert t.list.len() == 36
     assert t.list[0].name == "screenshot"
     assert t.list[21].name == "run_command"
 }
@@ -61,10 +61,10 @@ test "a zoom box covers every pixel it touches" {
 }
 
 test "only plain web addresses open" {
-    assert url_host("https://example.com:8080/a?b")? == "example.com"
-    assert url_host("HTTP://Example.com")? == "Example.com"
+    assert url_host("https://example.com:8080/a?b", "open_url", 2048)? == "example.com"
+    assert url_host("HTTP://Example.com", "open_url", 2048)? == "Example.com"
     for bad in ["file:///etc/passwd", "https://", "https://a@b.c/", "https://a b", "javascript:alert(1)", ""] {
-        let ok: bool = try { let _ = url_host(bad)?; true } catch { bfazai.Fail { .. } => false }
+        let ok: bool = try { let _ = url_host(bad, "open_url", 2048)?; true } catch { bfazai.Fail { .. } => false }
         assert !ok
     }
 }

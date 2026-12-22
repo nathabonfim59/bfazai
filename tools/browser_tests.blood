@@ -1,0 +1,35 @@
+namespace bfazai.tools
+
+fn page(name: str, json: str) -> str {
+    let t: Tools = aimed()
+    let a: std.json.Value = std.json.Value.parse(json) catch { std.json.Bad { .. } => return "bad json" }
+    t.browser.handle(1, 1, "browser.attach", std.json.Value.parse("{\"version\":1}") catch { std.json.Bad { .. } => std.json.Value.Null }, "tok", 1)
+    try {
+        let p: Prepared = browser_call(t, name, a)?
+        let args: str = if p.work is .Browser { args, .. } { args.clone() } else { "" }
+        "${p.title} | ${p.detail} | $args | ${p.mutates}"
+    } catch { bfazai.Fail { msg } => msg }
+}
+
+test "browser commands carry what the page needs and the user reads all of it" {
+    assert page("browser_click", r#"{"snapshot_id":"s1","ref":"@e3","label":"Send"}"#) == "Clicking “Send” in the browser | click @e3 in snapshot s1 | {\"snapshot_id\":\"s1\",\"ref\":\"@e3\"} | true"
+    assert page("browser_fill", r#"{"snapshot_id":"s1","ref":"@e3","text":"a b"}"#).contains("with 3 characters: \"a b\"")
+    assert page("browser_open", r#"{"url":"https://example.com/x"}"#) == "Opening “example.com” in the browser | open https://example.com/x in a new browser tab | {\"url\":\"https://example.com/x\"} | true"
+    assert page("browser_tabs", "{}") == "Listing browser tabs | list browser tabs | {} | false"
+    assert page("browser_wait", r#"{"tab_id":4,"selector":"div a"}"#) == "Waiting in the browser | wait in browser tab 4 for selector \"div a\" (timeout 30000 ms) | {\"tab_id\":4,\"selector\":\"div a\"} | false"
+}
+
+test "bad browser arguments are refused" {
+    assert page("browser_click", r#"{"snapshot_id":"s1","ref":"e3"}"#).contains("must be an element ref")
+    assert page("browser_click", r#"{"snapshot_id":"s1","ref":"@e03"}"#).contains("must be an element ref")
+    assert page("browser_text", r#"{"ref":"@e3"}"#).contains("required together")
+    assert page("browser_open", r#"{"url":"file:///etc/passwd"}"#).contains("only http and https")
+    assert page("browser_open", r#"{"url":"https://a:b@x.com"}"#).contains("credentials")
+    assert page("browser_press", r#"{"snapshot_id":"s1","ref":"@e3","key":"Tab"}"#).contains("supported control key")
+    assert page("browser_scroll", r#"{"snapshot_id":"s1","ref":"@e3","direction":"up","pixels":0}"#).contains("1 to 10000")
+    assert page("browser_wait", r#"{"tab_id":4}"#).contains("requires")
+    let t: Tools = aimed()
+    let none: std.json.Value = std.json.Value.parse("{}")?
+    let r: str = try { browser_call(t, "browser_tabs", none)?.title } catch { bfazai.Fail { msg } => msg }
+    assert r == bfazai.browser.GONE
+}

@@ -534,6 +534,7 @@ fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
             model: b.settings.model.clone(),
             effort: b.settings.effort.clone(),
             past: past(b),
+            browser: b.tools.browser.connection() != "",
         }
         let why: str = ""
         let a: Option<bfazai.agent.Agent> = try { .Some(bfazai.agent.start(c)?) } catch {
@@ -685,8 +686,17 @@ pub fn Brain.cancel_call(mut b: Brain, session: str, request: str) -> str needs 
     ""
 }
 
+/// The answers for the browser's host program, handed out once.
+pub fn Brain.browser_outs(mut b: Brain) -> Vec<bfazai.browser.Out> { std.mem.take(mut b.tools.browser.outs) }
+
+/// A request from the browser's host program; answered through `browser_outs`.
+pub fn Brain.browser(mut b: Brain, to: Caller, method: str, params: std.json.Value) needs { std.sys.Host } {
+    b.tools.browser.handle(to.conn, to.id, method, params, new_id("browser"), std.sys.Clock.now())
+}
+
 /// The other end of a connection is gone, and with it whoever wanted its calls.
 pub fn Brain.hung_up(mut b: Brain, conn: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    b.tools.browser.hung_up(conn)
     let i: u64 = 0
     while i < b.calls.len() {
         if b.calls[i].from.conn == conn { stop_call(mut b, i, CALL_CANCELLED, "Cancelled", true) } else { i += 1 }
@@ -910,7 +920,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
 /// When `tick` has something to do without input.
 pub fn Brain.due(b: Brain) -> u64 {
     let at: u64 = b.next_health
-    let sooner: Vec<u64> = [b.hud.due()]
+    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due()]
     for s in b.session { sooner.push(s.agent.due()) }
     for d in b.voice { sooner.push(d.due()) }
     for d in b.old_voice { sooner.push(d.due()) }
@@ -927,6 +937,7 @@ pub fn Brain.due(b: Brain) -> u64 {
 /// Moves everything that is ready.
 pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     b.watch.scan(now)
+    b.tools.browser.tick(now)
     // The user's hands come before anything Claude wants.
     for t in b.watch.read(now) { touched(mut b, t) }
     if now >= b.next_health {

@@ -53,6 +53,7 @@ enum Work {
     Annotate { ground: Ground, note: bfazai.hud.Annotation, ttl: u64 }
     Clear(str)
     Wait { ns: u64, done: str }
+    Browser { name: str, method: str, args: str, connection: str, acts: bool }
 }
 
 /// A checked call: what the user is told, what it needs, and the work itself.
@@ -98,6 +99,8 @@ pub struct Job {
     out_dropped: u64 = 0
     err_dropped: u64 = 0
     exit: bfazai.sys.Exit = .Running
+    /// The browser command under way.
+    command: str = ""
     timed_out: bool = false
 }
 
@@ -111,6 +114,7 @@ pub struct Tools {
     rev: u64 = 0
     elements: Elements = Elements {}
     element_seq: u64 = 0
+    pub browser: bfazai.browser.Bridge = bfazai.browser.Bridge {}
 }
 
 pub fn open() -> Tools needs { std.sys.Env } {
@@ -217,7 +221,8 @@ pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared nee
         "annotate" => annotate(mut t, a)?,
         "clear_annotations" => clear_annotations(a),
         "wait" => wait(a)?,
-        _ => run_command(a)?,
+        "run_command" => run_command(a)?,
+        _ => browser_call(t, name, a)?,
     }
     p.consequential = bool_arg(a, "consequential")
     p.takeover = p.takeover || p.mutates
@@ -419,31 +424,31 @@ fn launch_app(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
 }
 
 /// The host of an http or https address, or why it is refused.
-fn url_host(url: str) -> str fails { bfazai.Fail } {
-    if url == "" { fail bfazai.Fail { msg: "tools: open_url: \"url\" must not be empty" } }
-    if url.len() > 2048 { fail bfazai.Fail { msg: "tools: open_url: URL is longer than 2048 bytes" } }
+fn url_host(url: str, tool: str, max: u64) -> str fails { bfazai.Fail } {
+    if url == "" { fail bfazai.Fail { msg: "tools: $tool: \"url\" must not be empty" } }
+    if url.len() > max { fail bfazai.Fail { msg: "tools: $tool: URL is longer than $max bytes" } }
     for c in url.chars() {
         if c <= 32 || (c >= 127 && c <= 160) || c == 0x2028 || c == 0x2029 || c == 0x3000 {
-            fail bfazai.Fail { msg: "tools: open_url: URL must not contain spaces or control characters" }
+            fail bfazai.Fail { msg: "tools: $tool: URL must not contain spaces or control characters" }
         }
     }
     let low: str = std.text.ascii_lower_str(url)
     let skip: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else {
-        fail bfazai.Fail { msg: "tools: open_url: only http and https URLs can be opened" }
+        fail bfazai.Fail { msg: "tools: $tool: only http and https URLs can be opened" }
     }
     let end: u64 = skip
     while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
     let host: str = url[skip..end].clone()
-    if host.contains("@") { fail bfazai.Fail { msg: "tools: open_url: URLs with embedded credentials are not allowed" } }
-    if host.contains("\\") || host.contains("\"") || host.contains("<") || host.contains(">") { fail bfazai.Fail { msg: "tools: open_url: invalid URL: bad host" } }
+    if host.contains("@") { fail bfazai.Fail { msg: "tools: $tool: URLs with embedded credentials are not allowed" } }
+    if host.contains("\\") || host.contains("\"") || host.contains("<") || host.contains(">") { fail bfazai.Fail { msg: "tools: $tool: invalid URL: bad host" } }
     if !host.starts_with("[") { host = host.split(":")[0].clone() }
-    if host == "" { fail bfazai.Fail { msg: "tools: open_url: URL has no host" } }
+    if host == "" { fail bfazai.Fail { msg: "tools: $tool: URL has no host" } }
     host
 }
 
 fn open_url(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let url: str = str_arg(a, "url").trim()
-    let host: str = url_host(url)?
+    let host: str = url_host(url, "open_url", 2048)?
     Prepared {
         tool: "open_url",
         title: "Opening $host",

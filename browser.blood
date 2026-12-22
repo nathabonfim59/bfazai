@@ -1,0 +1,375 @@
+/// The browser side: one browser profile's extension, reached through the small host program the
+/// browser starts (this program, given the extension's address), which passes commands and replies over the socket.
+namespace bfazai.browser
+
+const HOST_NAME: str = "com.bfazai.browser"
+/// Follows from the public key in extension/manifest.json.
+const EXTENSION_ID: str = "enogncnchblcapmlonlekkmpacemmmlh"
+const PROTOCOL: i64 = 1
+const POLL_WAIT: u64 = 1_000_000_000
+const LEASE: u64 = 4_000_000_000
+const CALL_TIME: u64 = 30_000_000_000
+const GRACE: u64 = 1_000_000_000
+const MAX_IN: u64 = 8388608
+const MAX_OUT: u64 = 1048576
+const MAX_ERROR: u64 = 1024
+
+pub const GONE: str = "Browser extension is not connected"
+pub const UNKNOWN: str = "Browser action outcome unknown; check the page before retrying"
+
+struct Call {
+    id: str
+    method: str
+    args: str
+    acts: bool
+    due: u64
+    /// The same moment for the browser, in milliseconds since 1970.
+    wall: i64
+    delivered: bool = false
+    /// Given up here; the page may still be busy with it until `settled`.
+    left: bool = false
+    told: bool = false
+    settled: u64 = 0
+    reply: Option<Result<str, str>> = .None
+}
+
+struct Poll {
+    conn: u64
+    id: u64
+    until: u64
+}
+
+/// An answer for the host.
+pub struct Out {
+    pub conn: u64
+    pub id: u64
+    pub result: str = ""
+    pub error: str = ""
+}
+
+pub struct Bridge {
+    token: str = ""
+    seen: u64 = 0
+    seq: u64 = 0
+    calls: Vec<Call> = []
+    polls: Vec<Poll> = []
+    pub outs: Vec<Out> = []
+}
+
+fn text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn number(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(x) { x.as_i64() ?? 0 } else { 0 } }
+
+/// Identifies the connected profile, or "" when there is none.
+pub fn Bridge.connection(b: Bridge) -> str { b.token.clone() }
+
+fn Bridge.drop(mut b: Bridge) {
+    b.token = ""
+    for i in 0..b.calls.len() {
+        if b.calls[i].reply is .None { b.calls[i].reply = .Some(.Err(if b.calls[i].delivered && b.calls[i].acts { UNKNOWN.clone() } else { GONE.clone() })) }
+    }
+    b.calls.retain { c => !c.left }
+    for p in b.polls { b.outs.push(Out { conn: p.conn, id: p.id, error: GONE.clone() }) }
+    b.polls.clear()
+}
+
+/// A request from the host. The answer to a poll comes later, in `outs`.
+pub fn Bridge.handle(mut b: Bridge, conn: u64, id: u64, method: str, p: std.json.Value, fresh: str, now: u64) {
+    if method == "browser.status" {
+        b.outs.push(Out { conn, id, result: "{\"status\":${std.json.encode(if b.token == "" { GONE } else { "" })}}" })
+        return
+    }
+    if method == "browser.attach" {
+        let why: str = if number(p, "version") != PROTOCOL { "unsupported browser protocol version ${number(p, "version")}" } else if b.token != "" { "another browser profile is already connected" } else { "" }
+        if why == "" {
+            b.token = fresh.clone()
+            b.seen = now
+        }
+        b.outs.push(Out { conn, id, result: "{\"token\":${std.json.encode(b.token)}}", error: why })
+        return
+    }
+    if b.token == "" || text(p, "token") != b.token {
+        b.outs.push(Out { conn, id, error: if b.token == "" { GONE.clone() } else { "browser session token is stale or unknown" } })
+        return
+    }
+    b.seen = now
+    match method {
+        "browser.poll" => {
+            if !b.polls.is_empty() {
+                b.outs.push(Out { conn, id, error: "browser host already has a poll in flight" })
+                return
+            }
+            b.polls.push(Poll { conn, id, until: now + POLL_WAIT })
+        },
+        "browser.detach" => {
+            b.drop()
+            b.outs.push(Out { conn, id })
+        },
+        _ => b.outs.push(Out { conn, id, error: b.take_reply(p) }),
+    }
+}
+
+fn Bridge.take_reply(mut b: Bridge, p: std.json.Value) -> str {
+    let id: str = text(p, "id")
+    let error: str = text(p, "error")
+    let .Some(at) = b.calls.find_index({ c => c.id == id && c.delivered && c.reply is .None }) else { return STALE.clone() }
+    if b.calls[at].left {
+        b.calls.retain { c => c.id != id }
+        return ""
+    }
+    b.calls[at].reply = .Some(if error != "" { .Err(clean(error)) } else if p.get_view("result") is .Some(r) && r.is_object() { .Ok(std.json.encode(r.to_owned())) } else { .Err("malformed browser result") })
+    ""
+}
+
+const STALE: str = "unknown or stale browser command reply"
+
+fn clean(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { if c < 32 || c == 127 { out.push(" ") } else { std.text.push_char(mut out, c) } }
+    bfazai.clip(out, 300)
+}
+
+/// Queues a command for the profile `token` names; answers its id.
+pub fn Bridge.start(mut b: Bridge, token: str, method: str, args: str, acts: bool, now: u64, wall_ns: i64) -> str fails { bfazai.Fail } {
+    if b.token == "" { fail bfazai.Fail { msg: GONE.clone() } }
+    if b.token != token { fail bfazai.Fail { msg: "browser connection changed since this call was prepared; prepare again" } }
+    if args.len() > MAX_OUT - 4096 { fail bfazai.Fail { msg: "browser command arguments are too large" } }
+    b.seq += 1
+    let id: str = "call-${b.seq}"
+    b.calls.push(Call { id: id.clone(), method: method.clone(), args: args.clone(), acts, due: now + CALL_TIME, wall: (wall_ns + CALL_TIME.to_i64()) / 1_000_000 })
+    id
+}
+
+/// The result of a command, once it is there. It is handed out once.
+pub fn Bridge.result(mut b: Bridge, id: str) -> Option<Result<str, str>> {
+    let .Some(at) = b.calls.find_index({ c => c.id == id }) else { return .Some(.Err(GONE.clone())) }
+    if b.calls[at].reply is .None { return .None }
+    let r: Option<Result<str, str>> = b.calls[at].reply.clone()
+    b.calls.retain { c => c.id != id }
+    r
+}
+
+/// Gives a command up. The page is told to stop when it already got it.
+pub fn Bridge.leave(mut b: Bridge, id: str, now: u64) {
+    let .Some(at) = b.calls.find_index({ c => c.id == id }) else { return }
+    if !b.calls[at].delivered || b.calls[at].reply is .Some(_) {
+        b.calls.retain { c => c.id != id }
+        return
+    }
+    b.calls[at].left = true
+    b.calls[at].settled = now + GRACE
+}
+
+/// When something is due, or 0.
+pub fn Bridge.due(b: Bridge) -> u64 {
+    if b.token == "" { return 0 }
+    let at: u64 = b.seen + LEASE
+    for p in b.polls { at = std.num.min(at, p.until) }
+    for c in b.calls {
+        if c.reply is .None { at = std.num.min(at, if c.left { c.settled } else { c.due }) }
+        if !b.polls.is_empty() && (!c.delivered || c.left && !c.told) && !b.busy(c.id) { return 1 }
+    }
+    at
+}
+
+/// Whether the page is occupied with another command than `id`.
+fn Bridge.busy(b: Bridge, id: str) -> bool { b.calls.any({ c => c.id != id && c.delivered && c.reply is .None }) }
+
+pub fn Bridge.tick(mut b: Bridge, now: u64) {
+    if b.token == "" { return }
+    let lost: bool = now >= b.seen + LEASE && b.polls.is_empty()
+    for i in 0..b.calls.len() {
+        if b.calls[i].reply is .Some(_) { continue }
+        if b.calls[i].left {
+            if now >= b.calls[i].settled { lost = true }
+        } else if now >= b.calls[i].due {
+            if b.calls[i].delivered { lost = true } else { b.calls[i].reply = .Some(.Err("the browser did not take the command in time")) }
+        }
+    }
+    // A page that does not even answer a cancel leaves nothing to rely on; the extension reconnects.
+    if lost {
+        b.drop()
+        return
+    }
+    if b.polls.is_empty() { return }
+    let msg: str = b.message()
+    if msg == "" && now < b.polls[0].until { return }
+    b.seen = now
+    b.outs.push(Out { conn: b.polls[0].conn, id: b.polls[0].id, result: if msg == "" { "{}" } else { "{\"message\":$msg}" } })
+    b.polls.clear()
+}
+
+fn Bridge.message(mut b: Bridge) -> str {
+    for i in 0..b.calls.len() {
+        if b.calls[i].left && !b.calls[i].told {
+            b.calls[i].told = true
+            return "{\"type\":\"cancel\",\"id\":\"${b.calls[i].id}\"}"
+        }
+    }
+    for i in 0..b.calls.len() {
+        let c: Call = b.calls[i].clone()
+        if c.delivered || c.reply is .Some(_) || b.busy(c.id) { continue }
+        b.calls[i].delivered = true
+        return "{\"type\":\"call\",\"id\":\"${c.id}\",\"method\":\"${c.method}\",\"args\":${c.args},\"deadline_ms\":${c.wall}}"
+    }
+    ""
+}
+
+/// A connection closed: nobody is left to hear the answer to its poll.
+pub fn Bridge.hung_up(mut b: Bridge, conn: u64) { b.polls.retain { p => p.conn != conn } }
+
+// ---- the host program ----
+
+struct Host {
+    out: std.bytes.Bytes
+    input: std.bytes.Bytes
+    io: bfazai.sys.Lines
+    seq: u64 = 0
+    token: str = ""
+    poll: u64 = 0
+    replies: Vec<u64> = []
+    greeted: bool = false
+}
+
+fn Host.ask(mut h: Host, method: str, params: str) -> u64 {
+    h.seq += 1
+    h.io.put("{\"id\":${h.seq},\"method\":\"$method\",\"params\":$params}")
+    h.seq
+}
+
+fn Host.frame(mut h: Host, json: str) fails { bfazai.Fail } {
+    if json.len() > MAX_OUT { fail bfazai.Fail { msg: "browser host: message is too large" } }
+    h.out.push_u32_le(json.len().to_u32())
+    h.out.push_str(json)
+}
+
+/// The next whole message from the browser.
+fn Host.next(mut h: Host) -> Option<std.json.Value> fails { bfazai.Fail } {
+    if h.input.len() < 4 { return .None }
+    let n: u64 = std.bytes.load_u32_le(h.input.view_of(), 0).to_u64()
+    if n == 0 || n > MAX_IN { fail bfazai.Fail { msg: "browser host: message of $n bytes" } }
+    if h.input.len() < 4 + n { return .None }
+    let v: std.json.Value = std.json.Value.parse_bytes(h.input.view_range(4, 4 + n)) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "browser host: message is not JSON" } }
+    h.input.consume(4 + n)
+    if !v.is_object() { fail bfazai.Fail { msg: "browser host: message is not an object" } }
+    .Some(v)
+}
+
+fn Host.from_browser(mut h: Host, v: std.json.Value) fails { bfazai.Fail } {
+    if !h.greeted {
+        if text(v, "type") != "hello" || number(v, "version") != PROTOCOL { fail bfazai.Fail { msg: "browser host: first message must be hello version $PROTOCOL" } }
+        h.greeted = true
+        let _ = h.ask("browser.attach", "{\"version\":$PROTOCOL}")
+        return
+    }
+    if h.token == "" || text(v, "type") != "reply" || text(v, "id") == "" { fail bfazai.Fail { msg: "browser host: unexpected message" } }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("token", h.token)
+    o.text("id", text(v, "id"))
+    let result: Option<std.json.Value> = if v.get_view("result") is .Some(r) { .Some(r.to_owned()) } else { .None }
+    let error: str = text(v, "error")
+    if (result is .Some(_)) == (error != "") || error.len() > MAX_ERROR { fail bfazai.Fail { msg: "browser host: a reply needs one of result or error" } }
+    if result is .Some(r) { o.raw("result", std.json.encode(r)) } else { o.text("error", error) }
+    h.replies.push(h.ask("browser.reply", o.end()))
+}
+
+fn Host.from_daemon(mut h: Host, line: [u8]) fails { bfazai.Fail } {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "browser host: unreadable answer from bfazai" } }
+    let id: u64 = number(v, "id").to_u64()
+    let error: str = text(v, "error")
+    if h.replies.contains(id) {
+        h.replies.retain { x => x != id }
+        // A reply that comes after the call was given up is no reason to disconnect.
+        if error != "" && error != STALE { fail bfazai.Fail { msg: "browser host: $error" } }
+        return
+    }
+    if error != "" { fail bfazai.Fail { msg: "browser host: $error" } }
+    let .Some(r) = v.get_view("result") else { fail bfazai.Fail { msg: "browser host: empty answer" } }
+    if h.token == "" {
+        h.token = text(r.to_owned(), "token")
+        if h.token == "" { fail bfazai.Fail { msg: "browser host: no session" } }
+        h.frame("{\"type\":\"ready\",\"version\":$PROTOCOL}")?
+    } else if r.get_view("message") is .Some(m) { h.frame(std.json.encode(m.to_owned()))? }
+    h.poll = h.ask("browser.poll", "{\"token\":${std.json.encode(h.token)}}")
+}
+
+/// Runs until the browser closes its end or the daemon goes away.
+pub fn host(origin: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if origin != "chrome-extension://$EXTENSION_ID/" { fail bfazai.Fail { msg: "browser host: unexpected extension origin ${bfazai.quote(origin)}" } }
+    bfazai.sys.ignore_sigpipe()
+    let fd: i32 = bfazai.sys.unix_connect(bfazai.ipc.socket_path()) catch { bfazai.sys.SysError { .. } => fail bfazai.Fail { msg: bfazai.ipc.NOT_RUNNING.clone() } }
+    defer bfazai.sys.close(fd)
+    bfazai.sys.set_nonblocking(0)
+    bfazai.sys.set_nonblocking(1)
+    let h: Host = Host { out: std.bytes.Bytes.new(), input: std.bytes.Bytes.new(), io: bfazai.sys.lines(MAX_IN * 2) }
+    let hello_by: u64 = std.sys.Clock.now() + 2000 * bfazai.MS
+    loop {
+        if bfazai.sys.read_some(0, mut h.input, 65536) is .Closed {
+            if h.token != "" {
+                let _ = h.ask("browser.detach", "{\"token\":${std.json.encode(h.token)}}")
+                let _ = h.io.flush(fd)
+            }
+            return
+        }
+        while h.next()? is .Some(v) { h.from_browser(v)? }
+        h.io.fill(fd)
+        while h.io.next() is .Some(line) { h.from_daemon(line)? }
+        if h.io.ended || h.io.too_long || !h.io.flush(fd) { fail bfazai.Fail { msg: "browser host: bfazai closed the connection" } }
+        if !h.out.is_empty() {
+            let .Some(n) = bfazai.sys.write_some(1, h.out.view_of()) else { return }
+            h.out.consume(n)
+        }
+        if !h.greeted && std.sys.Clock.now() > hello_by { fail bfazai.Fail { msg: "browser host: no hello from the extension" } }
+        let fds: Vec<bfazai.sys.PollFd> = [
+            bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
+            bfazai.sys.PollFd { fd, events: if h.io.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 },
+        ]
+        if !h.out.is_empty() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
+        let _ = bfazai.sys.wait(mut fds, 1000)
+    }
+}
+
+// ---- setting it up ----
+
+const BROWSERS: [(str, str); 4] = [("chrome", "google-chrome"), ("chromium", "chromium"), ("helium", "net.imput.helium"), ("brave", "BraveSoftware/Brave-Browser")]
+
+fn put(path: str, data: str) needs { std.sys.Host } fails { bfazai.Fail } {
+    let ok: bool = try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) catch { NotFound { .. } => "/" })?
+        std.sys.Fs.write_durable(path, std.bytes.of_str(data), .Ordered)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !ok { fail bfazai.Fail { msg: "browser install: can't write $path" } }
+}
+
+/// Tells a browser which program its extension may start. Answers the files written.
+pub fn install(which: str) -> Vec<str> needs { std.sys.Host } fails { bfazai.Fail } {
+    let some: Vec<(str, str)> = []
+    for b in BROWSERS { if which == "all" || which == b.0 { some.push(b.clone()) } }
+    if some.is_empty() { fail bfazai.Fail { msg: "browser install: ${bfazai.quote(which)} is not one of chrome, chromium, helium, brave, all" } }
+    let root: str = bfazai.config.base("XDG_CONFIG_HOME", ".config")
+    let exe: str = std.sys.Process.self_path() catch { _ => fail bfazai.Fail { msg: "browser install: can't find my own program file" } }
+    // The browser starts this very program, with the extension's address as its argument.
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("name", HOST_NAME)
+    o.text("description", "bfazai browser integration")
+    o.text("path", exe)
+    o.text("type", "stdio")
+    o.raw("allowed_origins", "[\"chrome-extension://$EXTENSION_ID/\"]")
+    let json: str = o.end()
+    let out: Vec<str> = []
+    for b in some {
+        let path: str = "$root/${b.1}/NativeMessagingHosts/$HOST_NAME.json"
+        put(path, "$json\n")?
+        out.push(path)
+    }
+    out
+}
+
+/// Where the extension's files are: next to an installed program, or in the source tree.
+pub fn extension_dir() -> str needs { std.sys.Host } {
+    let exe: str = std.sys.Process.self_path() catch { _ => "" }
+    let up: str = std.path.parent(std.path.parent(exe) catch { NotFound { .. } => "/" }) catch { NotFound { .. } => "/" }
+    for d in ["$up/share/bfazai/extension", "$up/extension"] { if std.sys.Fs.exists("$d/manifest.json") ?? false { return d.clone() } }
+    ""
+}

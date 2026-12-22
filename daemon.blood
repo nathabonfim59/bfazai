@@ -45,7 +45,13 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
             return .None
         },
         "tools.cancel" => error = b.cancel_call(text(r.params, "session"), text(r.params, "requestId")),
-        _ => error = "ipc: unknown method ${r.method}",
+        _ => {
+            if r.method.starts_with("browser.") {
+                b.browser(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.method, r.params)
+                return .None
+            }
+            error = "ipc: unknown method ${r.method}"
+        },
     }
     .Some(Asked { result, error })
 }
@@ -131,6 +137,7 @@ fn serve(mut b: bfazai.brain.Brain, mut server: bfazai.ipc.Server) needs { bfaza
     for c in gone { b.hung_up(c) }
     for a in b.answers { server.reply(a.to.conn, a.to.id, a.result, a.error) }
     b.answers.clear()
+    for o in b.browser_outs() { server.reply(o.conn, o.id, o.result, o.error) }
     for l in b.lines { std.sys.Stdio.eprintln(l) }
     b.lines.clear()
 }

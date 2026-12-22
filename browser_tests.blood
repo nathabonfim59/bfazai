@@ -1,0 +1,96 @@
+namespace bfazai.browser
+
+const S: u64 = 1_000_000_000
+
+fn send(mut b: Bridge, id: u64, method: str, json: str, now: u64) {
+    b.handle(1, id, method, std.json.Value.parse(json) catch { std.json.Bad { .. } => std.json.Value.Null }, "tok", now)
+}
+
+/// The answer to request `id`: its result, or "!" and the error.
+fn said(mut b: Bridge, id: u64) -> str {
+    let out: str = "-"
+    for o in b.outs { if o.id == id { out = if o.error != "" { "!${o.error}" } else { o.result.clone() } } }
+    out
+}
+
+fn joined() -> Bridge {
+    let b: Bridge = Bridge {}
+    send(mut b, 1, "browser.attach", "{\"version\":1}", S)
+    assert said(mut b, 1) == "{\"token\":\"tok\"}"
+    b
+}
+
+fn state(r: Option<Result<str, str>>) -> str {
+    match r {
+        .None => "waiting",
+        .Some(x) => match x { .Ok(s) => s.clone(), .Err(e) => "!$e" },
+    }
+}
+
+fn begin(mut b: Bridge, acts: bool, now: u64) -> str { b.start("tok", "click", "{}", acts, now, 0) catch { bfazai.Fail { msg } => "!$msg" } }
+
+test "a command goes out with the next poll and its reply comes back once" {
+    let b: Bridge = joined()
+    send(mut b, 2, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(S)
+    assert said(mut b, 2) == "-"
+    let id: str = begin(mut b, true, S)
+    b.tick(S)
+    assert said(mut b, 2) == "{\"message\":{\"type\":\"call\",\"id\":\"call-1\",\"method\":\"click\",\"args\":{},\"deadline_ms\":30000}}"
+    assert state(b.result(id)) == "waiting"
+    send(mut b, 3, "browser.reply", "{\"token\":\"tok\",\"id\":\"call-1\",\"result\":{\"text\":\"ok\"}}", S)
+    assert state(b.result(id)) == "{\"text\":\"ok\"}"
+    send(mut b, 4, "browser.reply", "{\"token\":\"tok\",\"id\":\"call-1\",\"result\":{}}", S)
+    assert said(mut b, 4) == "!$STALE"
+}
+
+test "an idle poll is answered in time and a silent host is dropped" {
+    let b: Bridge = joined()
+    send(mut b, 2, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(2 * S)
+    assert said(mut b, 2) == "{}"
+    b.tick(5 * S)
+    assert b.connection() == "tok"
+    b.tick(6 * S)
+    assert b.connection() == ""
+}
+
+test "only the session that attached is served" {
+    let b: Bridge = joined()
+    send(mut b, 2, "browser.attach", "{\"version\":1}", S)
+    assert said(mut b, 2) == "!another browser profile is already connected"
+    send(mut b, 3, "browser.poll", "{\"token\":\"other\"}", S)
+    assert said(mut b, 3) == "!browser session token is stale or unknown"
+    send(mut b, 4, "browser.attach", "{\"version\":2}", S)
+    assert said(mut b, 4).starts_with("!unsupported")
+}
+
+test "losing the browser after an action was delivered leaves its outcome open" {
+    let b: Bridge = joined()
+    let acted: str = begin(mut b, true, S)
+    let queued: str = begin(mut b, true, S)
+    send(mut b, 2, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(S)
+    send(mut b, 3, "browser.detach", "{\"token\":\"tok\"}", S)
+    assert state(b.result(acted)) == "!$UNKNOWN"
+    assert state(b.result(queued)) == "!$GONE"
+}
+
+test "a given-up command is cancelled in the page before the next one starts" {
+    let b: Bridge = joined()
+    let first: str = begin(mut b, true, S)
+    send(mut b, 2, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(S)
+    b.leave(first, S)
+    let second: str = begin(mut b, true, S)
+    send(mut b, 3, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(S)
+    assert said(mut b, 3) == "{\"message\":{\"type\":\"cancel\",\"id\":\"call-1\"}}"
+    send(mut b, 4, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(S)
+    assert said(mut b, 4) == "-"
+    send(mut b, 5, "browser.reply", "{\"token\":\"tok\",\"id\":\"call-1\",\"error\":\"cancelled\"}", S)
+    b.tick(S)
+    assert said(mut b, 4).contains("call-2")
+    assert state(b.result(second)) == "waiting"
+}
