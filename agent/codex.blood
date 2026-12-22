@@ -1,0 +1,404 @@
+/// Codex through `codex app-server`: JSON-RPC lines, a private home that only shares the login, and
+/// checks at every step that nothing but bfazai's tools is there to use.
+namespace bfazai.agent
+
+const START_TIME: u64 = 30_000_000_000
+const MODEL_PAGES: u64 = 16
+const NOT_ALLOWED: str = "tried to use a forbidden tool, so bfazai stopped it"
+
+/// What the JSON-RPC agents keep between messages.
+struct Rpc {
+    next: i64 = 1
+    /// What each unanswered request was for.
+    waiting: Map<i64, str>
+    /// When starting takes too long, 0 once started.
+    starting: u64 = 0
+    /// The request to send once the session is ready.
+    queued: str = ""
+    session: str = ""
+    turn: str = ""
+    model: str = ""
+    effort: str = ""
+    prompt: str = ""
+    list: bool = false
+    pages: u64 = 0
+    /// Names of the models that can see, the default first.
+    seeing: Vec<str> = []
+    fallback: str = ""
+    /// How hard each model can think.
+    efforts: Map<str, Vec<str>>
+    /// OpenCode's tool calls of this turn: the name of each id.
+    calls: Map<str, str>
+    spoken: Spoken = Spoken {}
+}
+
+fn rpc() -> Rpc { Rpc { waiting: Map.new(), calls: Map.new(), efforts: Map.new() } }
+
+fn Agent.request(mut a: Agent, what: str, params: str) {
+    let id: i64 = a.rpc.next
+    a.rpc.next += 1
+    a.rpc.waiting.insert(id, what.clone())
+    let version: str = if a.kind == .OpenCode { "\"jsonrpc\":\"2.0\"," } else { "" }
+    a.io.put("{$version\"id\":$id,\"method\":\"$what\",\"params\":$params}")
+}
+
+/// The request a response answers, or "" for none.
+fn Agent.answered(mut a: Agent, v: std.json.Value) -> str {
+    let .Some(raw) = v.get_view("id") else { return "" }
+    let .Some(id) = raw.as_i64() else { return "" }
+    a.rpc.waiting.remove(id) ?? ""
+}
+
+/// The user's environment without anything that points at their own files, logins or keys.
+fn plain_env(dir: str) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for e in clean_env() {
+        if !["HOME=", "XDG_", "CLAUDE_", "TMPDIR="].any({ p => e.starts_with(p) }) { env.push(e.clone()) }
+    }
+    for (name, sub) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "runtime"), ("TMPDIR", "tmp")] {
+        env.push("$name=$dir/$sub")
+    }
+    env
+}
+
+/// The directories an isolated agent finds instead of the user's.
+fn private_home() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let dir: str = private_dir()?
+    for sub in ["cwd", "home", "config", "data", "state", "cache", "runtime", "tmp", "own"] {
+        std.sys.Fs.create_dir_mode("$dir/$sub", 0o700) catch {
+            std.sys.IoError { .. } => {
+                remove_dir(dir)
+                fail bfazai.Fail { msg: "can't create a private directory" }
+            }
+        }
+    }
+    dir
+}
+
+fn write_private(path: str, text: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let old: u32 = bfazai.sys.private_umask(true, 0)
+    let ok: bool = try { std.sys.Fs.write(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+    let _ = bfazai.sys.private_umask(false, old)
+    if !ok { fail bfazai.Fail { msg: "can't write the agent's private settings" } }
+}
+
+/// The file with the user's Codex login.
+pub fn codex_login() -> str needs { std.sys.Env } {
+    let home: str = std.sys.Env.var("CODEX_HOME") ?? ""
+    if home == "" { "${std.sys.Env.var("HOME") ?? ""}/.codex/auth.json" } else { "$home/auth.json" }
+}
+
+fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let .Some(exe) = std.sys.which("codex", .AllowScripts) else { fail bfazai.Fail { msg: "find codex: not in PATH; install Codex and log in" } }
+    let login: str = codex_login()
+    if !(std.sys.Fs.exists(login) ?? false) { fail bfazai.Fail { msg: "Codex isn't logged in; run codex login" } }
+    let dir: str = private_home()?
+    try {
+        let mcp: str = "\n[mcp_servers.bfazai]\nargs = [\"mcp\"]\ncommand = ${toml(c.exe)}\nenabled = true\ndefault_tools_approval_mode = \"approve\"\nenv = { BFAZAI_SOCKET = ${toml(c.socket)}, BFAZAI_MCP_SESSION = ${toml(c.capability)} }\nomit_tools_from = [\"code_mode\", \"deferred\"]\nrequired = true\nstartup_readiness = \"connection\"\ntool_timeout_sec = 600.0\n"
+        write_private("$dir/own/config.toml", "$CODEX_CONFIG${if c.list { "" } else { mcp }}")?
+        // A link, so that a login Codex renews is renewed for the user too.
+        std.sys.Fs.symlink(login, "$dir/own/auth.json")?
+        let env: Vec<str> = plain_env(dir)
+        env.push("CODEX_HOME=$dir/own")
+        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe, "app-server", "--strict-config", "--stdio"], env, cwd: "$dir/cwd", stdin: true })?
+        let a: Agent = over(child, dir, [c.capability.clone()], c.past.clone())
+        a.kind = .Codex
+        a.begin(c)
+        a.request("initialize", "{\"clientInfo\":{\"name\":\"bfazai\",\"title\":\"bfazai\",\"version\":\"${bfazai.VERSION}\"},\"capabilities\":{\"experimentalApi\":true}}")
+        a
+    } catch {
+        bfazai.Fail { msg } => {
+            remove_dir(dir)
+            fail bfazai.Fail { msg }
+        },
+        std.sys.IoError { .. } => {
+            remove_dir(dir)
+            fail bfazai.Fail { msg: "can't share the Codex login" }
+        },
+        bfazai.sys.SysError { code, what } => {
+            remove_dir(dir)
+            fail bfazai.Fail { msg: bfazai.sys.SysError { code, what }.text() }
+        },
+    }
+}
+
+fn Agent.begin(mut a: Agent, c: Config) needs { std.sys.Clock } {
+    a.rpc.starting = std.sys.Clock.now() + START_TIME
+    a.rpc.model = c.model.clone()
+    a.rpc.effort = c.effort.clone()
+    a.rpc.prompt = prompt(c.browser)
+    a.rpc.list = c.list
+}
+
+/// A TOML string; JSON's escapes are a subset of TOML's, except for DEL.
+fn toml(s: str) -> str { std.json.encode(s).replace("\u{7f}", "\\u007F") }
+
+fn codex_turn(mut a: Agent) {
+    if !a.verified || a.rpc.queued == "" { return }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("threadId", a.rpc.session)
+    o.raw("input", "[{\"type\":\"text\",\"text\":${std.json.encode(a.rpc.queued)}}]")
+    o.text("model", a.model)
+    o.text("approvalPolicy", "never")
+    o.raw("sandboxPolicy", "{\"type\":\"readOnly\",\"networkAccess\":false}")
+    o.raw("environments", "[]")
+    o.text("cwd", "${a.dir}/cwd")
+    o.some("effort", a.rpc.effort)
+    a.rpc.queued = ""
+    a.rpc.turn = ""
+    a.request("turn/start", o.end())
+}
+
+/// Asks Codex to stop; before it named the turn, that has to wait.
+fn codex_interrupt(mut a: Agent) {
+    if a.rpc.turn != "" { a.request("turn/interrupt", "{\"threadId\":${std.json.encode(a.rpc.session)},\"turnId\":${std.json.encode(a.rpc.turn)}}") }
+}
+
+fn yes(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+/// Whether a list is missing, null or empty.
+fn nothing(v: std.json.Value, key: str) -> bool {
+    let x: std.json.Value = sub(v, key)
+    x == .Null || (x.is_array() && x.len() == 0)
+}
+
+fn codex_line(mut a: Agent, line: Vec<u8>, mut out: Vec<Event>) -> str {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return "Codex sent output bfazai could not read" }
+    let method: str = text_of(v, "method")
+    if method != "" {
+        if v.get_view("id") is .Some(_) {
+            // It only asks its client for approvals and for tools it was not given.
+            out.push(.Forbidden)
+            return "Codex $NOT_ALLOWED"
+        }
+        return codex_news(mut a, method, sub(v, "params"), mut out)
+    }
+    let what: str = a.answered(v)
+    if what == "" { return "Codex answered something bfazai did not ask" }
+    let error: std.json.Value = sub(v, "error")
+    if error != .Null {
+        let why: str = hide(a, text_of(error, "message"))
+        if what != "turn/start" { return "Codex refused $what: $why" }
+        a.result = true
+        a.acked = true
+        if !a.interrupted { out.push(.Failed("Codex couldn't start: $why")) }
+        return ""
+    }
+    let r: std.json.Value = sub(v, "result")
+    match what {
+        "initialize" => {
+            if text_of(r, "codexHome") != "${a.dir}/own" { return "Codex did not use its private home" }
+            a.io.put("{\"method\":\"initialized\"}")
+            a.request("account/read", "{\"refreshToken\":false}")
+        },
+        "account/read" => {
+            if text_of(sub(r, "account"), "type") != "chatgpt" { return "Codex isn't logged in with a ChatGPT subscription; run codex login" }
+            codex_models(mut a, "null")
+        },
+        "model/list" => return codex_choose(mut a, r, mut out),
+        "thread/start" => return codex_thread(mut a, r, mut out),
+        "mcpServerStatus/list" => return codex_tools(mut a, r, mut out),
+        "turn/start" => {
+            a.rpc.turn = text_of(sub(r, "turn"), "id")
+            if a.interrupted && !a.result { codex_interrupt(mut a) }
+        },
+        "turn/interrupt" => a.acked = true,
+        _ => {},
+    }
+    ""
+}
+
+fn hide(a: Agent, text: str) -> str {
+    let t: str = text.trim()
+    for s in a.secrets { t = t.replace(s, "[secret]") }
+    bfazai.clip(t, 300)
+}
+
+fn codex_models(mut a: Agent, cursor: str) { a.request("model/list", "{\"modelProvider\":\"openai\",\"includeHidden\":true,\"limit\":100,\"cursor\":$cursor}") }
+
+/// Collects the models that can see pictures, then starts a thread with the wanted one or the default.
+fn codex_choose(mut a: Agent, r: std.json.Value, mut out: Vec<Event>) -> str {
+    let all: std.json.Value = sub(r, "data")
+    for i in 0..all.len() {
+        let .Some(m) = all.at_view(i) else { continue }
+        let kinds: std.json.Value = sub(m, "inputModalities")
+        // Without a list a model takes text and pictures.
+        let sees: bool = kinds == .Null
+        for k in 0..kinds.len() { if kinds.at_view(k) is .Some(x) && x.as_str() == .Some("image") { sees = true } }
+        let name: str = text_of(m, "model")
+        if !sees || name == "" || (yes(m, "hidden") && !yes(m, "isDefault")) { continue }
+        let levels: Vec<str> = []
+        let all_levels: std.json.Value = sub(m, "supportedReasoningEfforts")
+        for k in 0..all_levels.len() { if all_levels.at_view(k) is .Some(x) { levels.push(text_of(x, "reasoningEffort")) } }
+        a.rpc.efforts.insert(name.clone(), levels)
+        if yes(m, "isDefault") { a.rpc.fallback = name.clone() } else { a.rpc.seeing.push(name) }
+    }
+    let next: str = text_of(r, "nextCursor")
+    a.rpc.pages += 1
+    if next != "" {
+        if a.rpc.pages >= MODEL_PAGES { return "Codex's list of models has no end" }
+        codex_models(mut a, std.json.encode(next))
+        return ""
+    }
+    if a.rpc.fallback != "" {
+        let all: Vec<str> = [a.rpc.fallback.clone()]
+        for m in a.rpc.seeing { all.push(m.clone()) }
+        a.rpc.seeing = all
+    }
+    if a.rpc.list {
+        a.rpc.starting = 0
+        out.push(.Models(a.rpc.seeing.clone()))
+        return ""
+    }
+    let model: str = a.rpc.model.clone()
+    if model == "" || !a.rpc.seeing.contains(model) {
+        if a.rpc.fallback == "" { return "Codex has no model that can see the screen" }
+        if model != "" { out.push(.Notice("Codex can't use $model, so it uses ${a.rpc.fallback}")) }
+        model = a.rpc.fallback.clone()
+    }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("model", model)
+    o.text("modelProvider", "openai")
+    o.flag("allowProviderModelFallback", true)
+    o.text("cwd", "${a.dir}/cwd")
+    o.text("approvalPolicy", "never")
+    o.text("approvalsReviewer", "user")
+    o.text("sandbox", "read-only")
+    o.text("baseInstructions", a.rpc.prompt)
+    o.flag("ephemeral", true)
+    o.raw("environments", "[]")
+    o.raw("dynamicTools", "[]")
+    a.request("thread/start", o.end())
+    ""
+}
+
+/// Checks that the thread is as closed as it was asked to be.
+fn codex_thread(mut a: Agent, r: std.json.Value, mut out: Vec<Event>) -> str {
+    let t: std.json.Value = sub(r, "thread")
+    let box: std.json.Value = sub(r, "sandbox")
+    let cwd: str = "${a.dir}/cwd"
+    if text_of(r, "modelProvider") != "openai" { return "Codex used another provider" }
+    if text_of(r, "approvalPolicy") != "never" || text_of(box, "type") != "readOnly" || yes(box, "networkAccess") { return "Codex did not start in its read-only sandbox" }
+    if text_of(r, "cwd") != cwd || !nothing(r, "instructionSources") || !nothing(r, "runtimeWorkspaceRoots") { return "Codex loaded instructions or folders bfazai did not give it" }
+    if !yes(t, "ephemeral") || !nothing(t, "environments") || sub(t, "path") != .Null { return "Codex would keep the conversation on disk" }
+    a.rpc.session = text_of(t, "id")
+    let model: str = text_of(r, "model")
+    if a.rpc.session == "" || !a.rpc.seeing.contains(model) { return "Codex chose a model that can't see the screen" }
+    if a.model != "" && a.model != model { out.push(.Notice("Codex uses $model")) }
+    a.model = model.clone()
+    if a.rpc.effort != "" && !(a.rpc.efforts.lookup(model) ?? []).contains(a.rpc.effort) {
+        out.push(.Notice("$model has no ${a.rpc.effort} effort, so Codex uses its default"))
+        a.rpc.effort = ""
+    }
+    a.request("mcpServerStatus/list", "{\"threadId\":${std.json.encode(a.rpc.session)},\"detail\":\"full\",\"limit\":100,\"cursor\":null}")
+    ""
+}
+
+fn bare(name: str) -> str { if name.starts_with(TOOL_PREFIX) { name[TOOL_PREFIX.len()..name.len()].clone() } else { name.clone() } }
+
+fn codex_tools(mut a: Agent, r: std.json.Value, mut out: Vec<Event>) -> str {
+    let all: std.json.Value = sub(r, "data")
+    if all.len() != 1 || text_of(r, "nextCursor") != "" { return "Codex reported ${all.len()} MCP servers instead of bfazai alone" }
+    let .Some(s) = all.at_view(0) else { return "" }
+    if text_of(s, "name") != "bfazai" { return "Codex loaded an unexpected MCP server" }
+    if text_of(s, "runtimeStatus") != "connected" || sub(s, "toolsError") != .Null { return "Codex could not connect to bfazai's tools" }
+    if sub(s, "tools") is .Object { keys, .. } { for i in 0..keys.len() { a.tools.push(bare(keys[i])) } }
+    if a.tools.is_empty() { return "Codex reported no tools; the bfazai MCP server did not load" }
+    a.verified = true
+    a.rpc.starting = 0
+    out.push(.Verified)
+    codex_turn(mut a)
+    ""
+}
+
+/// Judges an item: only words, thoughts and calls of bfazai's tools are fine.
+fn codex_item(a: Agent, item: std.json.Value) -> bool {
+    match text_of(item, "type") {
+        "mcpToolCall" => text_of(item, "server") == "bfazai" && a.tools.contains(bare(text_of(item, "tool"))) && sub(item, "pluginId") == .Null && sub(item, "environmentId") == .Null,
+        "userMessage" => true,
+        "agentMessage" => true,
+        "reasoning" => true,
+        "plan" => true,
+        "contextCompaction" => true,
+        _ => false,
+    }
+}
+
+fn codex_news(mut a: Agent, method: str, p: std.json.Value, mut out: Vec<Event>) -> str {
+    if a.rpc.session != "" && text_of(p, "threadId") != "" && text_of(p, "threadId") != a.rpc.session { return "Codex started another thread" }
+    match method {
+        "mcpServer/startupStatus/updated" => {
+            if text_of(p, "name") != "bfazai" { return "Codex loaded an unexpected MCP server" }
+            if text_of(p, "status") == "failed" || text_of(p, "status") == "cancelled" { return "Codex could not start bfazai's tools" }
+        },
+        "turn/started" => {
+            let fresh: bool = a.rpc.turn == ""
+            a.rpc.turn = text_of(sub(p, "turn"), "id")
+            if fresh && a.interrupted && !a.result { codex_interrupt(mut a) }
+        },
+        "turn/completed" => return codex_done(mut a, sub(p, "turn"), mut out),
+        "item/agentMessage/delta" => {
+            let t: str = text_of(p, "delta")
+            if t != "" && a.running && !a.interrupted {
+                a.spoke = true
+                out.push(.Delta(t))
+            }
+        },
+        "item/commandExecution/outputDelta" => return codex_stray(mut out),
+        "item/commandExecution/terminalInteraction" => return codex_stray(mut out),
+        "item/fileChange/outputDelta" => return codex_stray(mut out),
+        "item/fileChange/patchUpdated" => return codex_stray(mut out),
+        _ => if method == "item/started" || method == "item/completed" {
+            let item: std.json.Value = sub(p, "item")
+            if !a.verified || !codex_item(a, item) { return codex_stray(mut out) }
+            if !a.running || a.interrupted { return "" }
+            if method == "item/started" && text_of(item, "type") == "mcpToolCall" { out.push(.ToolUse) }
+            let text: str = text_of(item, "text")
+            if method == "item/completed" && text_of(item, "type") == "agentMessage" && text != "" {
+                a.spoke = true
+                out.push(.Message { id: text_of(item, "id"), text })
+            }
+        },
+    }
+    ""
+}
+
+fn codex_stray(mut out: Vec<Event>) -> str {
+    out.push(.Forbidden)
+    "Codex $NOT_ALLOWED"
+}
+
+fn codex_done(mut a: Agent, turn: std.json.Value, mut out: Vec<Event>) -> str {
+    if !a.running { return "" }
+    a.result = true
+    // It stopped, whether or not it also answers the interrupt.
+    a.acked = true
+    if a.interrupted { return "" }
+    if text_of(turn, "status") == "completed" {
+        out.push(.Done { model: a.model.clone(), cost: 0.0 })
+        return ""
+    }
+    let why: str = hide(a, text_of(sub(turn, "error"), "message"))
+    out.push(.Failed(if why == "" { "Codex did not finish" } else { "Codex failed: $why" }))
+    ""
+}
+
+/// The models an agent offers, for `bfazai models`.
+pub fn models(k: Kind) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if k == .Claude { return ["opus", "sonnet", "haiku", "fable"] }
+    if k == .OpenCode { return opencode_models()? }
+    let a: Agent = start(Config { kind: k, exe: "", socket: "", capability: "", list: true })?
+    let found: Vec<str> = []
+    while a.dead == "" && found.is_empty() {
+        for e in a.pump(std.sys.Clock.now()) { if e is .Models(all) { found = all.clone() } }
+        if a.dead != "" || !found.is_empty() { break }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        a.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, 500)
+    }
+    let why: str = a.dead.clone()
+    a.close(std.sys.Clock.now())
+    while !a.finished(std.sys.Clock.now()) { std.sys.Clock.sleep(std.time.millis(10)) }
+    if found.is_empty() { fail bfazai.Fail { msg: if why == "" { "${k.name()} has no model that can see the screen" } else { why } } }
+    found
+}

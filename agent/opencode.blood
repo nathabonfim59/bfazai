@@ -1,0 +1,224 @@
+/// OpenCode through `opencode acp`: JSON-RPC lines, a private home with a copy of one login, and one
+/// mode whose only tools are bfazai's. `opencode_start.blood` prepares it in the process it runs in.
+namespace bfazai.agent
+
+const OPENCODE_START: u64 = 60_000_000_000
+const OPENCODE_TOOL: str = "bfazai_"
+const OPENCODE_OLDEST: [u64; 3] = [2, 2, 6]
+
+/// OpenCode's words arrive only in pieces; this is the message being pieced together.
+struct Spoken {
+    id: str = ""
+    text: str = ""
+}
+
+/// The database with the user's OpenCode logins.
+pub fn opencode_db() -> str needs { std.sys.Env } {
+    let home: str = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if home == "" { home = "${std.sys.Env.var("HOME") ?? ""}/.local/share" }
+    let db: str = std.sys.Env.var("OPENCODE_DB") ?? ""
+    if db.starts_with("/") { return db }
+    "$home/opencode/${if db == "" { "opencode.db" } else { db }}"
+}
+
+fn start_opencode(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let exe: str = opencode_exe()?
+    let dir: str = private_home()?
+    try {
+        let env: Vec<str> = opencode_env(dir)
+        env.push("BFAZAI_SOCKET=${c.socket}")
+        env.push("BFAZAI_MCP_SESSION=${c.capability}")
+        env.push("BFAZAI_OPENCODE_DB=${opencode_db()}")
+        env.push("BFAZAI_CACHE=${cache_dir()}")
+        let argv: Vec<str> = [c.exe.clone(), "opencode-agent", dir.clone(), exe, c.model.clone(), if c.browser { "browser" } else { "" }]
+        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "$dir/cwd", stdin: true })?
+        let a: Agent = over(child, dir, [c.capability.clone()], c.past.clone())
+        a.kind = .OpenCode
+        a.tools = c.tools.clone()
+        a.begin(c)
+        a.rpc.starting = std.sys.Clock.now() + OPENCODE_START
+        a.hello()
+        a
+    } catch {
+        bfazai.sys.SysError { code, what } => {
+            remove_dir(dir)
+            fail bfazai.Fail { msg: bfazai.sys.SysError { code, what }.text() }
+        }
+    }
+}
+
+fn Agent.hello(mut a: Agent) { a.request("initialize", "{\"protocolVersion\":1,\"clientCapabilities\":{},\"clientInfo\":{\"name\":\"bfazai\",\"version\":\"${bfazai.VERSION}\"}}") }
+
+fn opencode_turn(mut a: Agent) {
+    if !a.verified || a.rpc.queued == "" { return }
+    let text: str = std.mem.take(mut a.rpc.queued)
+    a.rpc.calls = Map.new()
+    a.rpc.spoken = Spoken {}
+    a.rpc.turn = "sent"
+    a.request("session/prompt", "{\"sessionId\":${std.json.encode(a.rpc.session)},\"prompt\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}")
+}
+
+fn opencode_interrupt(mut a: Agent) {
+    a.acked = true
+    a.io.put("{\"jsonrpc\":\"2.0\",\"method\":\"session/cancel\",\"params\":{\"sessionId\":${std.json.encode(a.rpc.session)}}}")
+}
+
+fn opencode_line(mut a: Agent, line: Vec<u8>, mut out: Vec<Event>) -> str {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return "OpenCode sent output bfazai could not read" }
+    if text_of(v, "jsonrpc") != "2.0" { return "OpenCode sent output bfazai could not read" }
+    let method: str = text_of(v, "method")
+    let p: std.json.Value = sub(v, "params")
+    if method != "" {
+        if a.rpc.session != "" && text_of(p, "sessionId") != a.rpc.session { return "OpenCode started another session" }
+        if v.get_view("id") is .Some(id) { return opencode_asks(mut a, method, id.encode(), p, mut out) }
+        if method != "session/update" { return "OpenCode sent something unexpected: ${bfazai.clip(method, 60)}" }
+        return opencode_news(mut a, sub(p, "update"), mut out)
+    }
+    let what: str = a.answered(v)
+    if what == "" { return "OpenCode answered something bfazai did not ask" }
+    let error: std.json.Value = sub(v, "error")
+    if error != .Null {
+        let why: str = hide(a, text_of(error, "message"))
+        if what != "session/prompt" { return "OpenCode refused $what: $why" }
+        a.result = true
+        if !a.interrupted { out.push(.Failed("OpenCode failed: $why")) }
+        return ""
+    }
+    let r: std.json.Value = sub(v, "result")
+    match what {
+        "initialize" => {
+            let info: std.json.Value = sub(r, "agentInfo")
+            if text_of(info, "name") != "OpenCode" || !yes(sub(sub(r, "agentCapabilities"), "promptCapabilities"), "image") { return "OpenCode did not start as expected" }
+            if !new_enough(text_of(info, "version")) { return "OpenCode ${OPENCODE_OLDEST[0]}.${OPENCODE_OLDEST[1]}.${OPENCODE_OLDEST[2]} or newer is needed" }
+            a.request("session/new", "{\"cwd\":${std.json.encode("${a.dir}/cwd")},\"mcpServers\":[]}")
+        },
+        "session/new" => {
+            a.rpc.session = text_of(r, "sessionId")
+            if !a.rpc.session.starts_with("ses_") { return "OpenCode did not start a session" }
+            return opencode_options(mut a, sub(r, "configOptions"), true, mut out)
+        },
+        "session/set_config_option" => return opencode_options(mut a, sub(r, "configOptions"), false, mut out),
+        "session/prompt" => {
+            a.result = true
+            a.rpc.turn = ""
+            if a.interrupted { return "" }
+            say_spoken(mut a, mut out)
+            let how: str = text_of(r, "stopReason")
+            out.push(if how == "end_turn" { .Done { model: a.model.clone(), cost: 0.0 } } else { .Failed("OpenCode stopped before finishing ($how)") })
+        },
+        _ => {},
+    }
+    ""
+}
+
+/// Whether a version is at least the oldest whose rules for tools bfazai relies on.
+fn new_enough(version: str) -> bool {
+    let parts: Vec<str> = (if version.starts_with("v") { version[1..version.len()].clone() } else { version.clone() }).split(".")
+    if parts.len() != 3 { return false }
+    let have: Vec<u64> = []
+    for p in parts { have.push(std.num.parse_u64(p) catch { std.Malformed { .. } => return false, std.Overflow { .. } => return false }) }
+    for i in 0..3 { if have[i] != OPENCODE_OLDEST[i] { return have[i] > OPENCODE_OLDEST[i] } }
+    true
+}
+
+fn offers(option: std.json.Value, value: str) -> bool {
+    let all: std.json.Value = sub(option, "options")
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) && text_of(x, "value") == value { return true } }
+    false
+}
+
+/// Checks the session's mode and model, and sets the wanted effort when the model has it.
+fn opencode_options(mut a: Agent, options: std.json.Value, first: bool, mut out: Vec<Event>) -> str {
+    let mode: bool = false
+    let model: str = ""
+    let effort: bool = false
+    for i in 0..options.len() {
+        let .Some(o) = options.at_view(i) else { continue }
+        let now: str = text_of(o, "currentValue")
+        match text_of(o, "id") {
+            "mode" => mode = now == "bfazai" && sub(o, "options").len() == 1,
+            "model" => model = now,
+            "effort" => effort = a.rpc.effort != "" && now != a.rpc.effort && offers(o, a.rpc.effort),
+            _ => return "OpenCode has an option bfazai does not know",
+        }
+    }
+    if !mode { return "OpenCode did not start in bfazai's own mode" }
+    if model == "" || (a.model != "" && a.model != model) { return "OpenCode changed its model" }
+    a.model = model.clone()
+    if a.verified { return "" }
+    if first && effort {
+        a.request("session/set_config_option", "{\"sessionId\":${std.json.encode(a.rpc.session)},\"configId\":\"effort\",\"value\":${std.json.encode(a.rpc.effort)}}")
+        return ""
+    }
+    if a.rpc.model != "" && a.rpc.model != model { out.push(.Notice("OpenCode can't use ${a.rpc.model}, so it uses $model")) }
+    a.verified = true
+    a.rpc.starting = 0
+    out.push(.Verified)
+    opencode_turn(mut a)
+    ""
+}
+
+/// It may ask to use a tool of bfazai's that it has just called; that is where bfazai's own approvals
+/// come in, so the answer is yes, this once.
+fn opencode_asks(mut a: Agent, method: str, id: str, p: std.json.Value, mut out: Vec<Event>) -> str {
+    let call: std.json.Value = sub(p, "toolCall")
+    let known: Option<str> = a.rpc.calls.lookup(text_of(call, "toolCallId"))
+    if method != "session/request_permission" || known != .Some(text_of(call, "name")) { return opencode_stray(mut out) }
+    let once: str = ""
+    let options: std.json.Value = sub(p, "options")
+    for i in 0..options.len() { if options.at_view(i) is .Some(o) && text_of(o, "kind") == "allow_once" { once = text_of(o, "optionId") } }
+    if once == "" { return opencode_stray(mut out) }
+    let answer: str = if a.interrupted { "{\"outcome\":\"cancelled\"}" } else { "{\"outcome\":\"selected\",\"optionId\":${std.json.encode(once)}}" }
+    a.io.put("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"outcome\":$answer}}")
+    ""
+}
+
+fn opencode_stray(mut out: Vec<Event>) -> str {
+    out.push(.Forbidden)
+    "OpenCode $NOT_ALLOWED"
+}
+
+fn say_spoken(mut a: Agent, mut out: Vec<Event>) {
+    let s: Spoken = std.mem.replace(mut a.rpc.spoken, Spoken {})
+    if s.text.trim() != "" { out.push(.Message { id: s.id, text: s.text }) }
+}
+
+fn opencode_news(mut a: Agent, u: std.json.Value, mut out: Vec<Event>) -> str {
+    let quiet: bool = !a.running || a.interrupted
+    match text_of(u, "sessionUpdate") {
+        "available_commands_update" => {},
+        "config_option_update" => if a.verified { return opencode_options(mut a, sub(u, "configOptions"), false, mut out) },
+        "agent_thought_chunk" => {},
+        "usage_update" => {},
+        "session_info_update" => {},
+        "agent_message_chunk" => {
+            let text: str = text_of(sub(u, "content"), "text")
+            if quiet || text == "" { return "" }
+            if a.rpc.spoken.id != text_of(u, "messageId") {
+                say_spoken(mut a, mut out)
+                a.rpc.spoken.id = text_of(u, "messageId")
+            }
+            a.rpc.spoken.text.push(text)
+            a.spoke = true
+            out.push(.Delta(text))
+        },
+        "tool_call" => {
+            let id: str = text_of(u, "toolCallId")
+            let name: str = text_of(u, "name")
+            if a.rpc.turn == "" || id == "" || a.rpc.calls.contains(id) || !name.starts_with(OPENCODE_TOOL) { return opencode_stray(mut out) }
+            let ours: str = name[OPENCODE_TOOL.len()..name.len()].clone()
+            if !a.tools.contains(ours) { return opencode_stray(mut out) }
+            a.rpc.calls.insert(id, name)
+            if quiet { return "" }
+            say_spoken(mut a, mut out)
+            out.push(.ToolUse)
+        },
+        "tool_call_update" => {
+            let known: Option<str> = a.rpc.calls.lookup(text_of(u, "toolCallId"))
+            let name: str = text_of(u, "name")
+            if known == .None || (name != "" && known != .Some(name)) { return opencode_stray(mut out) }
+        },
+        _ => return opencode_stray(mut out),
+    }
+    ""
+}

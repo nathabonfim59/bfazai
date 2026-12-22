@@ -11,7 +11,7 @@ test "bad settings are refused with the reason" {
     for (raw, why) in [
         ("[]", "settings must be a JSON object"),
         (r#"{"approvals":"never"}"#, "approvals \"never\" is not one of consequential, everything, nothing, yolo"),
-        (r#"{"agent":"codex"}"#, "agent \"codex\" is not supported here; only claude is"),
+        (r#"{"agent":"gemini"}"#, "agent \"gemini\" is not one of claude, codex, opencode"),
         (r#"{"continue_within":-1}"#, "continue_within must be a number of nanoseconds, 0 or more"),
         (r#"{"model":"-x"}"#, "model \"-x\" is not a model name"),
         (r#"{"model":"a b"}"#, "model \"a b\" is not a model name"),

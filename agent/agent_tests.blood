@@ -8,7 +8,9 @@ fn fresh() -> Agent { over(bfazai.sys.Child {}, "", ["hush"], []) }
 fn feed(mut a: Agent, lines: Vec<str>) -> str {
     let out: Vec<Event> = []
     for l in lines {
-        let bad: str = handle(mut a, std.bytes.of_str(l), mut out)
+        let raw: Vec<u8> = std.bytes.of_str(l)
+        let bad: str = if a.kind == .Codex { codex_line(mut a, raw, mut out) } else if a.kind == .OpenCode { opencode_line(mut a, raw, mut out) } else { handle(mut a, raw, mut out) }
+        if bad == "" { a.settle(mut out) }
         if bad != "" { return "end: $bad" }
     }
     let s: str = ""
@@ -22,9 +24,15 @@ fn feed(mut a: Agent, lines: Vec<str>) -> str {
             .Stopped => s.push("stopped"),
             .Failed(t) => s.push("failed: $t"),
             .Forbidden => s.push("forbidden"),
+            .Notice(t) => s.push("[$t] "),
+            .Models(all) => s.push(std.text.join(all, ",")),
         }
     }
     s
+}
+
+test "a private directory names the process it belongs to" {
+    assert owner_of("bfazai-agent-12-ab") == 12 && owner_of("bfazai-agent-ab") == 0 && owner_of("bfazai-agent-x-ab") == 0 && owner_of("other-agent-12-ab") == 0
 }
 
 test "a turn streams its text once" {

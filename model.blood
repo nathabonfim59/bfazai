@@ -76,7 +76,7 @@ pub struct Conversation {
 /// What is wrong with each part, or "".
 @derive(Eq)
 pub struct Health {
-    pub claude: str = ""
+    pub agent: str = ""
     pub hex: str = ""
     pub takeover: str = ""
     pub input: str = ""
@@ -167,7 +167,7 @@ pub fn Approval.json(a: Approval) -> str {
 
 pub fn Health.json(h: Health) -> str {
     let o: Obj = obj()
-    o.text("claude", h.claude)
+    o.text("agent", h.agent)
     o.text("hex", h.hex)
     o.text("takeover", h.takeover)
     o.text("input", h.input)

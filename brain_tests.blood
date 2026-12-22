@@ -11,7 +11,7 @@ fn brain(script: str, approvals: bfazai.config.Approvals) -> Brain needs { bfaza
     b.watch = bfazai.takeover.pretend()
     b.next_health = std.u64.MAX
     let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["/bin/sh", "-c", "read a; echo '$INIT'; $script"], env: ["PATH=/usr/bin:/bin"], cwd: "/", stdin: true, capture: true })?
-    b.session.push(Session { agent: bfazai.agent.over(child, "", [], []), capability: "cap", model: "", effort: "", ids: Map.new() })
+    b.session.push(Session { agent: bfazai.agent.over(child, "", [], []), name: "", capability: "cap", model: "", effort: "", ids: Map.new() })
     b
 }
 

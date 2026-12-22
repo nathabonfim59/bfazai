@@ -6,6 +6,14 @@ const START_W: f64 = 960.0
 const START_H: f64 = 680.0
 const HISTORY: u64 = 500
 
+/// Another bfazai whose output the window waits for: the doctor's report, or an agent's models.
+struct Run {
+    child: bfazai.sys.Child
+    heard: std.bytes.Bytes
+    /// The agent whose models it lists, "" for the doctor.
+    agent: str
+}
+
 struct Window {
     conn: bfazai.wl.Conn
     registry: u32 = 0
@@ -37,8 +45,7 @@ struct Window {
     pages: bfazai.pages.Pages = bfazai.pages.Pages {}
     letters: bfazai.paint.Type
     jobs: Vec<bfazai.pages.Job> = []
-    doctor: Vec<bfazai.sys.Child> = []
-    heard: std.bytes.Bytes
+    runs: Vec<Run> = []
 }
 
 fn Window.bind(mut w: Window, name: u32, iface: str, version: u32) -> u32 {
@@ -270,36 +277,60 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             w.pages.note = why.clone()
             if why == "" { w.pages.gone(id) }
         },
-        .Check => {
-            if !w.doctor.is_empty() { return }
-            let env: Vec<str> = []
-            for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
-            w.heard.clear()
+        .Check => if !w.pages.checking {
             w.pages.report = []
-            let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe.clone(), "doctor"], env, cwd: "/" }) catch {
-                e => {
-                    w.pages.report = ["Can't run bfazai doctor: ${e.text()}"]
-                    return
-                }
-            }
             w.pages.checking = true
-            w.doctor.push(c)
+            w.start(exe, "")
         },
+        .List => {},
     }
+    let agent: str = w.pages.unlisted()
+    if w.pages.tab == 1 && agent != "" && !w.runs.any({ r => r.agent == agent }) { w.start(exe, agent) }
 }
 
-/// Collects the report of a running `bfazai doctor`.
-fn Window.listen(mut w: Window) needs { bfazai.sys.Sys } {
-    if w.doctor.is_empty() { return }
-    if bfazai.sys.read_some(w.doctor[0].stdout, mut w.heard, 65536) != .Closed { return }
-    let _ = w.doctor[0].try_wait()
-    let _ = w.doctor[0].kill_group()
-    w.doctor[0].close_pipes()
-    let _ = w.doctor[0].try_wait()
-    w.doctor.clear()
-    w.pages.checking = false
-    w.pages.report = std.text.from_utf8_lossy(w.heard.view_of()).lines()
+fn Window.start(mut w: Window, exe: str, agent: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+    let argv: Vec<str> = if agent == "" { [exe.clone(), "doctor"] } else { [exe.clone(), "models", agent.clone()] }
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/" }) catch {
+        e => {
+            w.heard(agent, "Can't run bfazai: ${e.text()}")
+            return
+        }
+    }
+    w.runs.push(Run { child, heard: std.bytes.Bytes.new(), agent: agent.clone() })
+}
+
+fn Window.heard(mut w: Window, agent: str, said: str) {
     w.dirty = true
+    if agent == "" {
+        w.pages.checking = false
+        w.pages.report = said.lines()
+        return
+    }
+    if w.pages.unlisted() != agent { return }
+    w.pages.models_of = agent.clone()
+    // The reason for having none goes to its stderr, and Setup shows it.
+    w.pages.models = said.lines().filter { l => l != "" && !l.contains(" ") }
+}
+
+/// Collects what the runs say until they end.
+fn Window.listen(mut w: Window) needs { bfazai.sys.Sys } {
+    let i: u64 = 0
+    while i < w.runs.len() {
+        if bfazai.sys.read_some(w.runs[i].child.stdout, mut w.runs[i].heard, 65536) != .Closed {
+            i += 1
+            continue
+        }
+        let _ = w.runs[i].child.try_wait()
+        let _ = w.runs[i].child.kill_group()
+        w.runs[i].child.close_pipes()
+        let _ = w.runs[i].child.try_wait()
+        let agent: str = w.runs[i].agent.clone()
+        let said: str = std.text.from_utf8_lossy(w.runs[i].heard.view_of())
+        let _ = w.runs.remove(i) catch { _ => return }
+        w.heard(agent, said)
+    }
 }
 
 pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
@@ -308,7 +339,7 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let font: Option<bfazai.font.Font> = bfazai.font.load()
     if font is .None { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
     let w: Window = Window {
-        conn: bfazai.wl.dial()?, outputs: Map.new(), buffers: Set.new(), heard: std.bytes.Bytes.new(),
+        conn: bfazai.wl.dial()?, outputs: Map.new(), buffers: Set.new(),
         keys: bfazai.typing.keyboard((std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_CTYPE") ?? std.sys.Env.var("LANG") ?? "").starts_with("pt")),
         letters: bfazai.paint.letters(move font),
     }
@@ -327,7 +358,7 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     while w.open {
         w.conn.flush()?
         let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: w.conn.fd, events: bfazai.sys.POLLIN, revents: 0 }]
-        if !w.doctor.is_empty() { fds.push(bfazai.sys.PollFd { fd: w.doctor[0].stdout, events: bfazai.sys.POLLIN, revents: 0 }) }
+        for r in w.runs { fds.push(bfazai.sys.PollFd { fd: r.child.stdout, events: bfazai.sys.POLLIN, revents: 0 }) }
         let _ = bfazai.sys.wait(mut fds, if w.held is .Some(_) { 40 } else { 60000 })
         let now: u64 = std.sys.Clock.now()
         let _ = w.conn.fill(0)
@@ -344,6 +375,6 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
         w.listen()
         if w.ready && w.dirty { w.draw()? }
     }
-    if !w.doctor.is_empty() { let _ = w.doctor[0].kill_group() }
+    for r in w.runs { let _ = r.child.kill_group() }
     w.conn.close()
 }

@@ -46,6 +46,20 @@ test "a setting is saved as it is chosen" {
     assert p.key(.Escape) is .Nothing && p.edit is .None && p.settings.model == "claude-x"
 }
 
+test "each agent has its own models" {
+    let p: Pages = Pages {}
+    assert press(mut p, .Tab(1)) is .List && p.unlisted() == ""
+    let _ = press(mut p, .Set(1, 1))
+    assert press(mut p, .Set(0, 2)) is .Save && p.settings.agent == "opencode" && p.settings.model == "" && p.unlisted() == "opencode"
+    drawn(mut p)
+    p.models_of = "opencode"
+    for i in 0..20 { p.models.push("a/m$i") }
+    assert p.unlisted() == "" && press(mut p, .Set(1, MODEL_BUTTONS)) is .Save && p.settings.model == "a/m7"
+    assert !p.hits.any({ h => h.1 == .Set(1, MODEL_BUTTONS + 1) })
+    let _ = press(mut p, .Set(0, 1))
+    assert p.choices() == [""] && p.unlisted() == "codex"
+}
+
 test "setup runs its checks when it is first opened" {
     let p: Pages = Pages {}
     assert press(mut p, .Tab(2)) is .Check

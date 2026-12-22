@@ -64,6 +64,21 @@ fn claude() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     c
 }
 
+/// Codex and OpenCode answer with their models only when a login works.
+fn other_agent(k: bfazai.agent.Kind) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    let c: Check = Check { name: k.name(), problem: bfazai.agent.missing(k) }
+    c.fix = if k == .Codex { "Install Codex, then run codex login and choose your ChatGPT subscription." } else { "Install OpenCode, then run opencode auth login." }
+    if c.problem != "" { return c }
+    let models: Vec<str> = bfazai.agent.models(k) catch {
+        bfazai.Fail { msg } => {
+            c.problem = msg
+            return c
+        }
+    }
+    c.ok = "Logged in, with ${models.len()} models that can see the screen"
+    c
+}
+
 fn takeover(needed: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let w: bfazai.takeover.Watch = bfazai.takeover.none()
     w.scan(std.sys.Clock.now())
@@ -81,15 +96,16 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
     [
         Check { name: "Screenshots", ok: "The compositor lets bfazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "This compositor doesn't let bfazai take screenshots" }, fix: "Use a compositor with wlr-screencopy, such as niri or sway." },
         Check { name: "Input", ok: "The compositor lets bfazai click and type", problem: if why != "" { why.clone() } else if o.input { "" } else { "This compositor doesn't let bfazai send input" }, fix: "Use a compositor with virtual pointer and keyboard, such as niri or sway." },
-        Check { name: "Windows", ok: "niri lists and focuses windows", problem: if bfazai.niri.available() { "" } else { "Window titles and focus need niri" }, fix: "Optional: without it Claude finds windows by looking at the screen.", required: false },
+        Check { name: "Windows", ok: "niri lists and focuses windows", problem: if bfazai.niri.available() { "" } else { "Window titles and focus need niri" }, fix: "Optional: without it the agent finds windows by looking at the screen.", required: false },
     ]
 }
 
 /// Prints the report; answers how many required things fail.
 pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
     let settings: bfazai.config.Settings = bfazai.config.load()?
+    let kind: bfazai.agent.Kind = bfazai.agent.kind(settings.agent)
     let all: Vec<Check> = [
-        claude(),
+        if kind == .Claude { claude() } else { other_agent(kind) },
         Check { name: "Hex", ok: "Hex is running", problem: bfazai.hex.problem(), fix: "Install Hex and run hex start. Without it, use bfazai ctl ask." },
         takeover(settings.need_takeover),
     ]

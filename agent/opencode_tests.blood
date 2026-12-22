@@ -1,0 +1,100 @@
+namespace bfazai.agent
+
+const OPTIONS: str = r#"[{"id":"mode","type":"select","category":"mode","currentValue":"bfazai","options":[{"value":"bfazai","name":"b"}]},{"id":"model","type":"select","category":"model","currentValue":"p/m","options":[{"value":"p/m","name":"M"}]},{"id":"effort","type":"select","category":"thought_level","currentValue":"default","options":[{"value":"default","name":"d"},{"value":"high","name":"h"}]}]"#
+
+fn opencode(effort: str) -> Agent {
+    let a: Agent = over(bfazai.sys.Child {}, "/d", ["hush"], [])
+    a.kind = .OpenCode
+    a.tools = ["click"]
+    a.rpc.effort = effort.clone()
+    a.hello()
+    a
+}
+
+fn greeting(version: str, options: str) -> Vec<str> {
+    [
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1,\"agentInfo\":{\"name\":\"OpenCode\",\"version\":\"$version\"},\"agentCapabilities\":{\"promptCapabilities\":{\"image\":true}}}}",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"sessionId\":\"ses_1\",\"configOptions\":$options}}",
+    ]
+}
+
+fn news(body: str) -> str { "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":\"ses_1\",\"update\":$body}}" }
+
+fn chunk(id: str, text: str) -> str { news("{\"sessionUpdate\":\"agent_message_chunk\",\"messageId\":\"$id\",\"content\":{\"type\":\"text\",\"text\":\"$text\"}}") }
+
+const CALL: str = r#"{"sessionUpdate":"tool_call","toolCallId":"c1","name":"bfazai_click","title":"t","status":"pending"}"#
+
+fn asking() -> Agent {
+    let a: Agent = opencode("")
+    a.say("hi")
+    assert feed(mut a, greeting("2.5.0", OPTIONS)) == "verified "
+    a
+}
+
+test "opencode answers with bfazai's tools" {
+    let a: Agent = asking()
+    let ask: str = r#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"ses_1","toolCall":{"toolCallId":"c1","name":"bfazai_click"},"options":[{"optionId":"o","kind":"allow_once"},{"optionId":"x","kind":"allow_always"}]}}"#
+    let end: str = r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#
+    assert feed(mut a, [chunk("m1", "On "), chunk("m1", "it."), news(CALL), ask, news(r#"{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"}"#), chunk("m2", "Done."), end])
+        == "+On  +it. m1=On it. tool +Done. m2=Done. done p/m 0"
+    assert !a.running
+}
+
+test "opencode must have no tools but ours" {
+    for body in [CALL.replace("bfazai_click", "bash"), CALL.replace("bfazai_click", "bfazai_shell"), r#"{"sessionUpdate":"tool_call_update","toolCallId":"c9"}"#, r#"{"sessionUpdate":"something_new"}"#] {
+        let a: Agent = asking()
+        assert feed(mut a, [news(body)]) == "end: OpenCode $NOT_ALLOWED"
+    }
+    for method in ["fs/read_text_file", "terminal/create", "session/request_permission"] {
+        let a: Agent = asking()
+        assert feed(mut a, ["{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"$method\",\"params\":{\"sessionId\":\"ses_1\"}}"]) == "end: OpenCode $NOT_ALLOWED"
+    }
+}
+
+test "opencode has to start in bfazai's mode" {
+    let old: Agent = opencode("")
+    assert feed(mut old, greeting("2.2.5", OPTIONS)) == "end: OpenCode 2.2.6 or newer is needed"
+    let build: Agent = opencode("")
+    assert feed(mut build, greeting("2.5.0", OPTIONS.replace("\"currentValue\":\"bfazai\"", "\"currentValue\":\"build\""))) == "end: OpenCode did not start in bfazai's own mode"
+    assert new_enough("v2.10.0") && new_enough("3.0.0") && !new_enough("2.5.0-beta") && !new_enough("1.9.9")
+}
+
+test "an effort is set before the first request" {
+    let a: Agent = opencode("high")
+    a.say("hi")
+    assert feed(mut a, greeting("2.5.0", OPTIONS)) == ""
+    assert feed(mut a, ["{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"configOptions\":${OPTIONS.replace("\"currentValue\":\"default\"", "\"currentValue\":\"high\"")}}}"]) == "verified "
+}
+
+test "a stopped opencode turn says nothing more" {
+    let a: Agent = asking()
+    a.interrupt(0)
+    assert feed(mut a, [chunk("m1", "late"), r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"cancelled"}}"#]) == "stopped"
+}
+
+test "only models known to see are offered" {
+    let data: std.json.Value = std.json.Value.parse(r#"{"p":{"models":{"eye":{"modalities":{"input":["text","image"]}},"blind":{"modalities":{"input":["text"]},"attachment":true},"old":{"attachment":true}}},"opencode-go":{"models":{"muse-ember-1.1":{"modalities":{"input":["image"]}}}}}"#) ?? .Null
+    assert seeing("p/eye\np/blind\np/old\np/unknown\nopencode-go/muse-ember-1.1\n", data) == [OPENCODE_BEST, "p/eye", "p/old"]
+}
+
+test "a login is copied without what renews it" {
+    let all: std.json.Value = std.json.Value.parse(r#"[{"id":"1","integrationID":"x","active":false,"value":{"type":"key","key":"A"}},{"id":"2","integrationID":"x","active":true,"value":{"type":"oauth","access":"B","refresh":"SECRET","expires":9000000}},{"id":"3","integrationID":"y","active":true,"value":{"type":"external"}}]"#) ?? .Null
+    let copy: str = try { one_login(all, "x", 0)? } catch { bfazai.Fail { msg } => msg }
+    assert copy == r#"[{"id":"2","integrationID":"x","active":true,"value":{"type":"oauth","access":"B","refresh":"not-copied","expires":9000000}}]"#
+    let late: str = try { one_login(all, "x", 9_000_000)? } catch { bfazai.Fail { msg } => msg }
+    assert late.contains("has expired")
+    let none: str = try { one_login(all, "y", 0)? } catch { bfazai.Fail { msg } => msg }
+    assert none.contains("no stored login")
+}
+
+test "opencode's settings say no to everything else" {
+    let v: std.json.Value = std.json.Value.parse(opencode_config("/d", "/b", "/s", "cap", "p/m", "x", "be \"good\"")) ?? .Null
+    let rules: std.json.Value = sub(v, "policies")
+    let shown: str = ""
+    for i in 0..rules.len() {
+        let .Some(r) = rules.at_view(i) else { continue }
+        shown.push("${text_of(r, "action")} ${text_of(r, "resource")} ${text_of(r, "effect")}\n")
+    }
+    assert shown == "tool.use * deny\nplugin.use * deny\nskill.use * deny\nmcp.use * deny\nwebsearch.use * deny\nintegration.connect * deny\ntool.use bfazai_*:* allow\nmcp.use bfazai allow\nprovider.use * deny\nprovider.use p allow\nintegration.use * deny\nintegration.use x allow\nintegration.use x#* allow\n"
+    assert text_of(sub(sub(v, "agents"), "bfazai"), "system") == "be \"good\"" && text_of(v, "model") == "p/m"
+}

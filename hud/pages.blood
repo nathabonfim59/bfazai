@@ -33,7 +33,7 @@ pub enum Do {
 }
 
 /// What the window has to carry out.
-pub enum Job { Nothing, Save, Forget(str), Check }
+pub enum Job { Nothing, Save, Forget(str), Check, List }
 
 pub struct Pages {
     pub tab: u64 = 0
@@ -51,6 +51,9 @@ pub struct Pages {
     /// The report of `bfazai doctor`.
     pub report: Vec<str> = []
     pub checking: bool = false
+    /// The models of an agent that has its own list, and the agent they belong to.
+    pub models: Vec<str> = []
+    pub models_of: str = ""
     list_at: f64 = 0.0
     body_at: f64 = 0.0
     list_end: f64 = 0.0
@@ -63,6 +66,9 @@ const EFFORTS: [str; 6] = ["", "low", "medium", "high", "xhigh", "max"]
 const MINUTE: u64 = 60_000_000_000
 const WINDOWS: [u64; 5] = [0, 1, 3, 10, 60]
 const MODELS: [str; 5] = ["", "opus", "sonnet", "haiku", "fable"]
+const AGENTS: [str; 3] = ["claude", "codex", "opencode"]
+/// How many models get a button; the others can be typed.
+const MODEL_BUTTONS: u64 = 8
 
 struct Field {
     title: str
@@ -76,7 +82,35 @@ fn index(all: Vec<str>, s: str) -> u64 { all.find_index({ x => x == s }) ?? all.
 
 fn yes(on: bool) -> u64 { if on { 0 } else { 1 } }
 
-fn fields(s: bfazai.config.Settings) -> Vec<Field> {
+/// The agent a settings value means, as it is saved.
+fn agent_of(s: bfazai.config.Settings) -> str { if s.agent == "" { "claude" } else { s.agent.clone() } }
+
+/// The model names behind the buttons, "" for the default.
+fn Pages.choices(p: Pages) -> Vec<str> {
+    if agent_of(p.settings) == "claude" { return MODELS.to_vec() }
+    let all: Vec<str> = [""]
+    if p.models_of == agent_of(p.settings) { for m in p.models.slice(0, std.num.min(p.models.len(), MODEL_BUTTONS)) { all.push(m.clone()) } }
+    all
+}
+
+fn Pages.model_field(p: Pages) -> Field {
+    let all: Vec<str> = p.choices()
+    let at: u64 = index(all, p.settings.model)
+    let agent: str = agent_of(p.settings)
+    if agent == "claude" { return Field { title: "Model", hint: "Click the name to type another one.", options: ["Default", "Opus", "Sonnet", "Haiku", "Fable"], at } }
+    all[0] = "Default"
+    let hint: str = if p.models_of != agent { "Finding the models that can see the screen…" } else if p.models.is_empty() { "No models found; Setup says why. Click the name to type one." } else if p.models.len() > MODEL_BUTTONS { "The first $MODEL_BUTTONS of ${p.models.len()} models that can see the screen. Click the name to type another one." } else { "The models that can see the screen. Click the name to type another one." }
+    Field { title: "Model", hint, options: all, at }
+}
+
+/// The agent whose models are still to be listed, or "".
+pub fn Pages.unlisted(p: Pages) -> str {
+    let agent: str = agent_of(p.settings)
+    if agent == "claude" || agent == p.models_of { "" } else { agent }
+}
+
+fn fields(p: Pages) -> Vec<Field> {
+    let s: bfazai.config.Settings = p.settings.clone()
     let ask: u64 = match s.approvals {
         .Consequential => 0,
         .Everything => 1,
@@ -86,8 +120,8 @@ fn fields(s: bfazai.config.Settings) -> Vec<Field> {
     let within: u64 = 5
     for i in 0..5 { if WINDOWS[i] * MINUTE == s.continue_within { within = i } }
     [
-        Field { title: "Agent", hint: "Runs the conversation, with your own login.", options: ["Claude"], at: 0 },
-        Field { title: "Model", hint: "Click the name to type another one.", options: ["Default", "Opus", "Sonnet", "Haiku", "Fable"], at: index(MODELS.to_vec(), s.model) },
+        Field { title: "Agent", hint: "Runs the conversation, with your own login.", options: ["Claude", "Codex", "OpenCode"], at: index(AGENTS.to_vec(), agent_of(s)) },
+        p.model_field(),
         Field { title: "Effort", hint: "How long the agent thinks before acting.", options: ["Default", "Low", "Medium", "High", "X-high", "Max"], at: index(EFFORTS.to_vec(), s.effort) },
         Field { title: "Ask before", hint: if ask == 3 { "Yolo runs every action, even shell commands, without asking." } else { "Shell commands always ask first, except in Yolo." }, options: ["Important steps", "Every change", "Commands only", "Yolo"], at: ask },
         Field { title: "Require takeover detection", hint: "Act only while bfazai can tell when you touch the mouse or keyboard.", options: ["On", "Off"], at: yes(s.need_takeover) },
@@ -97,9 +131,16 @@ fn fields(s: bfazai.config.Settings) -> Vec<Field> {
     ]
 }
 
-fn set(mut s: bfazai.config.Settings, field: u64, at: u64) {
+fn Pages.set(mut p: Pages, field: u64, at: u64) {
+    let models: Vec<str> = p.choices()
+    let s: bfazai.config.Settings = p.settings.clone()
     match field {
-        1 => s.model = MODELS[at].clone(),
+        0 => if agent_of(s) != AGENTS[at] {
+            s.agent = AGENTS[at].clone()
+            // No two agents name their models alike.
+            s.model = ""
+        },
+        1 => s.model = if at < models.len() { models[at].clone() } else { "" },
         2 => s.effort = EFFORTS[at].clone(),
         3 => s.approvals = match at {
             0 => .Consequential,
@@ -113,6 +154,7 @@ fn set(mut s: bfazai.config.Settings, field: u64, at: u64) {
         7 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
         _ => {},
     }
+    p.settings = s
 }
 
 /// How long ago something was, in words.
@@ -148,6 +190,7 @@ pub fn Pages.click(mut p: Pages, at: bfazai.Point) -> Job {
         .Tab(i) => {
             p.go(i)
             if i == 2 && p.report.is_empty() && !p.checking { return .Check }
+            if i == 1 { return .List }
         },
         .Pick(i) => p.pick(i),
         .Delete => p.sure = true,
@@ -158,7 +201,7 @@ pub fn Pages.click(mut p: Pages, at: bfazai.Point) -> Job {
         },
         .Set(field, i) => {
             p.edit = .None
-            set(mut p.settings, field, i)
+            p.set(field, i)
             return .Save
         },
         .Edit => p.edit = .Some(p.settings.model.clone()),
@@ -185,6 +228,7 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
         .Tab => {
             p.go((p.tab + 1) % 3)
             if p.tab == 2 && p.report.is_empty() && !p.checking { return .Check }
+            if p.tab == 1 { return .List }
         },
         .Up => if p.tab == 0 && p.picked > 0 { p.pick(p.picked - 1) } else { p.scroll(-60.0, false) },
         .Down => if p.tab == 0 { p.pick(p.picked + 1) } else { p.scroll(60.0, false) },
@@ -322,7 +366,7 @@ fn Pages.options(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, w: f64) {
     b.write(mut t, "Settings", x, y + 20.0, 17.0, TEXT)
     b.write(mut t, p.note, x + 100.0, y + 20.0, 12.0, if p.bad { BAD } else { OK })
     y += 44.0
-    let all: Vec<Field> = fields(p.settings)
+    let all: Vec<Field> = fields(p)
     for i in 0..all.len() {
         let f: Field = all[i].clone()
         b.write(mut t, f.title, x, y + 14.0, 13.0, TEXT)

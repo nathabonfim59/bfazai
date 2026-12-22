@@ -634,3 +634,9 @@ fn window_list(all: Vec<bfazai.niri.Window>) -> str {
     }
     s
 }
+
+pub fn Tools.names(t: Tools) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in t.list { out.push(x.name.clone()) }
+    out
+}

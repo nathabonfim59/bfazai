@@ -1,0 +1,139 @@
+/// The settings Codex runs with: its own tools, plugins, memories, telemetry and history are off.
+/// Codex runs with --strict-config, so a name it no longer knows stops it with an error.
+namespace bfazai.agent
+
+const CODEX_CONFIG: str = """
+model_provider = "openai"
+forced_login_method = "chatgpt"
+cli_auth_credentials_store = "file"
+sandbox_mode = "read-only"
+approval_policy = "never"
+web_search = "disabled"
+suppress_unstable_features_warning = true
+allow_login_shell = false
+check_for_update_on_startup = false
+include_apps_instructions = false
+include_collaboration_mode_instructions = false
+include_environment_context = false
+include_permissions_instructions = false
+project_doc_max_bytes = 0
+notify = []
+
+[features]
+agent_message_board = false
+agent_message_board_mcp = false
+analytics_plan_history = false
+apps = false
+apps_early_resource_discovery = false
+browser_annotation_api = false
+browser_use = false
+browser_use_external = false
+browser_use_full_cdp_access = false
+catalog_apps_instructions = false
+code_mode = false
+code_mode_all_tools_schema = false
+code_mode_buffered_exec = false
+code_mode_host = false
+code_mode_host_output_truncation = false
+code_mode_interrupt = false
+code_mode_mcp_result_dedup = false
+code_mode_only = false
+code_mode_only_strict_3p_tools = false
+code_mode_prewarm = false
+code_mode_schema_composition = false
+code_mode_tool_description_first = false
+code_mode_tool_search = false
+collaboration_modes = false
+computer_use = false
+daemon_auto_start = false
+defer_image_generation = false
+enable_fanout = false
+enable_mcp_apps = false
+exec_permission_approvals = false
+hooks = false
+image_generation = false
+in_app_browser = false
+in_app_local_automation = false
+js_repl = false
+js_repl_tools_only = false
+mcp_refresh_reason_telemetry = false
+memories = false
+multi_agent_mode = false
+multi_agent_v2 = false
+omit_app_server_notification_media = true
+omit_skill_descriptions = true
+plugin_discovery_prefetch = false
+plugin_hooks = false
+plugin_sharing = false
+plugins = false
+recommended_plugins = false
+remote_plugin = false
+request_permissions_tool = false
+request_rule = false
+runtime_metrics = false
+search_tool = false
+send_async_message = false
+shell_snapshot = false
+shell_tool = false
+skill_catalog_deltas = false
+skill_env_var_dependency_prompt = false
+skill_mcp_dependency_install = false
+skill_search = false
+skip_host_skill_discovery = true
+standalone_web_search = false
+statsig_gates = false
+tool_search = false
+tool_suggest = false
+unified_exec = false
+view_image = false
+wake_on_agent_messages = false
+web_search_indexed_default = false
+write_stdin_approval = false
+
+[history]
+persistence = "none"
+
+[analytics]
+enabled = false
+
+[feedback]
+enabled = false
+
+[otel]
+exporter = "none"
+log_agent_responses = false
+log_user_prompt = false
+metrics_exporter = "none"
+trace_exporter = "none"
+
+[memories]
+dedicated_tools = false
+generate_memories = false
+use_memories = false
+
+[agents]
+enabled = false
+
+[apps._default]
+destructive_enabled = false
+enabled = false
+open_world_enabled = false
+
+[plugins._default]
+enabled = false
+
+[skills]
+include_instructions = false
+
+[skills.bundled]
+enabled = false
+
+[tui]
+notifications = false
+
+[browser_use]
+allow_history_access = false
+
+[computer_use]
+default_app_access = "deny"
+"""

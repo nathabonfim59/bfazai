@@ -1,5 +1,6 @@
-/// One Claude Code process: `claude -p` with stream-json both ways, bfazai's MCP server as its only
-/// tools and the user's subscription as its only login. Anything unexpected ends it.
+/// One agent process with bfazai's MCP server as its only tools and the user's own login. Claude Code
+/// is here (`claude -p` with stream-json both ways, on the subscription only); `codex.blood` and
+/// `opencode.blood` have what differs for those. Anything unexpected ends it.
 namespace bfazai.agent
 
 const MAX_LINE: u64 = 12582912
@@ -22,7 +23,32 @@ const ENV_SECRET: [str; 7] = [
     "CLAUDE_CODE_OAUTH_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
 ]
 
+@derive(Copy, Eq)
+pub enum Kind { Claude, Codex, OpenCode }
+
+/// The agent a settings value means.
+pub fn kind(s: str) -> Kind { if s == "codex" { .Codex } else if s == "opencode" { .OpenCode } else { .Claude } }
+
+/// Why an agent can't run at all, or "".
+pub fn missing(k: Kind) -> str needs { std.sys.Host } {
+    let (program, name) = match k {
+        .Claude => ("claude", "Claude Code"),
+        .Codex => ("codex", "Codex"),
+        .OpenCode => ("opencode", "OpenCode"),
+    }
+    if std.sys.which(program, .AllowScripts) is .Some(_) { "" } else { "$name isn't installed" }
+}
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .Claude => "Claude",
+        .Codex => "Codex",
+        .OpenCode => "OpenCode",
+    }
+}
+
 pub struct Config {
+    pub kind: Kind = .Claude
     /// The program that serves `mcp`, bfazai itself.
     pub exe: str
     pub socket: str
@@ -32,6 +58,10 @@ pub struct Config {
     pub past: Vec<Past> = []
     /// The browser extension is connected.
     pub browser: bool = false
+    /// The names of bfazai's tools, for an agent that does not report them.
+    pub tools: Vec<str> = []
+    /// Only find out which models there are.
+    pub list: bool = false
 }
 
 /// What a turn reports.
@@ -48,9 +78,15 @@ pub enum Event {
     /// The turn failed. `dead` tells through `Agent.dead` whether the process went with it.
     Failed(str)
     Forbidden
+    /// Something the user should know, such as another model being used.
+    Notice(str)
+    /// The models that can see pictures, for `Config.list`.
+    Models(Vec<str>)
 }
 
 pub struct Agent {
+    kind: Kind = .Claude
+    rpc: Rpc
     child: bfazai.sys.Child
     io: bfazai.sys.Lines
     diag: std.bytes.Bytes
@@ -103,6 +139,21 @@ fn args(c: Config) -> Vec<str> {
 
 /// A private directory in memory for Claude to run in, so nothing it leaves reaches a disk and no
 /// project settings are found around it.
+/// Removes the private directories of a bfazai that ended without doing so; they can hold a login.
+fn sweep(base: str) needs { std.sys.Host } {
+    for e in std.sys.Fs.list(base) catch { std.sys.IoError { .. } => [] } {
+        let owner: u64 = owner_of(e.name)
+        if owner != 0 && !(std.sys.Fs.exists("/proc/$owner") catch { std.sys.IoError { .. } => true }) { remove_dir("$base/${e.name}") }
+    }
+}
+
+/// The process id in the name of a private directory, or 0.
+fn owner_of(name: str) -> u64 {
+    let parts: Vec<str> = name.split("-")
+    if parts.len() != 4 || parts[0] != "bfazai" || parts[1] != "agent" { return 0 }
+    std.num.parse_u64(parts[2]) catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 }
+}
+
 fn private_dir() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     for base in [std.sys.Env.var("XDG_RUNTIME_DIR") ?? "", "/dev/shm"] {
         if !base.starts_with("/") || !bfazai.sys.in_memory(base) { continue }
@@ -110,13 +161,14 @@ fn private_dir() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fa
             let st: std.sys.Stat = std.sys.Fs.lstat(base)?
             if st.kind != .Dir { continue }
             let raw: Vec<u8> = std.sys.Random.bytes(12)?
-            let dir: str = "$base/bfazai-agent-${std.enc.hex_str(raw)}"
+            sweep(base)
+            let dir: str = "$base/bfazai-agent-${std.sys.Fs.read_link("/proc/self")?}-${std.enc.hex_str(raw)}"
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             dir
         } catch { std.sys.IoError { .. } => "", std.os.Errno { .. } => "" }
         if made != "" { return made }
     }
-    fail bfazai.Fail { msg: "no private directory in memory to run Claude in (XDG_RUNTIME_DIR or /dev/shm)" }
+    fail bfazai.Fail { msg: "no private directory in memory to run the agent in (XDG_RUNTIME_DIR or /dev/shm)" }
 }
 
 /// The parts of bfazai's environment Claude gets.
@@ -128,6 +180,8 @@ pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
 
 /// Starts Claude. It says nothing before the first request, so its setup is checked during that.
 pub fn start(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if c.kind == .Codex { return start_codex(c)? }
+    if c.kind == .OpenCode { return start_opencode(c)? }
     let .Some(exe) = std.sys.which("claude", .AllowScripts) else { fail bfazai.Fail { msg: "find claude: not in PATH; install Claude Code and log in" } }
     let env: Vec<str> = clean_env()
     let secrets: Vec<str> = [c.capability.clone()]
@@ -149,6 +203,7 @@ pub fn start(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { 
 
 fn over(child: bfazai.sys.Child, dir: str, secrets: Vec<str>, past: Vec<Past>) -> Agent {
     Agent {
+        rpc: rpc(),
         child,
         io: bfazai.sys.lines(MAX_LINE),
         diag: std.bytes.Bytes.new(),
@@ -167,7 +222,7 @@ fn remove_dir(dir: str) needs { std.sys.Host } {
 pub fn Agent.say(mut a: Agent, text: str) {
     let full: str = with_past(a.past, text)
     a.past.clear()
-    a.io.put("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(full)}}]},\"parent_tool_use_id\":null,\"session_id\":\"\"}")
+    if a.kind == .Claude { a.io.put("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(full)}}]},\"parent_tool_use_id\":null,\"session_id\":\"\"}") } else { a.rpc.queued = full }
     a.running = true
     a.interrupted = false
     a.acked = false
@@ -176,6 +231,8 @@ pub fn Agent.say(mut a: Agent, text: str) {
     a.msg = ""
     a.streamed = ""
     a.confirmed = ""
+    if a.kind == .Codex { codex_turn(mut a) }
+    if a.kind == .OpenCode { opencode_turn(mut a) }
 }
 
 /// Stops the running turn. `Stopped` follows, or the process is ended when it does not comply.
@@ -184,6 +241,21 @@ pub fn Agent.interrupt(mut a: Agent, now: u64) {
     a.interrupted = true
     a.seq += 1
     a.due = now + INTERRUPT_TIME
+    if a.kind != .Claude && a.rpc.queued != "" {
+        // The request never went out.
+        a.rpc.queued = ""
+        a.acked = true
+        a.result = true
+        return
+    }
+    if a.kind == .Codex {
+        codex_interrupt(mut a)
+        return
+    }
+    if a.kind == .OpenCode {
+        opencode_interrupt(mut a)
+        return
+    }
     a.io.put("{\"type\":\"control_request\",\"request_id\":\"bfazai-interrupt-${a.seq}\",\"request\":{\"subtype\":\"interrupt\"}}")
 }
 
@@ -196,30 +268,29 @@ pub fn Agent.watch(a: Agent, mut fds: Vec<bfazai.sys.PollFd>) {
 }
 
 /// When the agent needs attention without input, 0 for never.
-pub fn Agent.due(a: Agent) -> u64 { if a.interrupted && a.running || a.closing { a.due } else { 0 } }
+pub fn Agent.due(a: Agent) -> u64 { if a.interrupted && a.running || a.closing { a.due } else if a.dead == "" && a.rpc.starting != 0 { a.rpc.starting } else { 0 } }
 
 /// Moves bytes and answers what they meant.
 pub fn Agent.pump(mut a: Agent, now: u64) -> Vec<Event> needs { bfazai.sys.Sys, std.sys.Host } {
     let out: Vec<Event> = []
     if a.dead != "" { return out }
-    if a.io.pending() && !a.io.flush(a.child.stdin) { a.dead = "write to Claude: it closed its input" }
+    if a.io.pending() && !a.io.flush(a.child.stdin) { a.dead = "${a.kind.name()} closed its input" }
     a.read_diag()
     a.io.fill(a.child.stdout)
     while a.dead == "" {
         let .Some(line) = a.io.next() else { break }
-        a.dead = handle(mut a, line, mut out)
-        if a.running && a.result && (!a.interrupted || a.acked) {
-            a.running = false
-            if a.interrupted { out.push(.Stopped) }
-        }
+        a.dead = if a.kind == .Codex { codex_line(mut a, line, mut out) } else if a.kind == .OpenCode { opencode_line(mut a, line, mut out) } else { handle(mut a, line, mut out) }
+        a.settle(mut out)
     }
+    if a.dead == "" { a.settle(mut out) }
     if a.dead == "" {
-        if a.io.too_long { a.dead = "Claude sent an oversized message" } else if a.io.ended {
+        if a.io.too_long { a.dead = "${a.kind.name()} sent an oversized message" } else if a.io.ended {
             a.read_diag()
             a.dead = a.why_ended()
         }
     }
-    if a.dead == "" && a.running && a.interrupted && now >= a.due { a.dead = "Claude did not stop when asked" }
+    if a.dead == "" && a.rpc.starting != 0 && now >= a.rpc.starting { a.dead = "${a.kind.name()} did not start in time" }
+    if a.dead == "" && a.running && a.interrupted && now >= a.due { a.dead = "${a.kind.name()} did not stop when asked" }
     if a.dead != "" {
         let _ = a.child.kill_group()
         if a.running {
@@ -228,6 +299,13 @@ pub fn Agent.pump(mut a: Agent, now: u64) -> Vec<Event> needs { bfazai.sys.Sys, 
         }
     }
     out
+}
+
+/// Ends a turn whose result, and answer to an interrupt, are in.
+fn Agent.settle(mut a: Agent, mut out: Vec<Event>) {
+    if !a.running || !a.result || (a.interrupted && !a.acked) { return }
+    a.running = false
+    if a.interrupted { out.push(.Stopped) }
 }
 
 fn Agent.read_diag(mut a: Agent) needs { bfazai.sys.Sys } {
@@ -250,7 +328,7 @@ fn Agent.why_ended(a: Agent) -> str {
     let last: str = ""
     for l in std.text.from_utf8_lossy(a.diag.view_of()).lines() { if l.trim() != "" { last = l.trim() } }
     for s in a.secrets { last = last.replace(s, "[secret]") }
-    if last == "" { "Claude stopped unexpectedly" } else { "Claude stopped unexpectedly: ${bfazai.clip(last, 200)}" }
+    if last == "" { "${a.kind.name()} stopped unexpectedly" } else { "${a.kind.name()} stopped unexpectedly: ${bfazai.clip(last, 200)}" }
 }
 
 /// Starts ending the process: end of input first, then a kill. `finished` completes it.

@@ -57,6 +57,8 @@ enum Mark { Live, Used, Dropped }
 /// A Claude process and the calls it may make.
 struct Session {
     agent: bfazai.agent.Agent
+    /// The settings it was started with.
+    name: str
     capability: str
     model: str
     effort: str
@@ -230,7 +232,7 @@ fn refresh_health(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     let h: bfazai.Health = b.health.clone()
     h.takeover = watch_problem(b)
     h.hex = bfazai.hex.problem()
-    h.claude = if std.sys.which("claude", .AllowScripts) is .Some(_) { "" } else { "Claude Code isn't installed" }
+    h.agent = bfazai.agent.missing(bfazai.agent.kind(b.settings.agent))
     h.input = if b.held { HELD.clone() } else { b.health.input.clone() }
     if !b.held && h.input == HELD { h.input = "" }
     if h == b.health { return }
@@ -522,17 +524,20 @@ fn summary(s: bfazai.Step) -> str {
     t
 }
 
-/// Hands Claude the waiting request once it is free, starting a process when there is none that fits.
+fn who(b: Brain) -> str { bfazai.agent.kind(b.settings.agent).name() }
+
+/// Hands the agent the waiting request once it is free, starting a process when there is none that fits.
 fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.turn.prompt == "" || b.turn.paused { return }
     if !b.session.is_empty() {
         let s: view Session = b.session[0]
-        if s.agent.dead != "" || s.model != b.settings.model || s.effort != b.settings.effort { revoke(mut b) }
+        if s.agent.dead != "" || s.name != b.settings.agent || s.model != b.settings.model || s.effort != b.settings.effort { revoke(mut b) }
     }
     if b.session.is_empty() {
         let capability: str = new_id("cap")
         b.tools.reset()
         let c: bfazai.agent.Config = bfazai.agent.Config {
+            kind: bfazai.agent.kind(b.settings.agent),
             exe: b.exe.clone(),
             socket: b.socket.clone(),
             capability: capability.clone(),
@@ -540,6 +545,7 @@ fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
             effort: b.settings.effort.clone(),
             past: past(b),
             browser: b.tools.browser.connection() != "",
+            tools: b.tools.names(),
         }
         let why: str = ""
         let a: Option<bfazai.agent.Agent> = try { .Some(bfazai.agent.start(c)?) } catch {
@@ -549,9 +555,9 @@ fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
             }
         }
         match a {
-            .Some(agent) => b.session.push(Session { agent, capability, model: b.settings.model.clone(), effort: b.settings.effort.clone(), ids: Map.new() }),
+            .Some(agent) => b.session.push(Session { agent, name: b.settings.agent.clone(), capability, model: b.settings.model.clone(), effort: b.settings.effort.clone(), ids: Map.new() }),
             .None => {
-                fail_turn(mut b, "Couldn't start Claude: $why")
+                fail_turn(mut b, "Couldn't start ${who(b)}: $why")
                 return
             },
         }
@@ -589,13 +595,14 @@ fn hear_claude(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
             },
             .Stopped => {
                 b.session[0].turn = 0
-                if !b.turn.paused { fail_turn(mut b, "Claude stopped before finishing") }
+                if !b.turn.paused { fail_turn(mut b, "${who(b)} stopped before finishing") }
             },
             .Failed(why) => {
                 b.session[0].turn = 0
                 if !b.turn.paused { fail_turn(mut b, why) }
             },
             .Forbidden => forbidden(mut b),
+            .Notice(t) => b.notice(t),
             _ => {},
         }
     }
@@ -610,7 +617,7 @@ fn forbidden(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     let s: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: "forbidden", title: "Blocking a forbidden tool", start: wall() }
     tell(mut b, .Started(s.clone()))
     end_step(mut b, s, .Failed, "Tool access is limited to bfazai")
-    fail_turn(mut b, "Claude tried to use a forbidden tool, so bfazai stopped it")
+    fail_turn(mut b, "${who(b)} tried to use a forbidden tool, so bfazai stopped it")
 }
 
 // ---- tool calls ----
@@ -909,6 +916,7 @@ pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfaza
     b.settings = s.clone()
     b.tools.overlay = s.show_overlay
     b.hud.set_bottom(s.hud_edge == "bottom")
+    refresh_health(mut b)
     tell(mut b, .Yolo(s.approvals == .Yolo))
 }
 

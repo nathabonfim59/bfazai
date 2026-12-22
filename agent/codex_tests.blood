@@ -1,0 +1,121 @@
+namespace bfazai.agent
+
+const MODELS: str = r#"{"id":3,"result":{"data":[{"model":"m-old","hidden":false,"isDefault":false,"inputModalities":["text","image"]},{"model":"m-blind","hidden":false,"isDefault":false,"inputModalities":["text"]},{"model":"m-new","hidden":false,"isDefault":true,"supportedReasoningEfforts":[{"reasoningEffort":"low"},{"reasoningEffort":"high"}]}],"nextCursor":null}}"#
+const THREAD: str = r#"{"id":4,"result":{"thread":{"id":"t1","ephemeral":true,"environments":[],"path":null},"model":"m-new","modelProvider":"openai","cwd":"/d/cwd","approvalPolicy":"never","sandbox":{"type":"readOnly","networkAccess":false},"instructionSources":[]}}"#
+const TOOLS: str = r#"{"id":5,"result":{"data":[{"name":"bfazai","runtimeStatus":"connected","toolsError":null,"tools":{"click":{"name":"click"},"mcp__bfazai__look":{"name":"look"}}}],"nextCursor":null}}"#
+
+fn codex(model: str) -> Agent {
+    let a: Agent = over(bfazai.sys.Child {}, "/d", ["hush"], [])
+    a.kind = .Codex
+    a.rpc.model = model.clone()
+    a.request("initialize", "{}")
+    a
+}
+
+fn hello() -> Vec<str> {
+    [
+        r#"{"id":1,"result":{"codexHome":"/d/own"}}"#,
+        r#"{"id":2,"result":{"account":{"type":"chatgpt","email":null,"planType":"plus"},"requiresOpenaiAuth":true}}"#,
+        MODELS,
+        THREAD,
+    ]
+}
+
+fn ready() -> Agent {
+    let a: Agent = codex("")
+    a.say("hi")
+    assert feed(mut a, hello()) == ""
+    assert feed(mut a, [TOOLS]) == "verified " && a.tools == ["click", "look"] && a.rpc.waiting.len() == 1
+    a
+}
+
+fn item(when: str, body: str) -> str { "{\"method\":\"item/$when\",\"params\":{\"threadId\":\"t1\",\"turnId\":\"u1\",\"item\":$body}}" }
+
+const BEGUN: str = r#"{"id":6,"result":{"turn":{"id":"u1","status":"inProgress","items":[]}}}"#
+
+test "codex answers with bfazai's tools" {
+    let a: Agent = ready()
+    let call: str = r#"{"type":"mcpToolCall","id":"i1","server":"bfazai","tool":"click","status":"inProgress"}"#
+    let said: str = feed(mut a, [
+        BEGUN,
+        r#"{"method":"some/newThing","params":{"x":1}}"#,
+        item("started", call),
+        item("completed", call),
+        r#"{"method":"item/agentMessage/delta","params":{"threadId":"t1","turnId":"u1","itemId":"i2","delta":"Do"}}"#,
+        item("completed", r#"{"type":"agentMessage","id":"i2","text":"Done."}"#),
+        r#"{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"completed","items":[]}}}"#,
+    ])
+    assert said == "tool +Do i2=Done. done m-new 0"
+    assert !a.running
+}
+
+test "codex must have no tools but ours" {
+    for body in [
+        r#"{"type":"commandExecution","id":"i","command":"ls"}"#,
+        r#"{"type":"fileChange","id":"i"}"#,
+        r#"{"type":"mcpToolCall","id":"i","server":"other","tool":"click"}"#,
+        r#"{"type":"mcpToolCall","id":"i","server":"bfazai","tool":"shell"}"#,
+        r#"{"type":"somethingNew","id":"i"}"#,
+    ] {
+        let a: Agent = ready()
+        assert feed(mut a, [BEGUN, item("started", body)]) == "end: Codex $NOT_ALLOWED"
+    }
+    let a: Agent = ready()
+    assert feed(mut a, [r#"{"id":9,"method":"item/commandExecution/requestApproval","params":{}}"#]) == "end: Codex $NOT_ALLOWED"
+}
+
+test "codex has to start as closed as it was asked to" {
+    for (from, to) in [
+        ("readOnly", "dangerFullAccess"), ("\"networkAccess\":false", "\"networkAccess\":true"), ("\"approvalPolicy\":\"never\"", "\"approvalPolicy\":\"on-request\""),
+        ("\"ephemeral\":true", "\"ephemeral\":false"), ("\"instructionSources\":[]", "\"instructionSources\":[\"/x/AGENTS.md\"]"), ("\"modelProvider\":\"openai\"", "\"modelProvider\":\"x\""),
+        ("/d/cwd", "/home"), ("\"model\":\"m-new\"", "\"model\":\"m-blind\""),
+    ] {
+        let a: Agent = codex("")
+        let lines: Vec<str> = hello()
+        lines[3] = lines[3].replace(from, to)
+        assert feed(mut a, lines).starts_with("end: ")
+    }
+    let key: Agent = codex("")
+    assert feed(mut key, [hello()[0].clone(), r#"{"id":2,"result":{"account":{"type":"apiKey"}}}"#]).contains("subscription")
+    let more: Agent = codex("")
+    assert feed(mut more, hello()) == ""
+    assert feed(mut more, [TOOLS.replace("{\"name\":\"bfazai\"", "{\"name\":\"x\"},{\"name\":\"bfazai\"")]).starts_with("end: Codex reported 2")
+}
+
+test "a model codex lacks is replaced by its default" {
+    let a: Agent = codex("m-blind")
+    assert feed(mut a, hello()) == "[Codex can't use m-blind, so it uses m-new] "
+    let b: Agent = codex("")
+    b.rpc.list = true
+    assert feed(mut b, hello().slice(0, 3)) == "m-new,m-old"
+}
+
+test "an effort codex lacks is left out" {
+    let a: Agent = codex("")
+    a.rpc.effort = "max"
+    assert feed(mut a, hello()) == "[m-new has no max effort, so Codex uses its default] " && a.rpc.effort == ""
+    let b: Agent = codex("")
+    b.rpc.effort = "high"
+    assert feed(mut b, hello()) == "" && b.rpc.effort == "high"
+}
+
+test "a stop waits until codex has named the turn" {
+    let a: Agent = ready()
+    a.interrupt(0)
+    assert a.rpc.waiting.len() == 1
+    assert feed(mut a, [BEGUN]) == "" && a.rpc.waiting.len() == 1
+    assert feed(mut a, [r#"{"id":7,"result":{}}"#]) == ""
+    assert feed(mut a, [r#"{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"interrupted","items":[]}}}"#]) == "stopped"
+    // Before anything went out there is nothing to wait for.
+    let b: Agent = codex("")
+    b.say("hi")
+    b.interrupt(0)
+    let out: Vec<Event> = []
+    b.settle(mut out)
+    assert out.len() == 1 && !b.running
+}
+
+test "a failed codex turn hides secrets" {
+    let a: Agent = ready()
+    assert feed(mut a, [BEGUN, r#"{"method":"turn/completed","params":{"threadId":"t1","turn":{"id":"u1","status":"failed","items":[],"error":{"message":"no hush"}}}}"#]) == "failed: Codex failed: no [secret]"
+}

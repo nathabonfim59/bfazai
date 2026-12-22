@@ -88,7 +88,7 @@ pub fn parse_approvals(s: str) -> Approvals fails { bfazai.Fail } {
 }
 
 fn validate(s: Settings) fails { bfazai.Fail } {
-    if s.agent != "" && s.agent != "claude" { fail wrong("agent ${bfazai.quote(s.agent)} is not supported here; only claude is") }
+    if !["", "claude", "codex", "opencode"].any({ a => a == s.agent }) { fail wrong("agent ${bfazai.quote(s.agent)} is not one of claude, codex, opencode") }
     if !["", "low", "medium", "high", "xhigh", "max"].any({ e => e == s.effort }) { fail wrong("effort ${bfazai.quote(s.effort)} is not one of low, medium, high, xhigh, max") }
     if s.hud_edge != "top" && s.hud_edge != "bottom" { fail wrong("hud_edge ${bfazai.quote(s.hud_edge)} is not top or bottom") }
     if junk(s.model, true) || s.model.starts_with("-") { fail wrong("model ${bfazai.quote(s.model)} is not a model name") }

@@ -13,6 +13,7 @@ usage: bfazai [command]
   ctl approve|deny  answer the pending approval
   ctl new           start a new conversation
   ctl show hud      show the capsule again
+  models [claude|codex|opencode]  list the models an agent offers
   window            open the window: conversations, settings and setup
   ctl yolo on|off|toggle  toggle approvals between yolo (ask for nothing) and the default
   ctl status        print the current state as JSON
@@ -23,7 +24,7 @@ usage: bfazai [command]
 """
 
 pub fn main() -> u8 {
-    provide { bfazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host } {
         let args: Vec<str> = std.os.args()
         let why: str = try { command(args)?; "" } catch {
             Fail { msg } => msg,
@@ -35,7 +36,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.sys.IoError } {
+fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host } fails { Fail, std.sys.IoError } {
     let first: str = if args.is_empty() { "" } else { args[0].clone() }
     let rest: Vec<str> = args.slice(if first == "" { 0 } else { 1 }, args.len())
     match first {
@@ -43,6 +44,12 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, 
         "mcp" => bfazai.mcp.serve()?,
         "browser" => browser(rest)?,
         "window" => bfazai.window.run()?,
+        "models" => {
+            let k: str = if rest.is_empty() { "claude" } else { rest[0].clone() }
+            if !["claude", "codex", "opencode"].any({ a => a == k }) { fail Fail { msg: "models: the agents are claude, codex and opencode" } }
+            for m in bfazai.agent.models(bfazai.agent.kind(k))? { std.sys.Stdio.write_out("$m\n")? }
+        },
+        "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
         "doctor" => {
             let n: u64 = bfazai.doctor.run()?
