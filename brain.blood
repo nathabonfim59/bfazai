@@ -291,6 +291,11 @@ fn pause(mut b: Brain, why: str) needs { bfazai.sys.Sys, std.sys.Host } {
     set_state(mut b, .Paused, why)
 }
 
+/// Pauses a turn on request, as a takeover does.
+pub fn Brain.hold(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    if b.state == .Thinking || b.state == .Acting { pause(mut b, "Paused from the tray") }
+}
+
 /// Continues after a pause.
 pub fn Brain.resume(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.state != .Paused { return }

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=bfazai
+GenericName=Voice computer-use assistant
+Comment=Speak to Claude and it works your Wayland desktop
+Exec=bfazai
+Icon=bfazai
+Terminal=false
+StartupNotify=false
+Categories=Utility;Accessibility;
+Keywords=voice;assistant;claude;wayland;

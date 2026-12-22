@@ -80,6 +80,18 @@ fn yolo(mut b: bfazai.brain.Brain, mode: str) -> str needs { bfazai.sys.Sys, std
     b.settings.approvals.name()
 }
 
+fn choose(mut b: bfazai.brain.Brain, a: bfazai.tray.Action) needs { bfazai.sys.Sys, std.sys.Host } {
+    match a {
+        .Talk => { let _ = talk(mut b, "") },
+        .New => b.new_conversation(),
+        .Show => b.hud.reveal(std.sys.Clock.now()),
+        .Yolo => { let _ = yolo(mut b, "toggle") catch { bfazai.Fail { msg } => { b.notice(msg); "" } } },
+        .Pause => b.hold(),
+        .Resume => b.resume(),
+        .Quit => {},
+    }
+}
+
 /// Milliseconds until `due`, at most a second.
 fn pause_for(due: u64, now: u64) -> i32 {
     if due == 0 { return 1000 }
@@ -107,6 +119,8 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     let b: bfazai.brain.Brain = bfazai.brain.new(settings, exe, path, move hud)
     b.log = o.headless
     b.check_desktop()
+    let icons: Vec<bfazai.tray.Tray> = []
+    if !o.headless && bfazai.tray.open(b.state(), b.settings.approvals == .Yolo) is .Some(t) { icons.push(move t) }
     loop {
         let now: u64 = std.sys.Clock.now()
         b.tick(now)
@@ -114,9 +128,21 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: sig, events: bfazai.sys.POLLIN, revents: 0 }]
         server.watch(mut fds)
         b.watch(mut fds)
+        let picked: Vec<bfazai.tray.Action> = []
+        for i in 0..icons.len() {
+            icons[i].pump(b.state(), b.settings.approvals == .Yolo)
+            icons[i].watch(mut fds)
+            picked = std.mem.take(mut icons[i].chosen)
+        }
+        if picked.contains(.Quit) { break }
+        if !picked.is_empty() {
+            for a in picked { choose(mut b, a) }
+            continue
+        }
         let _ = bfazai.sys.wait(mut fds, pause_for(b.due(), std.sys.Clock.now()))
         if fds[0].revents != 0 { break }
     }
+    for i in 0..icons.len() { icons[i].close() }
     // A second signal ends the process the hard way if this hangs.
     b.close()
     let end: u64 = std.sys.Clock.now() + CLOSE_TIME

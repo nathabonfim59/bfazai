@@ -1,0 +1,297 @@
+/// The tray icon and its menu (StatusNotifierItem and dbusmenu), served from the event loop.
+/// Without a session bus or a tray there is simply no icon.
+namespace bfazai.tray
+
+const ITEM_PATH: str = "/StatusNotifierItem"
+const ITEM: str = "org.kde.StatusNotifierItem"
+const MENU_PATH: str = "/Menu"
+const MENU: str = "com.canonical.dbusmenu"
+const WATCHER: str = "org.kde.StatusNotifierWatcher"
+const BUS: str = "org.freedesktop.DBus"
+const PROPS: str = "org.freedesktop.DBus.Properties"
+const PIXMAP: str = "a(iiay)"
+
+@derive(Copy, Eq)
+pub enum Action { Talk, New, Show, Yolo, Pause, Resume, Quit }
+
+struct Entry {
+    id: i64
+    act: Action
+    label: str
+    on: bool = true
+    check: Option<bool> = .None
+}
+
+pub struct Tray {
+    c: bfazai.bus.Conn
+    state: bfazai.State = .Idle
+    yolo: bool = false
+    /// What was chosen since the caller last looked.
+    pub chosen: Vec<Action> = []
+}
+
+fn entries(state: bfazai.State, yolo: bool) -> Vec<Entry> {
+    let still: bool = !state.busy() && state != .Listening && state != .Paused
+    let paused: bool = state == .Paused
+    [
+        Entry { id: 1, act: .Talk, label: if state == .Listening { "Stop listening" } else { "Talk" }, on: still || state == .Listening },
+        Entry { id: 2, act: .New, label: "New conversation" },
+        Entry { id: 3, act: .Show, label: "Show the capsule" },
+        Entry { id: 4, act: .Yolo, label: "Yolo mode (never ask)", check: .Some(yolo) },
+        Entry { id: 5, act: if paused { .Resume } else { .Pause }, label: if paused { "Resume" } else { "Pause" }, on: paused || state == .Thinking || state == .Acting },
+        Entry { id: 6, act: .Quit, label: "Quit" },
+    ]
+}
+
+fn wants_you(state: bfazai.State) -> bool { state == .Waiting || state == .Paused || state == .Error }
+
+// ---- the picture ----
+
+/// The mark of design/logo/make.py on a 100 by 100 field.
+const CURSOR: [(f64, f64); 7] = [(35.0, 33.0), (35.0, 80.0), (46.3, 69.8), (54.0, 86.0), (62.6, 82.0), (55.0, 66.2), (70.0, 64.6)]
+
+fn in_cursor(x: f64, y: f64) -> bool {
+    let inside: bool = false
+    let j: u64 = 6
+    for i in 0..7 {
+        let a: (f64, f64) = CURSOR[i]
+        let b: (f64, f64) = CURSOR[j]
+        if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 { inside = !inside }
+        j = i
+    }
+    inside
+}
+
+fn in_drop(x: f64, y: f64) -> bool {
+    let dx: f64 = x - 50.0
+    let dy: f64 = y - 60.0
+    if dx * dx + dy * dy <= 39.0 * 39.0 { return true }
+    if y < 1.0 || y > 60.0 { return false }
+    // The sides: a cubic curve from the tip to the circle, solved for y.
+    let lo: f64 = 0.0
+    let hi: f64 = 1.0
+    for _ in 0..20 {
+        let t: f64 = (lo + hi) / 2.0
+        let u: f64 = 1.0 - t
+        if u * u * u + 24.0 * u * u * t + 114.0 * u * t * t + 60.0 * t * t * t < y { lo = t } else { hi = t }
+    }
+    let u: f64 = 1.0 - lo
+    dx.abs() <= 9.0 * u * u * lo + 117.0 * u * lo * lo + 39.0 * lo * lo * lo
+}
+
+/// ARGB bytes, alpha first, `n` pixels a side.
+fn picture(n: u64, r: u64, g: u64, b: u64) -> bfazai.bus.Value {
+    let px: Vec<bfazai.bus.Value> = []
+    let step: f64 = 100.0 / (n.to_f64() * 4.0)
+    for y in 0..n {
+        for x in 0..n {
+            let hits: u64 = 0
+            for k in 0..16 {
+                let sx: f64 = ((x * 4 + k % 4).to_f64() + 0.5) * step
+                let sy: f64 = ((y * 4 + k / 4).to_f64() + 0.5) * step
+                if in_drop(sx, sy) && !in_cursor(sx, sy) { hits += 1 }
+            }
+            for v in [hits * 255 / 16, r, g, b] { px.push(.Int(v.to_i64())) }
+        }
+    }
+    .List([.Int(n.to_i64()), .Int(n.to_i64()), .List(px)])
+}
+
+fn pictures(state: bfazai.State) -> bfazai.bus.Value {
+    let l: Vec<bfazai.bus.Value> = []
+    for n in [22u64, 32, 48] { l.push(if wants_you(state) { picture(n, 0xf5, 0xa5, 0x24) } else { picture(n, 0xe5, 0x14, 0x2b) }) }
+    .List(l)
+}
+
+// ---- answers ----
+
+fn text(s: str) -> bfazai.bus.Value { bfazai.bus.text(s) }
+
+fn pair(key: str, sig: str, move v: bfazai.bus.Value) -> bfazai.bus.Value { .List([text(key), bfazai.bus.any(sig, move v)]) }
+
+fn item_props(state: bfazai.State) -> Vec<bfazai.bus.Value> {
+    let none: bfazai.bus.Value = .List([])
+    let title: str = "bfazai: ${state.name()}"
+    [
+        pair("Category", "s", text("ApplicationStatus")),
+        pair("Id", "s", text("bfazai")),
+        pair("Title", "s", text(title)),
+        pair("Status", "s", text(if wants_you(state) { "NeedsAttention" } else { "Active" })),
+        pair("WindowId", "i", .Int(0)),
+        pair("IconThemePath", "s", text("")),
+        pair("Menu", "o", text(MENU_PATH)),
+        pair("ItemIsMenu", "b", .Flag(false)),
+        pair("IconName", "s", text("")),
+        pair("IconPixmap", PIXMAP, pictures(state)),
+        pair("OverlayIconName", "s", text("")),
+        pair("OverlayIconPixmap", PIXMAP, none.clone()),
+        pair("AttentionIconName", "s", text("")),
+        pair("AttentionIconPixmap", PIXMAP, pictures(state)),
+        pair("AttentionMovieName", "s", text("")),
+        pair("ToolTip", "(s${PIXMAP}ss)", .List([text(""), none, text(title), text("")])),
+    ]
+}
+
+fn menu_props() -> Vec<bfazai.bus.Value> {
+    [pair("Version", "u", .Int(3)), pair("TextDirection", "s", text("ltr")), pair("Status", "s", text("normal")), pair("IconThemePath", "as", .List([]))]
+}
+
+fn entry_props(e: Entry) -> bfazai.bus.Value {
+    let l: Vec<bfazai.bus.Value> = [pair("label", "s", text(e.label)), pair("enabled", "b", .Flag(e.on))]
+    if e.check is .Some(on) {
+        l.push(pair("toggle-type", "s", text("checkmark")))
+        l.push(pair("toggle-state", "i", .Int(if on { 1 } else { 0 })))
+    }
+    .List(l)
+}
+
+fn root_props() -> bfazai.bus.Value { .List([pair("children-display", "s", text("submenu"))]) }
+
+fn node(e: Entry) -> bfazai.bus.Value { .List([.Int(e.id), entry_props(e), .List([])]) }
+
+struct Said {
+    sig: str = ""
+    body: Vec<bfazai.bus.Value> = []
+    error: str = ""
+}
+
+fn say(sig: str, move body: Vec<bfazai.bus.Value>) -> Said { Said { sig: sig.clone(), body } }
+
+fn number(m: bfazai.bus.Msg, i: u64) -> i64 { if i < m.body.len() { m.body[i].as_int() ?? -1 } else { -1 } }
+
+fn word(m: bfazai.bus.Msg, i: u64) -> str { if i < m.body.len() { m.body[i].as_text() ?? "" } else { "" } }
+
+fn Tray.pick(mut t: Tray, id: i64, event: str) -> bool {
+    if id == 0 { return true }
+    let all: Vec<Entry> = entries(t.state, t.yolo)
+    let .Some(at) = all.find_index({ e => e.id == id }) else { return false }
+    if event == "clicked" && all[at].on && t.chosen.len() < 16 { t.chosen.push(all[at].act) }
+    true
+}
+
+fn Tray.answer(mut t: Tray, m: bfazai.bus.Msg) -> Said {
+    let item: bool = m.path == ITEM_PATH
+    if !item && m.path != MENU_PATH { return Said { error: "UnknownObject" } }
+    if m.iface == "org.freedesktop.DBus.Peer" && m.member == "Ping" { return Said {} }
+    if m.iface == "org.freedesktop.DBus.Introspectable" { return say("s", [text(introspect(item))]) }
+    if m.iface == PROPS {
+        if word(m, 0) != (if item { ITEM } else { MENU }) { return Said { error: "UnknownInterface" } }
+        let all: Vec<bfazai.bus.Value> = if item { item_props(t.state) } else { menu_props() }
+        if m.member == "GetAll" { return say("a{sv}", [.List(all)]) }
+        if m.member != "Get" { return Said { error: "PropertyReadOnly" } }
+        for p in all {
+            let kv: Vec<bfazai.bus.Value> = p.as_list() ?? []
+            if kv.len() == 2 && kv[0].as_text() == .Some(word(m, 1)) { return say("v", [kv[1].clone()]) }
+        }
+        return Said { error: "UnknownProperty" }
+    }
+    if item {
+        // Some trays leave opening the menu to the item itself, which has no window to open one from.
+        if m.member == "Activate" { t.chosen.push(.Show) }
+        return if ["Activate", "SecondaryActivate", "ContextMenu", "Scroll", "ProvideXdgActivationToken"].any({ k => k == m.member }) { Said {} } else { Said { error: "UnknownMethod" } }
+    }
+    let all: Vec<Entry> = entries(t.state, t.yolo)
+    let id: i64 = number(m, 0)
+    match m.member {
+        "GetLayout" => {
+            if id != 0 {
+                let .Some(at) = all.find_index({ e => e.id == id }) else { return Said { error: "InvalidArgs" } }
+                return say("u(ia{sv}av)", [.Int(1), node(all[at])])
+            }
+            let kids: Vec<bfazai.bus.Value> = []
+            if number(m, 1) != 0 { for e in all { kids.push(bfazai.bus.any("(ia{sv}av)", node(e))) } }
+            say("u(ia{sv}av)", [.Int(1), .List([.Int(0), root_props(), .List(kids)])])
+        },
+        "GetGroupProperties" => {
+            let want: Vec<bfazai.bus.Value> = if m.body.is_empty() { [] } else { m.body[0].as_list() ?? [] }
+            let rows: Vec<bfazai.bus.Value> = []
+            for e in all { if want.is_empty() || want.any({ w => w.as_int() == .Some(e.id) }) { rows.push(.List([.Int(e.id), entry_props(e)])) } }
+            say("a(ia{sv})", [.List(rows)])
+        },
+        "Event" => if t.pick(id, word(m, 1)) { Said {} } else { Said { error: "InvalidArgs" } },
+        "EventGroup" => {
+            let lost: Vec<bfazai.bus.Value> = []
+            for e in if m.body.is_empty() { [] } else { m.body[0].as_list() ?? [] } {
+                let f: Vec<bfazai.bus.Value> = e.as_list() ?? []
+                if f.len() < 2 { continue }
+                let n: i64 = f[0].as_int() ?? -1
+                if !t.pick(n, f[1].as_text() ?? "") { lost.push(.Int(n)) }
+            }
+            say("ai", [.List(lost)])
+        },
+        "AboutToShow" => say("b", [.Flag(false)]),
+        "AboutToShowGroup" => say("aiai", [.List([]), .List([])]),
+        _ => Said { error: "UnknownMethod" },
+    }
+}
+
+fn introspect(item: bool) -> str {
+    let head: str = "<!DOCTYPE node PUBLIC \"-//freedesktop//DTD D-BUS Object Introspection 1.0//EN\" \"http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd\"><node>"
+    let body: str = if item {
+        "<interface name=\"$ITEM\"><method name=\"Activate\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/></method><property name=\"Id\" type=\"s\" access=\"read\"/><property name=\"Category\" type=\"s\" access=\"read\"/><property name=\"Title\" type=\"s\" access=\"read\"/><property name=\"Status\" type=\"s\" access=\"read\"/><property name=\"Menu\" type=\"o\" access=\"read\"/><property name=\"IconPixmap\" type=\"$PIXMAP\" access=\"read\"/><signal name=\"NewIcon\"/><signal name=\"NewTitle\"/><signal name=\"NewAttentionIcon\"/><signal name=\"NewStatus\"><arg type=\"s\"/></signal></interface>"
+    } else {
+        "<interface name=\"$MENU\"><method name=\"GetLayout\"><arg type=\"i\" direction=\"in\"/><arg type=\"i\" direction=\"in\"/><arg type=\"as\" direction=\"in\"/><arg type=\"u\" direction=\"out\"/><arg type=\"(ia{sv}av)\" direction=\"out\"/></method><method name=\"Event\"><arg type=\"i\" direction=\"in\"/><arg type=\"s\" direction=\"in\"/><arg type=\"v\" direction=\"in\"/><arg type=\"u\" direction=\"in\"/></method><method name=\"AboutToShow\"><arg type=\"i\" direction=\"in\"/><arg type=\"b\" direction=\"out\"/></method><signal name=\"LayoutUpdated\"><arg type=\"u\"/><arg type=\"i\"/></signal></interface>"
+    }
+    "$head$body</node>"
+}
+
+// ---- the connection ----
+
+/// Queues a message. One that can't be encoded is a mistake here, never worth stopping for.
+fn Tray.send(mut t: Tray, move m: bfazai.bus.Msg) { let _ = t.c.send(move m) catch { bfazai.Fail { .. } => 0 } }
+
+fn Tray.signal(mut t: Tray, path: str, iface: str, member: str, sig: str, move body: Vec<bfazai.bus.Value>) {
+    t.send(bfazai.bus.Msg { kind: 4, flags: 1, path: path.clone(), iface: iface.clone(), member: member.clone(), sig: sig.clone(), body })
+}
+
+fn Tray.register(mut t: Tray) {
+    let me: str = t.c.name.clone()
+    t.send(bfazai.bus.Msg { flags: 3, dest: WATCHER.clone(), path: "/StatusNotifierWatcher", iface: WATCHER.clone(), member: "RegisterStatusNotifierItem", sig: "s", body: [text(me)] })
+}
+
+/// Puts the icon up, now or whenever a tray appears. `.None` without a session bus.
+pub fn open(state: bfazai.State, yolo: bool) -> Option<Tray> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } {
+    let c: bfazai.bus.Conn = bfazai.bus.session() catch { bfazai.Fail { .. } => return .None }
+    let t: Tray = Tray { c, state, yolo }
+    let rule: str = "type='signal',sender='$BUS',interface='$BUS',member='NameOwnerChanged',arg0='$WATCHER'"
+    t.send(bfazai.bus.Msg { flags: 1, dest: BUS.clone(), path: "/org/freedesktop/DBus", iface: BUS.clone(), member: "AddMatch", sig: "s", body: [text(rule)] })
+    t.register()
+    t.c.fill()
+    .Some(t)
+}
+
+pub fn Tray.watch(t: Tray, mut fds: Vec<bfazai.sys.PollFd>) {
+    if t.c.fd >= 0 && t.c.dead == "" { fds.push(bfazai.sys.PollFd { fd: t.c.fd, events: if t.c.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
+}
+
+/// Answers the tray and tells it what changed.
+pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sys.Sys } {
+    if t.c.dead != "" { return }
+    t.c.fill()
+    while t.c.next() is .Some(m) {
+        if m.kind == 4 && m.sender == BUS && m.member == "NameOwnerChanged" && word(m, 0) == WATCHER && word(m, 2) != "" { t.register() }
+        if m.kind != 1 { continue }
+        let a: Said = t.answer(m)
+        if m.flags & 1 == 1 { continue }
+        if a.error != "" {
+            t.send(bfazai.bus.Msg { kind: 3, flags: 1, reply_to: m.serial, dest: m.sender.clone(), error: "org.freedesktop.DBus.Error.${a.error}", sig: "s", body: [text(a.error)] })
+        } else { t.send(bfazai.bus.Msg { kind: 2, flags: 1, reply_to: m.serial, dest: m.sender.clone(), sig: a.sig.clone(), body: a.body.clone() }) }
+    }
+    if state != t.state || yolo != t.yolo {
+        let before: bool = wants_you(t.state)
+        t.state = state
+        t.yolo = yolo
+        t.signal(ITEM_PATH, ITEM, "NewTitle", "", [])
+        if before != wants_you(state) {
+            t.signal(ITEM_PATH, ITEM, "NewIcon", "", [])
+            t.signal(ITEM_PATH, ITEM, "NewAttentionIcon", "", [])
+            t.signal(ITEM_PATH, ITEM, "NewStatus", "s", [text(if before { "Active" } else { "NeedsAttention" })])
+        }
+        let rows: Vec<bfazai.bus.Value> = []
+        for e in entries(state, yolo) { rows.push(.List([.Int(e.id), entry_props(e)])) }
+        t.signal(MENU_PATH, MENU, "ItemsPropertiesUpdated", "a(ia{sv})a(ias)", [.List(rows), .List([])])
+    }
+    t.c.fill()
+}
+
+pub fn Tray.close(mut t: Tray) needs { bfazai.sys.Sys } { t.c.close() }

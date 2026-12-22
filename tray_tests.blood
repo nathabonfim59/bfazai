@@ -1,0 +1,42 @@
+namespace bfazai.tray
+
+fn idle() -> Tray { Tray { c: bfazai.bus.Conn { fd: -1, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() } } }
+
+fn ask(mut t: Tray, path: str, iface: str, member: str, move body: Vec<bfazai.bus.Value>) -> Said {
+    let a: Said = t.answer(bfazai.bus.Msg { path: path.clone(), iface: iface.clone(), member: member.clone(), body })
+    // Whatever is answered must fit its own signature.
+    if a.error == "" { let _ = t.c.send(bfazai.bus.Msg { kind: 2, sig: a.sig.clone(), body: a.body.clone() }) catch { bfazai.Fail { msg } => { assert msg == ""; 0u32 } } }
+    a
+}
+
+test "the tray can read everything it asks for" {
+    let t: Tray = idle()
+    assert ask(mut t, ITEM_PATH, PROPS, "GetAll", [text(ITEM)]).error == ""
+    assert ask(mut t, ITEM_PATH, PROPS, "Get", [text(ITEM), text("ToolTip")]).sig == "v"
+    assert ask(mut t, ITEM_PATH, PROPS, "Get", [text(ITEM), text("Nope")]).error == "UnknownProperty"
+    assert ask(mut t, MENU_PATH, PROPS, "GetAll", [text(MENU)]).error == ""
+    assert ask(mut t, MENU_PATH, MENU, "GetLayout", [.Int(0), .Int(-1), .List([])]).sig == "u(ia{sv}av)"
+    assert ask(mut t, MENU_PATH, MENU, "GetGroupProperties", [.List([.Int(1)]), .List([])]).error == ""
+    assert ask(mut t, MENU_PATH, MENU, "AboutToShow", [.Int(0)]).sig == "b"
+    assert ask(mut t, "/x", MENU, "AboutToShow", [.Int(0)]).error == "UnknownObject"
+}
+
+test "only a click on an enabled item does something" {
+    let t: Tray = idle()
+    let click: Vec<bfazai.bus.Value> = [.Int(1), text("clicked"), bfazai.bus.any("s", text("")), .Int(0)]
+    assert ask(mut t, MENU_PATH, MENU, "Event", click.clone()).error == ""
+    assert t.chosen == [.Talk]
+    click[1] = text("hovered")
+    let _ = ask(mut t, MENU_PATH, MENU, "Event", click.clone())
+    t.state = .Thinking
+    click[1] = text("clicked")
+    let _ = ask(mut t, MENU_PATH, MENU, "Event", click.clone())
+    assert t.chosen.len() == 1
+    click[0] = .Int(99)
+    assert ask(mut t, MENU_PATH, MENU, "Event", click).error == "InvalidArgs"
+}
+
+test "the picture is a drop with the pointer cut out" {
+    assert in_drop(50.0, 95.0) && in_drop(50.0, 10.0) && !in_drop(12.0, 12.0) && !in_drop(50.0, 99.9)
+    assert in_cursor(40.0, 55.0) && !in_cursor(20.0, 60.0)
+}

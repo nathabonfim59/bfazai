@@ -1,0 +1,44 @@
+# Maintainer: nathabonfim59
+# Built by scripts/package.sh from a git archive of the checked-out commit.
+pkgname=bfazai
+pkgver=@PKGVER@
+pkgrel=1
+pkgdesc="Voice computer-use assistant for Wayland, written in Blood: Claude Code acts on your screen"
+arch=('x86_64')
+license=('MIT')
+options=('!debug')
+depends=('glibc' 'fontconfig')
+# The Blood toolchain (blood) isn't an Arch package; scripts/package.sh finds it in PATH.
+makedepends=('clang')
+optdepends=(
+  'wl-clipboard: clipboard tools'
+  'xdg-utils: opening URLs'
+  'gtk3: starting applications (gtk-launch)'
+  'at-spi2-core: accessibility tools'
+)
+source=("bfazai-$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cd "bfazai-$pkgver"
+  blood build -o bfazai
+}
+
+package() {
+  cd "bfazai-$pkgver"
+  install -Dm755 bfazai "$pkgdir/usr/bin/bfazai"
+  install -Dm644 packaging/bfazai.service "$pkgdir/usr/lib/systemd/user/bfazai.service"
+  install -Dm644 packaging/bfazai.desktop "$pkgdir/usr/share/applications/bfazai.desktop"
+  install -Dm644 packaging/niri-binds.kdl "$pkgdir/usr/share/doc/bfazai/niri-binds.kdl"
+  install -Dm644 README.md "$pkgdir/usr/share/doc/bfazai/README.md"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/bfazai/LICENSE"
+  local icons="$pkgdir/usr/share/icons/hicolor" n f
+  install -Dm644 design/logo/final/bfazai.svg "$icons/scalable/apps/bfazai.svg"
+  install -Dm644 design/logo/final/bfazai-symbolic.svg "$icons/symbolic/apps/bfazai-symbolic.svg"
+  for n in 16 22 24 32 48 64 128 256 512; do
+    install -Dm644 "design/logo/final/$n.png" "$icons/${n}x$n/apps/bfazai.png"
+  done
+  for f in manifest.json worker.js worker-transport.js commands.js snapshot.js content.js; do
+    install -Dm644 "extension/$f" "$pkgdir/usr/share/bfazai/extension/$f"
+  done
+}
