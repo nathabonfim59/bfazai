@@ -244,7 +244,7 @@ fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bf
     let s: i32 = w.scale()
     let c: bfazai.paint.Canvas = w.pages.draw(w.w, w.h, s.to_f64(), mut w.letters, std.sys.Clock.wall().ns)
     w.conn.send(w.surface, 8, bfazai.wl.args().i32(s))
-    let b: u32 = bfazai.hud.show_picture(mut w.conn, w.shm, w.surface, c)?
+    let b: u32 = bfazai.hud.show_picture(mut w.conn, w.shm, w.surface, c, (0, 0, c.w.to_i32(), c.h.to_i32()))?
     w.buffers.insert(b)
     w.dirty = false
 }

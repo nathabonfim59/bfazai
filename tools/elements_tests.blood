@@ -44,3 +44,13 @@ test "text goes only into editable elements, and the user sees all of it" {
     assert why(t, "set_text", r#"{"snapshot":"a11y-1","ref":1,"text":"abc"}"#).contains("is not editable")
     assert why(t, "set_text", r#"{"snapshot":"a11y-1","ref":4,"text":"abc"}"#).contains("is not editable")
 }
+
+test "a click on a known control is recognized until something changes" {
+    let t: Tools = looked()
+    let on: bfazai.Point = bfazai.Point { x: 15.0, y: 30.0 }
+    let .Some(n) = control_at(t, on) else { assert false }
+    assert int_arg(n, "ref") == 1
+    assert control_at(t, bfazai.Point { x: 200.0, y: 30.0 }) is .None
+    t.effects += 1
+    assert control_at(t, on) is .None
+}

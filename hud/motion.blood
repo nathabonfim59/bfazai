@@ -1,0 +1,92 @@
+/// How the capsule moves: its box springs to a new size, it fades in and out, and its dot breathes
+/// while the agent works. With animations turned off on the desktop it only fades.
+namespace bfazai.motion
+
+const SPRING: u64 = 420_000_000
+const FADE: u64 = 120_000_000
+const FRAME: u64 = 16_000_000
+const BREATH: f64 = 1.8
+/// A breath is slow, so few pictures are enough for it.
+const BREATH_FRAME: u64 = 80_000_000
+
+pub struct Motion {
+    /// Off on the desktop.
+    pub still: bool = false
+    from: Option<bfazai.Rect> = .None
+    goal: Option<bfazai.Rect> = .None
+    since: u64 = 0
+    shown_at: u64 = 0
+    leaving_at: u64 = 0
+    breathing: bool = false
+}
+
+/// From 0 to 1 with a slight overshoot, as a spring of 0.3 s that bounces by 0.15.
+fn spring(ns: u64) -> f64 {
+    if ns >= SPRING { return 1.0 }
+    let t: f64 = ns.to_f64() / 1.0e9
+    let w: f64 = 20.944
+    let damp: f64 = 0.85
+    let wd: f64 = w * (1.0 - damp * damp).sqrt()
+    1.0 - std.f64.exp(-damp * w * t) * (std.f64.cos(wd * t) + damp * w / wd * std.f64.sin(wd * t))
+}
+
+fn between(a: f64, b: f64, k: f64) -> f64 { a + (b - a) * k }
+
+/// The box at `now`.
+fn Motion.box(m: Motion, now: u64) -> Option<bfazai.Rect> {
+    let .Some(b) = m.goal else { return .None }
+    let .Some(a) = m.from else { return .Some(b) }
+    let k: f64 = spring(now - m.since)
+    .Some(bfazai.Rect { x: between(a.x, b.x, k), y: between(a.y, b.y, k), w: between(a.w, b.w, k).max(8.0), h: between(a.h, b.h, k).max(8.0) })
+}
+
+/// Takes a new target; answers the box to draw instead of it, if that is on the way.
+pub fn Motion.toward(mut m: Motion, goal: bfazai.Rect, now: u64) -> Option<bfazai.Rect> {
+    if m.goal != .Some(goal) {
+        m.from = if m.still { .None } else { m.box(now) }
+        m.goal = .Some(goal)
+        m.since = now
+    }
+    if !m.moving(now) { return .None }
+    m.box(now)
+}
+
+/// Nothing but the dot changes.
+pub fn Motion.rests(m: Motion, now: u64) -> bool { m.shown_at != 0 && m.leaving_at == 0 && !m.moving(now) && now >= m.shown_at + FADE + FRAME }
+
+fn Motion.moving(m: Motion, now: u64) -> bool { m.from is .Some(_) && now < m.since + SPRING }
+
+/// It is wanted on screen.
+pub fn Motion.enter(mut m: Motion, now: u64) {
+    m.leaving_at = 0
+    if m.shown_at == 0 { m.shown_at = now }
+}
+
+/// It is not wanted any more; true once it has faded.
+pub fn Motion.leave(mut m: Motion, now: u64) -> bool {
+    if m.leaving_at == 0 { m.leaving_at = now }
+    now >= m.leaving_at + FADE
+}
+
+/// Forgets everything for the next time it shows.
+pub fn Motion.gone(mut m: Motion) { m = Motion { still: m.still } }
+
+/// How much of it shows, from 0 to 1.
+pub fn Motion.seen(m: Motion, now: u64) -> f64 {
+    if m.leaving_at != 0 { return (1.0 - (now - m.leaving_at).to_f64() / FADE.to_f64()).max(0.0) }
+    ((now - m.shown_at + FRAME).to_f64() / FADE.to_f64()).min(1.0)
+}
+
+/// How bright the dot is, from 0 to 1.
+pub fn Motion.breath(mut m: Motion, works: bool, now: u64) -> f64 {
+    m.breathing = works && !m.still
+    if !m.breathing { return 1.0 }
+    0.65 + 0.35 * std.f64.cos((now % 1_800_000_000).to_f64() / 1.0e9 / BREATH * 2.0 * std.f64.PI)
+}
+
+/// When to draw again, 0 for not.
+pub fn Motion.due(m: Motion, now: u64) -> u64 {
+    if m.shown_at == 0 { return 0 }
+    if m.leaving_at != 0 || now < m.shown_at + FADE || m.moving(now) { return now + FRAME }
+    if m.breathing { now + BREATH_FRAME } else { 0 }
+}

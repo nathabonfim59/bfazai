@@ -215,7 +215,7 @@ pub fn News.json(n: News, conversation: str, turn: u64) -> str {
     o.end()
 }
 
-fn News.kind(n: News) -> str {
+pub fn News.kind(n: News) -> str {
     match n {
         .State { .. } => "state",
         .Level(_) => "level",

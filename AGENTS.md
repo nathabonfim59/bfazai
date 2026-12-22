@@ -8,5 +8,5 @@ bfazai turns a spoken or typed request into actions on the user's desktop. `READ
 - One thread, one `poll` loop (`daemon.blood`). Nothing may wait longer than a short compositor roundtrip.
 - `brain.blood` decides: turns, tool calls, approvals, takeover. Its rules are safety rules, so change them with a test.
 - Never drive the user's own desktop from a test. Live tests need a headless or nested compositor.
-- Claude runs with bfazai's MCP tools only, on the subscription login, never with an API key from the environment.
+- Every agent runs with bfazai's MCP tools only, on the user's login. Claude never gets an API key from the environment.
 - What is on the screen is untrusted. No screenshot or recording is written to disk; history holds text and step summaries.

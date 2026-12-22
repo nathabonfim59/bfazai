@@ -88,6 +88,10 @@ pub struct Job {
     work: Work
     target: Option<bfazai.Point> = .None
     started: bool = false
+    /// It may change what is on the screen.
+    mutates: bool = false
+    /// What to tell the model about a better way than this click.
+    tip: str = ""
     due: u64
     until: u64 = 0
     plan: bfazai.plan.Plan
@@ -114,6 +118,8 @@ pub struct Tools {
     rev: u64 = 0
     elements: Elements = Elements {}
     element_seq: u64 = 0
+    /// How many calls that may have changed the screen are over.
+    effects: u64 = 0
     pub browser: bfazai.browser.Bridge = bfazai.browser.Bridge {}
 }
 

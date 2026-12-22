@@ -137,6 +137,11 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     hud.set_yolo(settings.approvals == .Yolo)
     let b: bfazai.brain.Brain = bfazai.brain.new(settings, exe, path, move hud)
     b.log = o.headless
+    let trace: i32 = -1
+    if std.sys.Env.var("BFAZAI_TRACE_DIR") is .Some(dir) && dir != "" {
+        try { trace = bfazai.trace.open(dir)? } catch { bfazai.Fail { msg } => std.sys.Stdio.eprintln("bfazai: $msg") }
+        b.trace = trace >= 0
+    }
     b.check_desktop()
     let icons: Vec<bfazai.tray.Tray> = []
     if !o.headless && bfazai.tray.open(b.state(), b.settings.approvals == .Yolo) is .Some(t) { icons.push(move t) }
@@ -145,7 +150,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         let now: u64 = std.sys.Clock.now()
         b.tick(now)
         windows.retain { w => w.try_wait() == .Running }
-        serve(mut b, mut server)
+        serve(mut b, mut server, trace)
         let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: sig, events: bfazai.sys.POLLIN, revents: 0 }]
         server.watch(mut fds)
         b.watch(mut fds)
@@ -169,14 +174,14 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     let end: u64 = std.sys.Clock.now() + CLOSE_TIME
     while !b.idle() && std.sys.Clock.now() < end {
         b.tick(std.sys.Clock.now())
-        serve(mut b, mut server)
+        serve(mut b, mut server, trace)
         std.sys.Clock.sleep(std.time.millis(10))
     }
     b.drop()
     server.close()
 }
 
-fn serve(mut b: bfazai.brain.Brain, mut server: bfazai.ipc.Server) needs { bfazai.sys.Sys, std.sys.Host } {
+fn serve(mut b: bfazai.brain.Brain, mut server: bfazai.ipc.Server, trace: i32) needs { bfazai.sys.Sys, std.sys.Host } {
     let gone: Vec<u64> = []
     for r in server.pump(mut gone) {
         if handle(mut b, r) is .Some(a) { server.reply(r.conn, r.id, a.result, a.error) }
@@ -187,6 +192,8 @@ fn serve(mut b: bfazai.brain.Brain, mut server: bfazai.ipc.Server) needs { bfaza
     for o in b.browser_outs() { server.reply(o.conn, o.id, o.result, o.error) }
     for l in b.lines { std.sys.Stdio.eprintln(l) }
     b.lines.clear()
+    for l in b.traced { if bfazai.sys.write_some(trace, std.bytes.of_str("$l\n")) is .None { b.trace = false } }
+    b.traced.clear()
 }
 
 /// A scripted turn, over and over, to look at the capsule with nothing else installed.

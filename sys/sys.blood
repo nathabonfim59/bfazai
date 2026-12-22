@@ -332,6 +332,12 @@ pub fn open_input(path: str) -> i32 needs { Sys } {
     Sys.open(cstr(path), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 }
 }
 
+/// Creates a file only the user can read, for appending, or -1; one already there is refused.
+pub fn create_private(path: str) -> i32 needs { Sys } {
+    // O_WRONLY | O_CREAT | O_EXCL | O_APPEND
+    Sys.open(cstr(path), 0x4c1 | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => -1 }
+}
+
 /// Runs a write under a private umask, so the files it makes are the user's alone. The umask is the
 /// process's, which is why it is put back at once.
 pub fn private_umask(on: bool, old: u32) -> u32 needs { Sys } { Sys.umask(if on { 0o077 } else { old }) }

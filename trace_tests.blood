@@ -1,0 +1,14 @@
+namespace bfazai.trace
+
+test "a trace has times and never words" {
+    let s: bfazai.Step = bfazai.Step { id: "step-1-1", tool: "click", title: "SECRET", detail: "SECRET", error: "SECRET", status: .Failed, start: 1_000_000_000, end: 1_250_000_000 }
+    let all: Vec<bfazai.News> = [
+        .State { state: .Error, reason: "SECRET" }, .User("SECRET"), .Assistant("SECRET"), .Notice("SECRET"), .Failed("SECRET"), .Started(s.clone()), .Finished(s),
+        .Asked(bfazai.Approval { id: "a1", step: "step-1-1", title: "SECRET", detail: "SECRET", risk: "SECRET", expires: 0 }), .Health(bfazai.Health { hex: "SECRET" }),
+        .TurnDone { ns: 2_000_000_000, steps: 3, model: "SECRET", cost: 0.0, cancelled: false },
+    ]
+    for n in all { assert line(n, "conv-1", 2, 0) != "" && !line(n, "conv-1", 2, 0).contains("SECRET") }
+    assert line(all[1], "conv-1", 2, 0) == r#"{"kind":"user_message","at":"1970-01-01T00:00:00Z","conversation":"conv-1","turn":2,"text_runes":6}"#
+    assert line(all[6], "", 0, 0) == r#"{"kind":"step_finished","at":"1970-01-01T00:00:00Z","step":"step-1-1","tool":"click","status":"failed","failed":true,"duration_ms":250}"#
+    assert line(.Delta("SECRET"), "", 0, 0) == ""
+}

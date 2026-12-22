@@ -109,6 +109,12 @@ pub fn focused_output() -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Cloc
     try { text_at(ask("FocusedOutput")?, "name") } catch { bfazai.Fail { .. } => "" }
 }
 
+/// The process of the focused window, 0 when there is none to tell.
+pub fn focused_pid() -> i64 needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
+    let v: std.json.Value = ask("FocusedWindow") catch { bfazai.Fail { .. } => return 0 }
+    if v.get_view("pid") is .Some(p) { p.as_i64() ?? 0 } else { 0 }
+}
+
 /// Asks niri to focus a window; `is_focused` tells when it happened.
 pub fn focus(id: str) needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { bfazai.Fail } {
     if !id.starts_with("niri:") { fail bfazai.Fail { msg: "niri: not a niri window id: ${bfazai.quote(id)}" } }

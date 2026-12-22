@@ -84,6 +84,13 @@ pub struct Hud {
     pressed: Option<bfazai.view.Press> = .None
     clicks: Vec<Act> = []
     seq: u64 = 0
+    motion: bfazai.motion.Motion = bfazai.motion.Motion {}
+    /// When the moving capsule is to be drawn again, 0 for not.
+    frame: u64 = 0
+    /// `last` shows the capsule at its final size.
+    settled: bool = false
+    /// The capsule as last drawn, for when it fades away.
+    last: Option<bfazai.paint.Canvas> = .None
     /// Something was queued since the last `pump`.
     queued: bool = false
     now: u64 = 0
@@ -111,6 +118,7 @@ fn Hud.connect(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai
     let font: Option<bfazai.font.Font> = bfazai.font.load()
     if font is .None { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
     h.letters = bfazai.paint.letters(move font)
+    h.motion.still = (bfazai.doctor.output(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], bfazai.tools.clean_env()) ?? "").trim() == "false"
     h.conn = bfazai.wl.dial()?
     h.registry = h.conn.new_id()
     h.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(h.registry))
@@ -392,12 +400,12 @@ fn take_clicks(mut c: bfazai.wl.Conn, compositor: u32, surface: u32, box: Option
 }
 
 fn Hud.present(mut h: Hud, surface: u32, c: bfazai.paint.Canvas) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
-    let b: u32 = show_picture(mut h.conn, h.shm, surface, c)?
+    let b: u32 = show_picture(mut h.conn, h.shm, surface, c, (0, 0, c.w.to_i32(), c.h.to_i32()))?
     let _ = h.buffers.insert(b)
 }
 
-/// Shows a picture on a surface; answers its buffer, which is to be destroyed once released.
-pub fn show_picture(mut conn: bfazai.wl.Conn, shm: u32, surface: u32, c: bfazai.paint.Canvas) -> u32 needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+/// Shows a picture on a surface, `changed` being the pixels that differ from before; answers its buffer, which is to be destroyed once released.
+pub fn show_picture(mut conn: bfazai.wl.Conn, shm: u32, surface: u32, c: bfazai.paint.Canvas, changed: (i32, i32, i32, i32)) -> u32 needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     let size: u64 = c.px.len()
     let fd: i32 = bfazai.sys.memfd("bfazai-hud", size) catch { e => fail bfazai.Fail { msg: e.text() } }
     defer bfazai.sys.close(fd)
@@ -408,7 +416,7 @@ pub fn show_picture(mut conn: bfazai.wl.Conn, shm: u32, surface: u32, c: bfazai.
     conn.send(pool, 0, bfazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
     conn.send(pool, 1, bfazai.wl.args())
     conn.send(surface, 1, bfazai.wl.args().u32(buffer).i32(0).i32(0))
-    conn.send(surface, 9, bfazai.wl.args().i32(0).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()))
+    conn.send(surface, 9, bfazai.wl.args().i32(changed.0).i32(changed.1).i32(changed.2).i32(changed.3))
     conn.send(surface, 6, bfazai.wl.args())
     buffer
 }
@@ -570,6 +578,8 @@ pub fn Hud.due(h: Hud) -> u64 {
     if !h.on { return 0 }
     if h.queued { return 1 }
     let at: u64 = h.view.due()
+    let frame: u64 = if h.capsule.is_empty() { 0 } else { h.frame }
+    if frame != 0 && (at == 0 || frame < at) { at = frame }
     if h.held is .Some(_) && h.pace != 0 && h.view.entry is .Some(_) && (at == 0 || h.again < at) { at = h.again }
     for p in h.panes {
         let t: u64 = if p.note is .Some(n) { n.until } else if p.born == 0 { 0 } else { h.now + FRAME }
@@ -610,7 +620,13 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fai
         let p: Pane = h.pane(0, bfazai.Rect { x: 0.0, y: 0.0, w: bfazai.view.WIDTH, h: bfazai.view.HEIGHT }, scale, anchor, (if h.bottom { MARGIN * 2 } else { MARGIN }, 0))
         h.capsule.push(p)
     }
-    if !h.view.visible() && !h.capsule.is_empty() { h.drop_capsule() }
+    if h.view.visible() { h.motion.enter(now) } else if !h.capsule.is_empty() {
+        if h.motion.leave(now) {
+            h.drop_capsule()
+            h.motion.gone()
+            h.last = .None
+        }
+    }
     let typing: bool = h.view.entry is .Some(_)
     if !h.capsule.is_empty() && typing != h.focused {
         // All keys while something is being typed, none otherwise.
@@ -618,18 +634,49 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fai
         h.conn.send(h.capsule[0].layer, 4, bfazai.wl.args().u32(if typing { 1 } else { 0 }))
         h.conn.send(h.capsule[0].surface, 6, bfazai.wl.args())
     }
-    if !h.capsule.is_empty() && h.capsule[0].ready && h.capsule[0].dirty { h.draw_capsule()? }
+    if !h.capsule.is_empty() && h.capsule[0].ready && (h.capsule[0].dirty || h.frame != 0 && now >= h.frame) {
+        h.draw_capsule(now)?
+        h.capsule[0].dirty = false
+        h.frame = h.motion.due(now)
+    }
     h.draw_panes(now)?
     h.queued = false
     h.conn.flush()?
 }
 
-fn Hud.draw_capsule(mut h: Hud) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if !h.view.visible() {
+        // Nothing left to say: what was there fades, and takes no more clicks.
+        let .Some(c) = h.last else { return }
+        let old: bfazai.paint.Canvas = c.clone()
+        old.fade(h.motion.seen(now))
+        h.buttons.clear()
+        take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, .None)
+        h.present(h.capsule[0].surface, old)?
+        return
+    }
+    h.view.dot = h.motion.breath(h.view.works(), now)
+    if !h.capsule[0].dirty && h.motion.rests(now) && h.settled {
+        if std.mem.replace(mut h.last, .None) is .Some(kept) {
+            let again: bfazai.paint.Canvas = kept.clone()
+            let at: bfazai.Rect = h.view.redot(mut again, h.box)
+            let b: u32 = show_picture(mut h.conn, h.shm, h.capsule[0].surface, again, again.pixels(at))?
+            let _ = h.buffers.insert(b)
+            h.last = .Some(again)
+            return
+        }
+    }
     let c: bfazai.paint.Canvas = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, h.capsule[0].scale.to_f64())
     let (box, buttons) = h.view.draw(mut c, mut h.letters, h.bottom)
+    h.settled = true
+    if h.motion.toward(box, now) is .Some(on_the_way) {
+        bfazai.view.reshape(mut c, on_the_way)
+        h.settled = false
+    } else { bfazai.view.edge(mut c, box) }
+    h.last = .Some(c.clone())
+    c.fade(h.motion.seen(now))
     h.box = box
     h.buttons = buttons.clone()
-    h.capsule[0].dirty = false
     take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, if h.through { .None } else { .Some(box) })
     h.present(h.capsule[0].surface, c)?
 }

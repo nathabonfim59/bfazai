@@ -48,6 +48,8 @@ pub struct View {
     bars: Vec<f64> = []
     unwatched: bool = false
     pub yolo: bool = false
+    /// How bright the dot is while the agent works.
+    pub dot: f64 = 1.0
     /// The request being typed.
     pub entry: Option<str> = .None
     shown: bool = false
@@ -270,7 +272,7 @@ pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, 
         let w: f64 = t.width(marker, 12.0) + 48.0
         let box: bfazai.Rect = bfazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - 32.0 } else { 0.0 }, w, h: 32.0 }
         plate(mut c, box)
-        dot(mut c, box.x + 16.0, box.y + 12.0, MUTED)
+        dot(mut c, box.x + 16.0, box.y + 12.0, MUTED, 1.0)
         c.write(mut t, marker, box.x + 32.0, box.y + 20.5, 12.0, bfazai.paint.rgb(MUTED))
         return (box, buttons)
     }
@@ -290,7 +292,7 @@ pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, 
     h = h.min(HEIGHT)
     let box: bfazai.Rect = bfazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - h } else { 0.0 }, w, h }
     plate(mut c, box)
-    dot(mut c, box.x + 16.0, box.y + 16.0, accent(v.state))
+    dot(mut c, box.x + 16.0, box.y + 16.0, accent(v.state), v.dot)
     let x: f64 = box.x + 34.0
     let right: f64 = box.x + box.w - close
     cross(mut c, right + 18.0, box.y + 20.0)
@@ -342,13 +344,34 @@ pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, 
     (box, buttons)
 }
 
-fn plate(mut c: bfazai.paint.Canvas, box: bfazai.Rect) {
+/// Whether the agent is at work, so the capsule should look alive.
+pub fn View.works(v: View) -> bool { v.shown && (v.state == .Thinking || v.state == .Acting || v.state == .Transcribing) }
+
+/// Shows a drawn capsule at another size, on its way there.
+pub fn reshape(mut c: bfazai.paint.Canvas, box: bfazai.Rect) {
     let r: f64 = std.f64.min(14.0, box.h / 2.0)
-    c.fill(box, r, bfazai.paint.rgb(PLATE))
-    c.outline(box, r, 1.0, bfazai.paint.rgb(HAIR))
+    c.within(box, r, bfazai.paint.rgb(PLATE))
+    edge(mut c, box)
 }
 
-fn dot(mut c: bfazai.paint.Canvas, x: f64, y: f64, color: u32) { c.fill(bfazai.Rect { x, y, w: 8.0, h: 8.0 }, 4.0, bfazai.paint.rgb(color)) }
+/// The hairline around the capsule. It is drawn last, where the box is at that moment.
+pub fn edge(mut c: bfazai.paint.Canvas, box: bfazai.Rect) { c.outline(box, std.f64.min(14.0, box.h / 2.0), 1.0, bfazai.paint.rgb(HAIR)) }
+
+fn plate(mut c: bfazai.paint.Canvas, box: bfazai.Rect) { c.fill(box, std.f64.min(14.0, box.h / 2.0), bfazai.paint.rgb(PLATE)) }
+
+/// Draws only the dot of a capsule again; answers the box it changed.
+pub fn View.redot(v: View, mut c: bfazai.paint.Canvas, box: bfazai.Rect) -> bfazai.Rect {
+    let at: bfazai.Rect = bfazai.Rect { x: box.x + 14.0, y: box.y + 14.0, w: 12.0, h: 12.0 }
+    c.fill(at, 0.0, bfazai.paint.rgb(PLATE))
+    dot(mut c, box.x + 16.0, box.y + 16.0, accent(v.state), v.dot)
+    at
+}
+
+fn dot(mut c: bfazai.paint.Canvas, x: f64, y: f64, color: u32, bright: f64) {
+    let p: bfazai.paint.Color = bfazai.paint.rgb(color)
+    p.a = (255.0 * bright).to_u8()
+    c.fill(bfazai.Rect { x, y, w: 8.0, h: 8.0 }, 4.0, p)
+}
 
 fn cross(mut c: bfazai.paint.Canvas, x: f64, y: f64) {
     c.line(bfazai.Point { x: x - 4.0, y: y - 4.0 }, bfazai.Point { x: x + 4.0, y: y + 4.0 }, 1.4, bfazai.paint.rgb(MUTED))

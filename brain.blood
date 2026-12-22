@@ -106,6 +106,9 @@ pub struct Brain {
     /// JSON lines for `--headless`, kept only when `log` is set.
     pub log: bool = false
     pub lines: Vec<str> = []
+    /// The same for the trace file.
+    pub trace: bool = false
+    pub traced: Vec<str> = []
     /// Whether conversations are saved.
     pub record: bool = true
     pub health: bfazai.Health
@@ -177,6 +180,10 @@ fn tell(mut b: Brain, n: bfazai.News) needs { std.sys.Clock } {
     if b.log {
         let line: str = n.json(b.talk.id, b.number)
         if line != "" { b.lines.push(line) }
+    }
+    if b.trace {
+        let line: str = bfazai.trace.line(n, b.talk.id, b.number, std.sys.Clock.wall().ns)
+        if line != "" { b.traced.push(line) }
     }
     b.hud.news(n, std.sys.Clock.now())
 }

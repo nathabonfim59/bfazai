@@ -10,6 +10,9 @@ struct Elements {
     app: str = ""
     window: str = ""
     nodes: Vec<std.json.Value> = []
+    pid: i64 = 0
+    /// `Tools.effects` when it was read.
+    effects: u64 = 0
 }
 
 fn helper(name: str, request: str, done: str) -> Work {
@@ -48,7 +51,7 @@ fn bounds_of(n: std.json.Value) -> Option<bfazai.Rect> {
 /// Remembers a snapshot the helper read and describes it to the model.
 fn Tools.seen(mut t: Tools, raw: std.bytes.Bytes) -> str fails { bfazai.Fail } {
     let v: std.json.Value = std.json.Value.parse_bytes(raw.view_of()) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "tools: elements: unreadable snapshot" } }
-    let e: Elements = Elements { bus: str_arg(v, "bus"), app: str_arg(v, "app"), window: str_arg(v, "window") }
+    let e: Elements = Elements { bus: str_arg(v, "bus"), app: str_arg(v, "app"), window: str_arg(v, "window"), pid: int_arg(v, "pid").to_i64(), effects: t.effects }
     if v.get_view("nodes") is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(n) { e.nodes.push(n.to_owned()) } } }
     t.element_seq += 1
     e.id = "a11y-${t.element_seq}"
@@ -148,4 +151,31 @@ fn set_text(t: Tools, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let o: bfazai.Obj = request(t, "set", n)
     o.text("text", text)
     on_element(t, a, n, "set_text", "Setting text in ${shown(n, a)}", "set text ${bfazai.quote(text)}", o.end(), "Set text (${std.text.char_count(text)} characters) on ref $r (${node_text(n)}).")
+}
+
+/// Suggests `click_element` when a click lands on a control of the latest snapshot, as long as
+/// nothing has changed since and the same application is in front.
+fn Tools.tip(t: Tools, p: bfazai.Point) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
+    let .Some(n) = control_at(t, p) else { return "" }
+    if bfazai.niri.focused_pid() != t.elements.pid { return "" }
+    // Names come from the screen: quoted and cut, they can't read as part of this.
+    let what: str = "role ${bfazai.quote(bfazai.clip(one_line(str_arg(n, "role")), 32))}"
+    if str_arg(n, "name") != "" { what.push(", name ${bfazai.quote(bfazai.clip(one_line(str_arg(n, "name")), 48))}") }
+    " Before this click, that point was inside ref ${int_arg(n, "ref")} ($what) of elements snapshot ${bfazai.quote(t.elements.id)}; next time use click_element with that snapshot and ref instead of a coordinate. This click was already sent: do not repeat it."
+}
+
+/// The smallest control with actions around a point, while the snapshot is still good.
+fn control_at(t: Tools, p: bfazai.Point) -> Option<std.json.Value> {
+    if t.elements.id == "" || t.elements.effects != t.effects || t.elements.pid <= 0 { return .None }
+    let best: Option<std.json.Value> = .None
+    let least: f64 = 0.0
+    for n in t.elements.nodes {
+        let .Some(r) = bounds_of(n) else { continue }
+        if !r.contains(p) || list_arg(n, "actions").is_empty() { continue }
+        if best is .None || r.w * r.h <= least {
+            best = .Some(n.clone())
+            least = r.w * r.h
+        }
+    }
+    best
 }

@@ -1,0 +1,42 @@
+namespace bfazai.motion
+
+fn sized(w: f64, h: f64) -> bfazai.Rect { bfazai.Rect { x: 0.0, y: 0.0, w, h } }
+
+test "a new size is reached by a spring" {
+    let m: Motion = Motion {}
+    m.enter(1)
+    assert m.toward(sized(100.0, 40.0), 1) is .None
+    let .Some(a) = m.toward(sized(400.0, 200.0), 10) else { assert false }
+    assert a == sized(100.0, 40.0)
+    let .Some(b) = m.toward(sized(400.0, 200.0), 10 + 100_000_000) else { assert false }
+    assert b.w > 200.0 && b.w < 400.0
+    // Turned around half way, it goes on from where it is.
+    let .Some(c) = m.toward(sized(100.0, 40.0), 10 + 100_000_000) else { assert false }
+    assert (c.w - b.w).abs() < 0.001
+    assert m.toward(sized(100.0, 40.0), 10 + 100_000_000 + SPRING) is .None
+    assert spring(0).abs() < 0.001 && (spring(SPRING - 1) - 1.0).abs() < 0.01
+}
+
+test "it fades in and out and then rests" {
+    let m: Motion = Motion {}
+    m.enter(1000)
+    assert m.seen(1000) < 0.2 && m.due(1000) != 0
+    assert m.seen(1000 + FADE) == 1.0 && m.due(1000 + FADE) == 0
+    let end: u64 = 10_000_000_000
+    assert !m.leave(end) && m.seen(end) == 1.0 && !m.leave(end + FADE / 2) && m.leave(end + FADE)
+    // Wanted again half way out.
+    m.enter(end + FADE / 2)
+    assert m.seen(end + FADE / 2) == 1.0
+}
+
+test "without animations nothing springs or breathes" {
+    let m: Motion = Motion { still: true }
+    m.enter(1)
+    let _ = m.toward(sized(100.0, 40.0), 1)
+    assert m.toward(sized(400.0, 200.0), 10) is .None
+    assert m.breath(true, 900_000_000) == 1.0 && m.due(1 + FADE) == 0
+    m.still = false
+    assert m.breath(true, 900_000_000) < 0.4 && m.due(1 + FADE) != 0
+    m.gone()
+    assert m.due(5) == 0
+}

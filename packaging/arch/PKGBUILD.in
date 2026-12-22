@@ -3,7 +3,7 @@
 pkgname=bfazai
 pkgver=@PKGVER@
 pkgrel=1
-pkgdesc="Voice computer-use assistant for Wayland, written in Blood: Claude Code acts on your screen"
+pkgdesc="Voice computer-use assistant for Wayland, written in Blood: Claude, Codex or OpenCode acts on your screen"
 arch=('x86_64')
 license=('MIT')
 options=('!debug')
@@ -15,6 +15,7 @@ optdepends=(
   'xdg-utils: opening URLs'
   'gtk3: starting applications (gtk-launch)'
   'at-spi2-core: accessibility tools'
+  'curl: the list of OpenCode models that can see'
 )
 source=("bfazai-$pkgver.tar.gz")
 sha256sums=('SKIP')

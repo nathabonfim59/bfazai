@@ -1,0 +1,18 @@
+namespace bfazai.paint
+
+test "cutting to a box gives the same picture as the plain rule for every pixel" {
+    let cases: Vec<(bfazai.Rect, f64)> = [(bfazai.Rect { x: 10.3, y: 5.7, w: 60.2, h: 33.9 }, 2.0), (bfazai.Rect { x: 0.0, y: 20.0, w: 80.0, h: 30.0 }, 1.0), (bfazai.Rect { x: 30.0, y: 10.0, w: 8.0, h: 8.0 }, 2.0), (bfazai.Rect { x: -4.0, y: -3.0, w: 90.0, h: 60.0 }, 1.0)]
+    for (r, scale) in cases {
+        let radius: f64 = std.f64.min(14.0, r.h / 2.0)
+        let a: Canvas = canvas(80.0, 50.0, scale)
+        a.fill(bfazai.Rect { x: 20.0, y: 8.0, w: 40.0, h: 30.0 }, 9.0, rgb(0x336699))
+        let b: Canvas = a.clone()
+        a.within(r, radius, rgb(0x0a0a0a))
+        for y in 0..b.h {
+            for x in 0..b.w {
+                b.cut((y * b.w + x) * 4, rgb(0x0a0a0a), std.f64.clamp(inside(r, radius, (x.to_f64() + 0.5) / scale, (y.to_f64() + 0.5) / scale) * scale + 0.5, 0.0, 1.0))
+            }
+        }
+        assert a.px == b.px
+    }
+}

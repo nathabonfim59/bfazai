@@ -1,0 +1,33 @@
+namespace bfazai.sys
+
+test "big lines arrive whole through a slow reader" {
+    provide { Sys, std.sys.Host } {
+        // A lost piece of a screenshot would still be valid JSON, so only this would show it.
+        let p: FdPair = pipe_pair() ?? FdPair { a: -1, b: -1 }
+        set_nonblocking(p.a)
+        set_nonblocking(p.b)
+        let out: Lines = lines(16777216)
+        let inp: Lines = lines(16777216)
+        let want: Vec<str> = []
+        for k in 0..12 {
+            let raw: Vec<u8> = std.sys.Random.bytes(400_000 + k * 77_777) ?? []
+            let t: str = std.enc.base64_str(raw, .Standard)
+            out.put(t)
+            want.push(t)
+        }
+        let got: u64 = 0
+        let turns: u64 = 0
+        while got < want.len() && turns < 100_000 {
+            turns += 1
+            assert out.flush(p.b)
+            if turns % 3 == 0 { let _ = read_some(p.a, mut inp.in_buf, 1 + turns * 7919 % 9000) } else { inp.fill(p.a) }
+            while inp.next() is .Some(l) {
+                assert (std.text.from_utf8(l) ?? "") == want[got]
+                got += 1
+            }
+        }
+        assert got == 12
+        close(p.a)
+        close(p.b)
+    }
+}

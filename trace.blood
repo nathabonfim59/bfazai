@@ -1,0 +1,71 @@
+/// What `BFAZAI_TRACE_DIR` collects: when things happened, for finding out what was slow. It never
+/// holds words: not what was said, shown, clicked or run.
+namespace bfazai.trace
+
+fn is_folder(path: str) -> bool needs { std.sys.Host } { try { std.sys.Fs.stat(path)?.kind == .Dir } catch { std.sys.IoError { .. } => false } }
+
+/// The file for this run, or why there is none. The folder has to exist already.
+pub fn open(dir: str) -> i32 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if !dir.starts_with("/") || !is_folder(dir) { fail bfazai.Fail { msg: "BFAZAI_TRACE_DIR must be an absolute path to a folder, not ${bfazai.quote(dir)}" } }
+    let path: str = "$dir/bfazai-trace-${std.sys.Clock.wall().ns / 1_000_000}.jsonl"
+    let fd: i32 = bfazai.sys.create_private(path)
+    if fd < 0 { fail bfazai.Fail { msg: "can't create the trace file ${bfazai.quote(path)}" } }
+    fd
+}
+
+fn letters(s: str) -> str {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    "$n"
+}
+
+/// One line about an event, or "" for the ones without any use here.
+pub fn line(n: bfazai.News, conversation: str, turn: u64, at: i64) -> str {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("kind", n.kind())
+    o.time("at", at)
+    o.some("conversation", conversation)
+    if turn > 0 { o.raw("turn", "$turn") }
+    match n {
+        .Level(_) => return "",
+        .Partial { .. } => return "",
+        .Delta(_) => return "",
+        .State { state, .. } => o.text("state", state.name()),
+        .User(t) => o.raw("text_runes", letters(t)),
+        .Assistant(t) => o.raw("text_runes", letters(t)),
+        .Started(s) => step(mut o, s),
+        .Finished(s) => step(mut o, s),
+        .Asked(a) => o.text("approval", a.id),
+        .Answered { id, allowed, expired } => {
+            o.text("approval", id)
+            o.flag("allowed", allowed)
+            o.flag("expired", expired)
+        },
+        .TurnDone { ns, steps, cost, cancelled, .. } => {
+            o.raw("duration_ms", "${ns / bfazai.MS}")
+            o.raw("steps", "$steps")
+            o.raw("cost_usd", bfazai.num(cost))
+            o.flag("cancelled", cancelled)
+        },
+        .Health(h) => {
+            o.flag("agent_ok", h.agent == "")
+            o.flag("hex_ok", h.hex == "")
+            o.flag("takeover_ok", h.takeover == "")
+            o.flag("input_ok", h.input == "")
+            o.flag("capture_ok", h.capture == "")
+        },
+        .Notice(_) => {},
+        .Failed(_) => {},
+        .Reset => {},
+        .Yolo(on) => o.flag("on", on),
+    }
+    o.end()
+}
+
+fn step(mut o: bfazai.Obj, s: bfazai.Step) {
+    o.text("step", s.id)
+    o.text("tool", s.tool)
+    o.text("status", s.status.name())
+    o.flag("failed", s.error != "")
+    if s.end > s.start { o.raw("duration_ms", "${(s.end - s.start) / 1_000_000}") }
+}

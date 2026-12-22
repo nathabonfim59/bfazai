@@ -23,6 +23,7 @@ pub fn begin(move p: Prepared, now: u64) -> Job {
     Job {
         work: p.work,
         target: p.target,
+        mutates: p.mutates,
         due: now,
         plan: bfazai.plan.Plan { ops: [] },
         input: std.bytes.Bytes.new(),
@@ -45,6 +46,7 @@ pub fn Job.watch(j: Job, mut fds: Vec<bfazai.sys.PollFd>) {
 /// Stops a job where it is. Held keys and buttons are the caller's to release.
 pub fn Tools.stop(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job) -> bool needs { bfazai.sys.Sys, std.sys.Clock } {
     if j.work is .Input { .. } { hud.pass_through(false) }
+    if j.mutates { t.effects += 1 }
     if j.command != "" { t.browser.leave(j.command, std.sys.Clock.now()) }
     let ok: bool = true
     if j.child is .Some(c) {
@@ -58,7 +60,9 @@ pub fn Tools.stop(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job) -> bool nee
 
 /// Takes the job further; answers the reply once it is over.
 pub fn Tools.advance(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<Reply> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } {
-    try { step(mut t, mut hud, mut j, now)? } catch { bfazai.Fail { msg } => .Some(failed(msg)) }
+    let r: Option<Reply> = try { step(mut t, mut hud, mut j, now)? } catch { bfazai.Fail { msg } => .Some(failed(msg)) }
+    if r is .Some(_) && j.mutates { t.effects += 1 }
+    r
 }
 
 fn step(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<Reply> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
@@ -75,6 +79,7 @@ fn step(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<R
             }
             if j.plan.ops.is_empty() {
                 if ground is .Some(g) { verify(mut t, g)? }
+                if act is .Pointer { kind, to, .. } && kind == .Click { j.tip = t.tip(to) }
                 t.desk.arm()?
                 j.plan = plan_for(act, at, t.desk.cursor)?
                 if act is .Pointer { .. } { hud.pass_through(true) }
@@ -87,7 +92,7 @@ fn step(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<R
             }
             if !over { return .None }
             hud.pass_through(false)
-            .Some(Reply { text: done.clone() })
+            .Some(Reply { text: "$done${j.tip}" })
         },
         .Focus { id, done } => {
             if !j.started {
