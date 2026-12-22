@@ -497,6 +497,8 @@ fn full_text(a: Agent, text: str) -> str {
     if whole > part || (whole == part && text.len() > a.confirmed.len()) { text.clone() } else { joined }
 }
 
+const LOST_IMAGE: str = "API Error: an image in the conversation could not be processed"
+
 fn on_assistant(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
     let bad: str = gate(a, v)
     if bad != "" { return bad }
@@ -518,6 +520,11 @@ fn on_assistant(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
     if uuid != "" && !a.uuids.insert(uuid) { return "" }
     let id: str = text_of(m, "id")
     if id != "" && id != a.msg { start_message(mut a, id) }
+    if text.starts_with(LOST_IMAGE) {
+        // Claude Code dropped a picture the API refused and goes on; that is not a reply.
+        out.push(.Notice("Claude couldn't read a screenshot and goes on without it"))
+        return ""
+    }
     if text != "" {
         a.spoke = true
         let full: str = full_text(a, text)

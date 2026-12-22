@@ -141,3 +141,11 @@ test "a process that dies says why" {
         assert !a.dead.contains("hush")
     }
 }
+
+test "a picture the API refused is a notice, not a reply" {
+    let a: Agent = fresh()
+    a.say("hi")
+    let lost: str = r#"{"type":"assistant","uuid":"u1","message":{"id":"x","content":[{"type":"text","text":"API Error: an image in the conversation could not be processed and was removed. Re-read the file with a different approach if you still need it."}]}}"#
+    let said: str = r#"{"type":"assistant","uuid":"u2","message":{"id":"y","content":[{"type":"text","text":"Done."}]}}"#
+    assert feed(mut a, [INIT, lost, said]) == "verified [Claude couldn't read a screenshot and goes on without it] y=Done. "
+}
