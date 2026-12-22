@@ -26,9 +26,9 @@ fn aimed() -> Tools {
 
 test "every descriptor loads" {
     let t: Tools = aimed()
-    assert t.list.len() == 19
+    assert t.list.len() == 22
     assert t.list[0].name == "screenshot"
-    assert t.list[18].name == "run_command"
+    assert t.list[21].name == "run_command"
 }
 
 test "arguments are checked against the schema" {

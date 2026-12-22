@@ -22,6 +22,7 @@ pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
 pub fn begin(move p: Prepared, now: u64) -> Job {
     Job {
         work: p.work,
+        target: p.target,
         due: now,
         plan: bfazai.plan.Plan { ops: [] },
         input: std.bytes.Bytes.new(),
@@ -98,7 +99,12 @@ fn step(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<R
             j.due = now + 20 * bfazai.MS
             .None
         },
-        .Run { .. } => program(mut j, now)?,
+        .Run { kind, done, .. } => {
+            if !j.started && t.overlay && kind == .Access && j.target is .Some(p) { hud.pulse(p) }
+            let r: Option<Reply> = program(mut j, now)?
+            if r is .Some(_) && kind == .Access && done == "" { return .Some(Reply { text: t.seen(j.out)? }) }
+            r
+        },
         .Annotate { ground, note, ttl } => {
             if !t.overlay { return .Some(Reply { text: "The overlay is turned off in settings, so nothing was drawn. Describe the spot in words instead." }) }
             verify(mut t, ground)?
@@ -255,7 +261,7 @@ fn inventory(outs: Vec<bfazai.desk.Output>, imaged: str, w: u64, h: u64) -> str 
 
 // ---- programs ----
 
-fn drain(fd: i32, mut into: std.bytes.Bytes, mut dropped: u64) -> bool needs { bfazai.sys.Sys } {
+fn drain(fd: i32, mut into: std.bytes.Bytes, mut dropped: u64, max: u64) -> bool needs { bfazai.sys.Sys } {
     if fd < 0 { return true }
     // Bounded, so a program that never stops writing cannot hold the event loop.
     for _ in 0..16 {
@@ -264,7 +270,7 @@ fn drain(fd: i32, mut into: std.bytes.Bytes, mut dropped: u64) -> bool needs { b
             .Closed => return true,
             .Empty => return false,
             .Data(_) => {
-                let room: u64 = if into.len() < CLIPBOARD_MAX { CLIPBOARD_MAX - into.len() } else { 0 }
+                let room: u64 = if into.len() < max { max - into.len() } else { 0 }
                 let keep: u64 = std.num.min(room, piece.len())
                 into.push_bytes(piece.view_range(0, keep))
                 dropped += piece.len() - keep
@@ -301,8 +307,9 @@ fn program(mut j: Job, now: u64) -> Option<Reply> needs { bfazai.sys.Sys, std.sy
             c.stdin = -1
         }
     }
-    let quiet: bool = drain(c.stdout, mut j.out, mut j.out_dropped)
-    quiet = drain(c.stderr, mut j.err, mut j.err_dropped) && quiet
+    let max: u64 = if kind == .Access { SNAPSHOT_MAX } else { CLIPBOARD_MAX }
+    let quiet: bool = drain(c.stdout, mut j.out, mut j.out_dropped, max)
+    quiet = drain(c.stderr, mut j.err, mut j.err_dropped, max) && quiet
     if j.exit == .Running {
         j.exit = c.try_wait()
         if j.exit != .Running {
@@ -333,6 +340,13 @@ fn finished(j: Job, kind: Program, name: str, exe: str, secs: u64, hint: str, do
     let code: i32 = if j.exit is .Code(n) { n } else { -1 }
     if kind == .Helper {
         if code != 0 { fail bfazai.Fail { msg: "tools: $name: $exe failed (exit $code)$hint" } }
+        return Reply { text: done.clone() }
+    }
+    if kind == .Access {
+        if code != 0 {
+            let why: str = std.text.from_utf8_lossy(j.err.view_of()).trim().replace("bfazai: ", "")
+            fail bfazai.Fail { msg: "tools: $name: ${bfazai.clip(one_line(why), 600)}" }
+        }
         return Reply { text: done.clone() }
     }
     if code != 0 {

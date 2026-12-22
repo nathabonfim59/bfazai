@@ -1,0 +1,46 @@
+namespace bfazai.tools
+
+const SEEN: str = r#"{"bus":"g","app":"App","window":"Win","pid":7,"cut":false,"nodes":[
+{"ref":0,"parent":-1,"depth":0,"role":"frame","name":"Win","value":"","states":["active"],"actions":[]},
+{"ref":1,"parent":0,"depth":2,"role":"push button","name":"Send","value":"","states":["focusable"],"actions":["click"],"bounds":[10,20,30,40]},
+{"ref":2,"parent":0,"depth":2,"role":"entry","name":"","value":"hi","states":["editable"],"actions":["activate"]},
+{"ref":3,"parent":0,"depth":2,"role":"push button","name":"Old","value":"","states":["disabled"],"actions":["click"]},
+{"ref":4,"parent":0,"depth":2,"role":"entry","name":"Fixed","value":"","states":["editable","read-only"],"actions":["one","two"]}]}"#
+
+fn looked() -> Tools {
+    let t: Tools = aimed()
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(SEEN)
+    let said: str = t.seen(b) catch { bfazai.Fail { msg } => msg }
+    assert said.contains("Snapshot: a11y-1\n")
+    assert said.contains("- ref=1 parent=0 depth=2 role=\"push button\" name=\"Send\" states=[focusable] actions=[click] bounds=(10,20) 30x40\n")
+    t
+}
+
+fn why(t: Tools, tool: str, json: str) -> str {
+    let a: std.json.Value = std.json.Value.parse(json) catch { std.json.Bad { .. } => return "bad json" }
+    try {
+        let p: Prepared = if tool == "set_text" { set_text(t, a)? } else { click_element(t, a)? }
+        "ok: ${p.title} / ${p.detail}"
+    } catch { bfazai.Fail { msg } => msg }
+}
+
+test "an element is acted on only through the latest snapshot" {
+    let t: Tools = looked()
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":1}"#) == "ok: Clicking “Send” / action \"click\" on push button \"Send\" in \"Win\""
+    assert why(t, "click_element", r#"{"snapshot":"a11y-0","ref":1}"#).contains("stale snapshot")
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":9}"#).contains("no element ref 9")
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":3}"#).contains("is disabled")
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":4}"#).contains("no default action")
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":1,"action":"focus"}"#).contains("Running focus on")
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":1,"action":"nope"}"#).contains("is not available")
+    t.reset()
+    assert why(t, "click_element", r#"{"snapshot":"a11y-1","ref":1}"#).contains("call elements first")
+}
+
+test "text goes only into editable elements, and the user sees all of it" {
+    let t: Tools = looked()
+    assert why(t, "set_text", r#"{"snapshot":"a11y-1","ref":2,"text":"abc"}"#) == "ok: Setting text in “entry” / set text \"abc\" on entry in \"Win\""
+    assert why(t, "set_text", r#"{"snapshot":"a11y-1","ref":1,"text":"abc"}"#).contains("is not editable")
+    assert why(t, "set_text", r#"{"snapshot":"a11y-1","ref":4,"text":"abc"}"#).contains("is not editable")
+}

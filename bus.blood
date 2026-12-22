@@ -1,0 +1,555 @@
+/// A D-Bus client: the wire format and one connection to a bus.
+namespace bfazai.bus
+
+const MAX_MESSAGE: u64 = 8388608
+const MAX_DEPTH: u64 = 32
+const MAX_ITEMS: u64 = 65536
+const SIMPLE: [u8; 14] = ['y', 'b', 'n', 'q', 'i', 'u', 'x', 't', 'd', 's', 'o', 'g', 'v', 'h']
+
+/// A value on the bus. Arrays, structs and dictionary entries are all lists.
+pub enum Value {
+    Int(i64)
+    Real(f64)
+    Flag(bool)
+    Text(str)
+    List(Vec<Value>)
+    /// A variant: the signature and one value.
+    Any { sig: str, held: Vec<Value> }
+}
+
+pub fn text(s: str) -> Value { .Text(s.clone()) }
+
+/// A variant holding `v`.
+pub fn any(sig: str, move v: Value) -> Value {
+    let held: Vec<Value> = []
+    held.push(move v)
+    .Any { sig: sig.clone(), held }
+}
+
+/// The value without the variants around it.
+pub fn Value.inner(v: Value) -> Value {
+    if v is .Any { held, .. } && held.len() == 1 { return held[0].inner() }
+    v.clone()
+}
+
+pub fn Value.as_text(v: Value) -> Option<str> { if v.inner() is .Text(s) { .Some(s.clone()) } else { .None } }
+
+pub fn Value.as_int(v: Value) -> Option<i64> { if v.inner() is .Int(n) { .Some(n) } else { .None } }
+
+pub fn Value.as_flag(v: Value) -> Option<bool> { if v.inner() is .Flag(b) { .Some(b) } else { .None } }
+
+pub fn Value.as_real(v: Value) -> Option<f64> {
+    match v.inner() {
+        .Real(x) => if x.is_finite() { .Some(x) } else { .None },
+        .Int(n) => .Some(n.to_f64()),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_list(v: Value) -> Option<Vec<Value>> { if v.inner() is .List(l) { .Some(l.clone()) } else { .None } }
+
+/// A message. `kind` is 1 for a call, 2 a reply, 3 an error, 4 a signal.
+pub struct Msg {
+    pub kind: u8 = 1
+    pub flags: u8 = 0
+    pub serial: u32 = 0
+    pub reply_to: u32 = 0
+    pub path: str = ""
+    pub iface: str = ""
+    pub member: str = ""
+    pub error: str = ""
+    pub dest: str = ""
+    pub sender: str = ""
+    pub sig: str = ""
+    pub body: Vec<Value> = []
+}
+
+fn bad(what: str) -> bfazai.Fail { bfazai.Fail { msg: "bus: malformed message: $what" } }
+
+// ---- signatures ----
+
+/// Where the complete type starting at `at` ends.
+fn type_end(sig: str, at: u64, depth: u64) -> u64 fails { bfazai.Fail } {
+    if at >= sig.len() || depth > MAX_DEPTH { fail bad("signature") }
+    let c: u8 = sig.byte(at)
+    if c == 'a' { return type_end(sig, at + 1, depth + 1)? }
+    if c == '(' || c == '{' {
+        let close: u8 = if c == '(' { ')' } else { '}' }
+        let i: u64 = at + 1
+        while i < sig.len() && sig.byte(i) != close { i = type_end(sig, i, depth + 1)? }
+        if i >= sig.len() || i == at + 1 { fail bad("signature") }
+        return i + 1
+    }
+    if !SIMPLE.any({ k => k == c }) { fail bad("signature") }
+    at + 1
+}
+
+fn align_of(c: u8) -> u64 {
+    match c {
+        'n' => 2, 'q' => 2,
+        'x' => 8, 't' => 8, 'd' => 8, '(' => 8, '{' => 8,
+        'y' => 1, 'g' => 1, 'v' => 1,
+        _ => 4,
+    }
+}
+
+// ---- writing ----
+
+fn set(mut at: [u8], x: u8) { at[0] = x }
+
+fn pad(mut b: std.bytes.Bytes, to: u64) { while b.len() % to != 0 { b.push_byte(0) } }
+
+fn low_bits(n: i64, bits: u64) -> u64 {
+    if n >= 0 { return n.to_u64() }
+    if bits == 64 { std.u64.MAX - (0 - (n + 1)).to_u64() } else { (n + (1u64 << bits).to_i64()).to_u64() }
+}
+
+fn put(mut b: std.bytes.Bytes, sig: str, at: u64, v: Value) fails { bfazai.Fail } {
+    let c: u8 = sig.byte(at)
+    pad(mut b, align_of(c))
+    let end: u64 = type_end(sig, at, 0)?
+    match v {
+        .Int(n) => match c {
+            'y' => b.push_byte((low_bits(n, 8) & 0xff).to_u8()),
+            'n' => b.push_u16_le((low_bits(n, 16) & 0xffff).to_u16()),
+            'q' => b.push_u16_le((low_bits(n, 16) & 0xffff).to_u16()),
+            'x' => b.push_u64_le(low_bits(n, 64)),
+            't' => b.push_u64_le(low_bits(n, 64)),
+            'i' => b.push_u32_le((low_bits(n, 32) & 0xffff_ffff).to_u32()),
+            'u' => b.push_u32_le((low_bits(n, 32) & 0xffff_ffff).to_u32()),
+            _ => fail bad("a number where ${sig[at..end]} belongs"),
+        },
+        .Real(x) => {
+            if c != 'd' { fail bad("a float where ${sig[at..end]} belongs") }
+            b.push_u64_le(x.to_bits())
+        },
+        .Flag(f) => {
+            if c != 'b' { fail bad("a flag where ${sig[at..end]} belongs") }
+            b.push_u32_le(if f { 1 } else { 0 })
+        },
+        .Text(s) => {
+            if s.contains("\0") { fail bad("NUL in text") }
+            if c == 'g' {
+                if s.len() > 255 { fail bad("signature") }
+                b.push_byte(s.len().to_u8())
+            } else if c == 's' || c == 'o' { b.push_u32_le(s.len().to_u32()) } else { fail bad("text where ${sig[at..end]} belongs") }
+            b.push_str(s)
+            b.push_byte(0)
+        },
+        .Any { sig: inside, held } => {
+            if c != 'v' || held.len() != 1 { fail bad("a variant where ${sig[at..end]} belongs") }
+            b.push_byte(inside.len().to_u8())
+            b.push_str(inside)
+            b.push_byte(0)
+            put(mut b, inside, 0, held[0])?
+        },
+        .List(items) => {
+            if c == 'a' {
+                let body: std.bytes.Bytes = std.bytes.Bytes.new()
+                // Elements align to the message, so write them where they will be.
+                let len_at: u64 = b.len()
+                b.push_u32_le(0)
+                pad(mut b, align_of(sig.byte(at + 1)))
+                let start: u64 = b.len()
+                for x in items { put(mut b, sig, at + 1, x)? }
+                body.push_u32_le((b.len() - start).to_u32())
+                for i in 0..4 { set(mut b.slice_mut(len_at + i, len_at + i + 1), body.byte(i)) }
+            } else if c == '(' || c == '{' {
+                let i: u64 = at + 1
+                for x in items {
+                    if i >= end - 1 { fail bad("too many fields") }
+                    put(mut b, sig, i, x)?
+                    i = type_end(sig, i, 0)?
+                }
+                if i != end - 1 { fail bad("too few fields") }
+            } else { fail bad("a list where ${sig[at..end]} belongs") }
+        },
+    }
+}
+
+fn encode(m: Msg) -> std.bytes.Bytes fails { bfazai.Fail } {
+    let body: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    for v in m.body {
+        if i >= m.sig.len() { fail bad("more arguments than types") }
+        put(mut body, m.sig, i, v)?
+        i = type_end(m.sig, i, 0)?
+    }
+    if i != m.sig.len() { fail bad("fewer arguments than types") }
+    let fields: Vec<Value> = []
+    let named: Vec<(i64, str, str)> = [(1, "o", m.path.clone()), (2, "s", m.iface.clone()), (3, "s", m.member.clone()), (4, "s", m.error.clone()), (6, "s", m.dest.clone()), (8, "g", m.sig.clone())]
+    for f in named { if f.2 != "" { fields.push(.List([.Int(f.0), any(f.1, .Text(f.2.clone()))])) } }
+    if m.reply_to != 0 { fields.push(.List([.Int(5), any("u", .Int(m.reply_to.to_i64()))])) }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_byte('l')
+    b.push_byte(m.kind)
+    b.push_byte(m.flags)
+    b.push_byte(1)
+    b.push_u32_le(body.len().to_u32())
+    b.push_u32_le(m.serial)
+    put(mut b, "a(yv)", 0, .List(fields))?
+    pad(mut b, 8)
+    b.push_bytes(body.view_of())
+    b
+}
+
+// ---- reading ----
+
+struct Reader {
+    b: std.bytes.Bytes
+    at: u64
+    end: u64
+    big: bool
+    items: u64 = 0
+}
+
+fn Reader.align(mut r: Reader, to: u64) fails { bfazai.Fail } {
+    r.at = (r.at + to - 1) / to * to
+    if r.at > r.end { fail bad("cut short") }
+}
+
+fn Reader.uint(mut r: Reader, size: u64) -> u64 fails { bfazai.Fail } {
+    r.align(size)?
+    if r.end - r.at < size { fail bad("cut short") }
+    let x: u64 = 0
+    for i in 0..size {
+        let k: u64 = if r.big { i } else { size - 1 - i }
+        x = x << 8 | r.b.byte(r.at + k).to_u64()
+    }
+    r.at += size
+    x
+}
+
+fn Reader.string(mut r: Reader, len: u64) -> str fails { bfazai.Fail } {
+    if len >= r.end - r.at { fail bad("cut short") }
+    let s: str = std.text.from_utf8_lossy(r.b.view_range(r.at, r.at + len))
+    r.at += len + 1
+    s
+}
+
+fn signed(x: u64, bits: u64) -> i64 {
+    if bits == 64 {
+        if x >> 63 == 0 { return x.to_i64() }
+        return 0 - (std.u64.MAX - x).to_i64() - 1
+    }
+    if x >> (bits - 1) == 0 { x.to_i64() } else { x.to_i64() - (1u64 << bits).to_i64() }
+}
+
+fn Reader.value(mut r: Reader, sig: str, at: u64, depth: u64) -> Value fails { bfazai.Fail } {
+    r.items += 1
+    if depth > MAX_DEPTH || r.items > MAX_ITEMS { fail bad("too large") }
+    let c: u8 = sig.byte(at)
+    match c {
+        'y' => .Int(r.uint(1)?.to_i64()),
+        'n' => .Int(signed(r.uint(2)?, 16)),
+        'q' => .Int(r.uint(2)?.to_i64()),
+        'i' => .Int(signed(r.uint(4)?, 32)),
+        'u' => .Int(r.uint(4)?.to_i64()),
+        'h' => .Int(r.uint(4)?.to_i64()),
+        'x' => .Int(signed(r.uint(8)?, 64)),
+        // No use of ours needs the top bit; a huge number stays huge.
+        't' => .Int(std.num.min(r.uint(8)?, std.i64.MAX.to_u64()).to_i64()),
+        'd' => .Real(std.f64.from_bits(r.uint(8)?)),
+        'b' => .Flag(r.uint(4)? != 0),
+        's' => {
+            let n: u64 = r.uint(4)?
+            .Text(r.string(n)?)
+        },
+        'o' => {
+            let n: u64 = r.uint(4)?
+            .Text(r.string(n)?)
+        },
+        'g' => {
+            let n: u64 = r.uint(1)?
+            .Text(r.string(n)?)
+        },
+        'v' => {
+            let n: u64 = r.uint(1)?
+            let inside: str = r.string(n)?
+            if type_end(inside, 0, 0)? != inside.len() { fail bad("variant signature") }
+            let v: Value = r.value(inside, 0, depth + 1)?
+            any(inside, move v)
+        },
+        'a' => {
+            let len: u64 = r.uint(4)?
+            r.align(align_of(sig.byte(at + 1)))?
+            if len > r.end - r.at { fail bad("cut short") }
+            let stop: u64 = r.at + len
+            let l: Vec<Value> = []
+            while r.at < stop { l.push(r.value(sig, at + 1, depth + 1)?) }
+            if r.at != stop { fail bad("array length") }
+            .List(l)
+        },
+        _ => {
+            r.align(8)?
+            let end: u64 = type_end(sig, at, 0)?
+            let l: Vec<Value> = []
+            let i: u64 = at + 1
+            while i < end - 1 {
+                l.push(r.value(sig, i, depth + 1)?)
+                i = type_end(sig, i, 0)?
+            }
+            .List(l)
+        },
+    }
+}
+
+/// How many bytes the message at the front takes, or 0 while that is not known.
+fn frame(b: std.bytes.Bytes) -> u64 fails { bfazai.Fail } {
+    if b.len() < 16 { return 0 }
+    let order: u8 = b.byte(0)
+    if order != 'l' && order != 'B' { fail bad("byte order") }
+    let r: Reader = Reader { b: std.bytes.Bytes.new(), at: 4, end: 16, big: order == 'B' }
+    r.b.push_bytes(b.view_range(0, 16))
+    let body: u64 = r.uint(4)?
+    let _ = r.uint(4)?
+    let fields: u64 = r.uint(4)?
+    if body > MAX_MESSAGE || fields > MAX_MESSAGE { fail bad("too large") }
+    (16 + fields + 7) / 8 * 8 + body
+}
+
+fn decode(move b: std.bytes.Bytes) -> Msg fails { bfazai.Fail } {
+    let big: bool = b.byte(0) == 'B'
+    let kind: u8 = b.byte(1)
+    let flags: u8 = b.byte(2)
+    let end: u64 = b.len()
+    let r: Reader = Reader { b, at: 4, end, big }
+    let body: u64 = r.uint(4)?
+    let m: Msg = Msg { kind, flags, serial: r.uint(4)?.to_u32() }
+    if r.value("a(yv)", 0, 0)? is .List(fields) {
+        for f in fields {
+            let .List(pair) = f else { continue }
+            if pair.len() != 2 { continue }
+            let s: str = pair[1].as_text() ?? ""
+            match pair[0].as_int() ?? 0 {
+                1 => m.path = s,
+                2 => m.iface = s,
+                3 => m.member = s,
+                4 => m.error = s,
+                5 => m.reply_to = std.num.clamp(pair[1].as_int() ?? 0, 0, 0xffff_ffff).to_u32(),
+                6 => m.dest = s,
+                7 => m.sender = s,
+                8 => m.sig = s,
+                _ => {},
+            }
+        }
+    }
+    r.align(8)?
+    if r.end - r.at != body { fail bad("body length") }
+    let i: u64 = 0
+    while i < m.sig.len() {
+        let next: u64 = type_end(m.sig, i, 0)?
+        m.body.push(r.value(m.sig, i, 0)?)
+        i = next
+    }
+    m
+}
+
+// ---- the connection ----
+
+/// Why a call failed. `gone`: its target does not exist. `closed`: the bus is no longer usable.
+/// `late`: no answer in time, so the call may still have happened.
+pub struct Trouble {
+    pub msg: str
+    pub gone: bool = false
+    pub closed: bool = false
+    pub late: bool = false
+}
+
+pub struct Conn {
+    pub fd: i32
+    /// The bus's identity, which changes when it restarts.
+    pub guid: str = ""
+    pub name: str = ""
+    pub dead: str = ""
+    serial: u32 = 0
+    inbuf: std.bytes.Bytes
+    out: std.bytes.Bytes
+    waiting: Vec<Msg> = []
+}
+
+fn unescape(s: str) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let i: u64 = 0
+    while i < s.len() {
+        if s.byte(i) == '%' && i + 2 < s.len() {
+            let hi: u64 = digit(s.byte(i + 1))
+            let lo: u64 = digit(s.byte(i + 2))
+            if hi < 16 && lo < 16 {
+                b.push_byte((hi * 16 + lo).to_u8())
+                i += 3
+                continue
+            }
+        }
+        b.push_byte(s.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn digit(c: u8) -> u64 {
+    if c >= '0' && c <= '9' { return (c - '0').to_u64() }
+    if c >= 'a' && c <= 'f' { return (c - 'a').to_u64() + 10 }
+    if c >= 'A' && c <= 'F' { return (c - 'A').to_u64() + 10 }
+    16
+}
+
+/// The socket path in a bus address, or "". Only unix sockets with a path are used.
+fn socket_path(addrs: str) -> str {
+    for a in addrs.split(";") {
+        if !a.starts_with("unix:") { continue }
+        let rest: str = a[5..a.len()].clone()
+        for kv in rest.split(",") { if kv.starts_with("path=") { return unescape(kv[5..kv.len()].clone()) } }
+    }
+    ""
+}
+
+/// Connects to a bus by address and says hello.
+pub fn dial(addrs: str) -> Conn needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let path: str = socket_path(addrs)
+    if path == "" { fail bfazai.Fail { msg: "bus: unsupported bus address ${bfazai.quote(addrs)}" } }
+    let fd: i32 = bfazai.sys.unix_connect(path) catch { e => fail bfazai.Fail { msg: "bus: ${e.text()}" } }
+    let c: Conn = Conn { fd, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }
+    let why: str = try { hello(mut c)?; "" } catch { bfazai.Fail { msg } => msg }
+    if why != "" {
+        c.close()
+        fail bfazai.Fail { msg: why }
+    }
+    c
+}
+
+/// Connects to the user's session bus.
+pub fn session() -> Conn needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    let addr: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    if addr == "" { addr = "unix:path=${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/${bfazai.sys.my_uid()}"}/bus" }
+    dial(addr)?
+}
+
+fn hello(mut c: Conn) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let id: str = "${bfazai.sys.my_uid()}"
+    let hex: str = ""
+    for i in 0..id.len() { hex.push("3${id[i..i + 1]}") }
+    c.out.push_byte(0)
+    c.out.push_str("AUTH EXTERNAL $hex\r\n")
+    let until: u64 = std.sys.Clock.now() + 5000 * bfazai.MS
+    let line: str = ""
+    while line == "" {
+        if !c.pump(until) { fail bfazai.Fail { msg: if c.dead != "" { c.dead.clone() } else { "bus: no answer to the greeting" } } }
+        let got: str = std.text.from_utf8_lossy(c.inbuf.view_of())
+        if got.contains("\r\n") { line = got.trim() }
+        if got.len() > 4096 { fail bad("greeting") }
+    }
+    if !line.starts_with("OK ") { fail bfazai.Fail { msg: "bus: refused the login" } }
+    c.guid = line[3..line.len()].clone()
+    c.inbuf.clear()
+    c.out.push_str("BEGIN\r\n")
+    let r: Vec<Value> = c.call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "Hello", "", [], 5000) catch { Trouble { msg, .. } => fail bfazai.Fail { msg } }
+    if !r.is_empty() { c.name = r[0].as_text() ?? "" }
+}
+
+pub fn Conn.close(mut c: Conn) needs { bfazai.sys.Sys } {
+    bfazai.sys.close(c.fd)
+    c.fd = -1
+    if c.dead == "" { c.dead = "bus: closed" }
+}
+
+/// Whether queued bytes wait for the socket to take them.
+pub fn Conn.pending(c: Conn) -> bool { !c.out.is_empty() }
+
+/// Queues a message; answers its serial number.
+pub fn Conn.send(mut c: Conn, move m: Msg) -> u32 fails { bfazai.Fail } {
+    c.serial += 1
+    m.serial = c.serial
+    c.out.push_bytes(encode(m)?.view_of())
+    m.serial
+}
+
+/// Reads and writes what the socket allows without waiting.
+pub fn Conn.fill(mut c: Conn) needs { bfazai.sys.Sys } {
+    if c.dead != "" { return }
+    if !c.out.is_empty() {
+        match bfazai.sys.write_some(c.fd, c.out.view_of()) {
+            .Some(n) => c.out.consume(n),
+            .None => c.dead = "bus: the connection closed",
+        }
+    }
+    for _ in 0..16 {
+        match bfazai.sys.read_some(c.fd, mut c.inbuf, 65536) {
+            .Closed => {
+                c.dead = "bus: the connection closed"
+                return
+            },
+            .Empty => return,
+            .Data(_) => {},
+        }
+    }
+}
+
+/// Waits for traffic until `until`; false when time ran out or the bus is gone.
+fn Conn.pump(mut c: Conn, until: u64) -> bool needs { bfazai.sys.Sys, std.sys.Clock } {
+    c.fill()
+    if c.dead != "" { return false }
+    let now: u64 = std.sys.Clock.now()
+    if now >= until { return false }
+    let events: i16 = if c.out.is_empty() { bfazai.sys.POLLIN } else { bfazai.sys.POLLIN | bfazai.sys.POLLOUT }
+    let _ = bfazai.sys.wait_one(c.fd, events, ((until - now) / bfazai.MS + 1).to_i32())
+    c.fill()
+    c.dead == ""
+}
+
+/// The next message already here.
+pub fn Conn.next(mut c: Conn) -> Option<Msg> {
+    if !c.waiting.is_empty() { return .Some(c.waiting.remove(0) catch { NotFound { .. } => Msg {} }) }
+    c.take()
+}
+
+fn Conn.take(mut c: Conn) -> Option<Msg> {
+    if c.dead != "" { return .None }
+    try {
+        let n: u64 = frame(c.inbuf)?
+        if n == 0 || c.inbuf.len() < n { return .None }
+        let one: std.bytes.Bytes = std.bytes.Bytes.new()
+        one.push_bytes(c.inbuf.view_range(0, n))
+        c.inbuf.consume(n)
+        .Some(decode(move one)?)
+    } catch {
+        bfazai.Fail { msg } => {
+            c.dead = msg
+            .None
+        },
+    }
+}
+
+/// Calls a method and waits for the answer. Other messages stay queued for `next`.
+pub fn Conn.call(mut c: Conn, dest: str, path: str, iface: str, member: str, sig: str, move body: Vec<Value>, ms: u64) -> Vec<Value> needs { bfazai.sys.Sys, std.sys.Clock } fails { Trouble } {
+    let until: u64 = std.sys.Clock.now() + ms * bfazai.MS
+    let m: Msg = Msg { dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), sig: sig.clone(), body }
+    let serial: u32 = c.send(move m) catch { bfazai.Fail { msg } => fail Trouble { msg } }
+    loop {
+        while c.take() is .Some(got) {
+            if got.reply_to != serial || (got.kind != 2 && got.kind != 3) {
+                if got.kind == 1 || got.kind == 4 { c.waiting.push(got) }
+                continue
+            }
+            if got.kind == 2 { return got.body.clone() }
+            let short: str = got.error.replace("org.freedesktop.DBus.Error.", "")
+            let said: str = if got.body.is_empty() { "" } else { got.body[0].as_text() ?? "" }
+            fail Trouble {
+                msg: "$member: $short: ${bfazai.clip(said, 200)}",
+                gone: ["UnknownObject", "ServiceUnknown", "NameHasNoOwner"].any({ k => k == short }),
+                closed: short == "Disconnected",
+            }
+        }
+        if !c.pump(until) {
+            if c.dead != "" { fail Trouble { msg: c.dead.clone(), closed: true } }
+            fail Trouble { msg: "$member: no answer in time", late: true }
+        }
+    }
+}
+
+/// Reads a property.
+pub fn Conn.prop(mut c: Conn, dest: str, path: str, iface: str, name: str, ms: u64) -> Value needs { bfazai.sys.Sys, std.sys.Clock } fails { Trouble } {
+    let r: Vec<Value> = c.call(dest, path, "org.freedesktop.DBus.Properties", "Get", "ss", [text(iface), text(name)], ms)?
+    if r.len() != 1 { fail Trouble { msg: "$name: malformed property" } }
+    r[0].inner()
+}

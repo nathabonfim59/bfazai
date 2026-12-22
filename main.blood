@@ -38,6 +38,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, 
     match first {
         "ctl" => ctl(rest)?,
         "mcp" => bfazai.mcp.serve()?,
+        "a11y-helper" => bfazai.a11y.serve()?,
         "doctor" => {
             let n: u64 = bfazai.doctor.run()?
             if n > 0 { fail Fail { msg: if n == 1 { "1 setup problem to fix" } else { "$n setup problems to fix" } } }

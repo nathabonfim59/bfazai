@@ -6,6 +6,7 @@ const PULSE_LEAD: u64 = 300_000_000
 const HELPER_TIME: u64 = 15
 const CLIPBOARD_TIME: u64 = 5
 const CLIPBOARD_MAX: u64 = 65536
+const SNAPSHOT_MAX: u64 = 4194304
 const STREAM_MAX: u64 = 32768
 const COMMAND_MAX: u64 = 8192
 const NO_CLIPBOARD: str = "The clipboard is empty or holds no text."
@@ -41,7 +42,7 @@ enum Act {
 }
 
 @derive(Copy, Eq)
-enum Program { Helper, Clipboard, Shell }
+enum Program { Helper, Clipboard, Shell, Access }
 
 enum Work {
     Capture { output: str, zoom: Option<bfazai.picture.Box>, rev: u64 }
@@ -84,6 +85,7 @@ pub fn failed(text: str) -> Reply { Reply { text: text.clone(), error: true } }
 /// Work under way.
 pub struct Job {
     work: Work
+    target: Option<bfazai.Point> = .None
     started: bool = false
     due: u64
     until: u64 = 0
@@ -107,16 +109,19 @@ pub struct Tools {
     shots: Map<str, Shot>
     last: str = ""
     rev: u64 = 0
+    elements: Elements = Elements {}
+    element_seq: u64 = 0
 }
 
 pub fn open() -> Tools needs { std.sys.Env } {
     Tools { list: load(), desk: bfazai.desk.closed(bfazai.niri.available()), shots: Map.new() }
 }
 
-/// Forgets every screenshot, so stale coordinates can no longer be used.
+/// Forgets what was seen, so stale coordinates and refs can no longer be used.
 pub fn Tools.reset(mut t: Tools) {
     t.shots.clear()
     t.last = ""
+    t.elements = Elements {}
 }
 
 // ---- grounding ----
@@ -200,6 +205,9 @@ pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared nee
         "drag" => drag(mut t, a)?,
         "type_text" => type_text(mut t, a)?,
         "press_keys" => press_keys(mut t, a)?,
+        "elements" => elements(a),
+        "click_element" => click_element(t, a)?,
+        "set_text" => set_text(t, a)?,
         "windows" => Prepared { tool: "windows", title: "Listing windows", work: .Windows },
         "focus_window" => focus_window(a)?,
         "launch_app" => launch_app(a)?,

@@ -5,6 +5,7 @@ pub struct Window {
     pub id: str
     pub app: str
     pub title: str
+    pub pid: i64 = 0
     pub output: str = ""
     pub workspace: str = ""
     pub focused: bool = false
@@ -76,6 +77,7 @@ fn describe(ws: std.json.Value, spaces: std.json.Value, outs: std.json.Value) ->
             id: "niri:${id_at(w, "id") ?? 0}",
             app: text_at(w, "app_id"),
             title: text_at(w, "title"),
+            pid: (id_at(w, "pid") ?? 0).to_i64(),
             focused: flag_at(w, "is_focused"),
         }
         let home: Option<u64> = id_at(w, "workspace_id")

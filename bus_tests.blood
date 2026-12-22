@@ -1,0 +1,74 @@
+namespace bfazai.bus
+
+fn round(sig: str, move body: Vec<Value>) -> str fails { bfazai.Fail } {
+    let b: std.bytes.Bytes = encode(Msg { serial: 7, path: "/a", member: "M", dest: "x.y", sig: sig.clone(), body })?
+    assert frame(b)? == b.len()
+    let m: Msg = decode(move b)?
+    assert m.serial == 7 && m.path == "/a" && m.member == "M" && m.dest == "x.y"
+    let again: std.bytes.Bytes = encode(Msg { serial: 7, path: "/a", member: "M", dest: "x.y", sig: m.sig.clone(), body: m.body.clone() })?
+    let first: str = "${m.body.len()}"
+    let m2: Msg = decode(move again)?
+    assert m2.body.len() == m.body.len()
+    first
+}
+
+test "values survive the wire" {
+    try {
+        let _ = round("yib", [.Int(200), .Int(-5), .Flag(true)])?
+        let b: std.bytes.Bytes = encode(Msg { serial: 1, sig: "sixda{sv}(ii)", body: [
+            text("olá"), .Int(-2), .Int(-9000000000), .Real(1.5),
+            .List([.List([text("k"), any("as", .List([text("one"), text("two")]))])]),
+            .List([.Int(3), .Int(-4)]),
+        ] })?
+        let m: Msg = decode(move b)?
+        assert m.body[0].as_text() == .Some("olá")
+        assert m.body[1].as_int() == .Some(-2)
+        assert m.body[2].as_int() == .Some(-9000000000)
+        assert m.body[3].as_real() == .Some(1.5)
+        let d: Vec<Value> = m.body[4].as_list() ?? []
+        let entry: Vec<Value> = d[0].as_list() ?? []
+        let words: Vec<Value> = entry[1].as_list() ?? []
+        assert words.len() == 2 && words[1].as_text() == .Some("two")
+        let p: Vec<Value> = m.body[5].as_list() ?? []
+        assert p[1].as_int() == .Some(-4)
+    } catch { bfazai.Fail { msg } => assert msg == "" }
+}
+
+test "a cut or damaged message is an error, never a crash" {
+    let b: std.bytes.Bytes = encode(Msg { serial: 1, path: "/a", member: "M", sig: "a(sv)as", body: [.List([.List([text("k"), any("u", .Int(9))])]), .List([text("x")])] }) catch { bfazai.Fail { .. } => std.bytes.Bytes.new() }
+    assert b.len() > 16
+    let refused: u64 = 0
+    for at in 0..b.len() {
+        for x in [0u8, 1, 127, 255] {
+            let c: std.bytes.Bytes = std.bytes.Bytes.new()
+            c.push_bytes(b.view_of())
+            set(mut c.slice_mut(at, at + 1), x)
+            let n: u64 = frame(c) catch { bfazai.Fail { .. } => 0 }
+            if n != c.len() {
+                refused += 1
+                continue
+            }
+            let _ = decode(move c) catch { bfazai.Fail { .. } => Msg {} }
+        }
+    }
+    assert refused > 0
+}
+
+test "wrong shapes are refused before sending" {
+    let refused: u64 = 0
+    for sig in ["s", "ii", "a", "(", "()", "z", ""] {
+        let _ = encode(Msg { serial: 1, sig: sig.clone(), body: [.Int(1)] }) catch {
+            bfazai.Fail { .. } => {
+                refused += 1
+                std.bytes.Bytes.new()
+            },
+        }
+    }
+    assert refused == 7
+}
+
+test "bus addresses" {
+    assert socket_path("unix:path=/run/user/1000/bus,guid=ab") == "/run/user/1000/bus"
+    assert socket_path("tcp:host=x;unix:guid=1,path=/a%20b") == "/a b"
+    assert socket_path("unix:abstract=/tmp/x") == ""
+}

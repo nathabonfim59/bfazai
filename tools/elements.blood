@@ -1,0 +1,151 @@
+/// The accessibility tools: what the model last saw of an application's controls, and acting on one.
+namespace bfazai.tools
+
+const ACCESS_TIME: u64 = 11
+
+/// The latest snapshot. Refs are positions in `nodes`; an older snapshot's refs are refused.
+struct Elements {
+    id: str = ""
+    bus: str = ""
+    app: str = ""
+    window: str = ""
+    nodes: Vec<std.json.Value> = []
+}
+
+fn helper(name: str, request: str, done: str) -> Work {
+    // This same program, even if the file on disk was replaced since it started.
+    .Run { kind: .Access, name: name.clone(), argv: ["/proc/self/exe", "a11y-helper"], input: request.clone(), secs: ACCESS_TIME, hint: "", done: done.clone() }
+}
+
+fn elements(a: std.json.Value) -> Prepared {
+    let filter: str = str_arg(a, "filter")
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("op", "snapshot")
+    o.raw("pid", "${int_arg(a, "pid")}")
+    o.raw("max", "${int_arg(a, "max_nodes")}")
+    o.text("filter", filter)
+    Prepared {
+        tool: "elements",
+        title: if filter == "" { "Inspecting UI elements" } else { "Inspecting UI elements matching ${bfazai.quote(bfazai.clip(filter, 32))}" },
+        work: helper("elements", o.end(), ""),
+    }
+}
+
+fn node_text(n: std.json.Value) -> str {
+    let role: str = str_arg(n, "role")
+    let name: str = str_arg(n, "name")
+    if name == "" { role } else { "$role ${bfazai.quote(name)}" }
+}
+
+fn bounds_of(n: std.json.Value) -> Option<bfazai.Rect> {
+    let .Some(b) = n.get_view("bounds") else { return .None }
+    let v: Vec<f64> = []
+    for i in 0..b.len() { if b.at_view(i) is .Some(x) { v.push(x.as_f64() ?? 0.0) } }
+    if v.len() != 4 || v[2] <= 0.0 || v[3] <= 0.0 { return .None }
+    .Some(bfazai.Rect { x: v[0], y: v[1], w: v[2], h: v[3] })
+}
+
+/// Remembers a snapshot the helper read and describes it to the model.
+fn Tools.seen(mut t: Tools, raw: std.bytes.Bytes) -> str fails { bfazai.Fail } {
+    let v: std.json.Value = std.json.Value.parse_bytes(raw.view_of()) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "tools: elements: unreadable snapshot" } }
+    let e: Elements = Elements { bus: str_arg(v, "bus"), app: str_arg(v, "app"), window: str_arg(v, "window") }
+    if v.get_view("nodes") is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(n) { e.nodes.push(n.to_owned()) } } }
+    t.element_seq += 1
+    e.id = "a11y-${t.element_seq}"
+    let s: str = "Snapshot: ${e.id}\n"
+    if e.app != "" { s.push("App: ${e.app}\n") }
+    if e.window != "" { s.push("Window: ${bfazai.quote(e.window)}\n") }
+    s.push("PID: ${int_arg(v, "pid")}\n")
+    s.push("Elements (bounds are desktop logical coordinates, not screenshot image pixels):\n")
+    for n in e.nodes {
+        s.push("- ref=${int_arg(n, "ref")} parent=${int_arg(n, "parent")} depth=${int_arg(n, "depth")} role=${bfazai.quote(str_arg(n, "role"))}")
+        if str_arg(n, "name") != "" { s.push(" name=${bfazai.quote(str_arg(n, "name"))}") }
+        if str_arg(n, "value") != "" { s.push(" value=${bfazai.quote(str_arg(n, "value"))}") }
+        for k in ["states", "actions"] {
+            let l: Vec<str> = list_arg(n, k)
+            if !l.is_empty() { s.push(" $k=[${std.text.join(l, ", ")}]") }
+        }
+        if bounds_of(n) is .Some(r) { s.push(" bounds=${rect_text(r)}") }
+        s.push("\n")
+    }
+    if bool_arg(v, "cut") { s.push("The list is incomplete: ask for more with max_nodes, or narrow it with filter.\n") }
+    s.push("Use snapshot ${bfazai.quote(e.id)} and an element ref with click_element or set_text. Do not pass logical bounds as screenshot pixels to pointer tools.\n")
+    t.elements = e
+    s
+}
+
+/// The element a call names, only from the latest snapshot.
+fn element(t: Tools, tool: str, a: std.json.Value) -> std.json.Value fails { bfazai.Fail } {
+    let id: str = str_arg(a, "snapshot")
+    if t.elements.id == "" { fail bfazai.Fail { msg: "tools: no accessibility snapshot yet; call elements first" } }
+    if id != t.elements.id { fail bfazai.Fail { msg: "tools: stale snapshot (got ${bfazai.quote(id)}, latest is ${bfazai.quote(t.elements.id)}); call elements again" } }
+    let r: i32 = int_arg(a, "ref")
+    if r < 0 || r.to_u64() >= t.elements.nodes.len() { fail bfazai.Fail { msg: "tools: no element ref $r in snapshot ${bfazai.quote(id)}; call elements again" } }
+    let n: std.json.Value = t.elements.nodes[r.to_u64()].clone()
+    if list_arg(n, "states").contains("disabled") { fail bfazai.Fail { msg: "tools: $tool: ref $r (${node_text(n)}) is disabled" } }
+    n
+}
+
+fn action_for(n: std.json.Value, a: std.json.Value) -> str fails { bfazai.Fail } {
+    let r: i32 = int_arg(a, "ref")
+    let have: Vec<str> = list_arg(n, "actions")
+    if has(a, "action") {
+        let want: str = str_arg(a, "action")
+        if want.trim() == "" { fail bfazai.Fail { msg: "tools: click_element: \"action\" must not be empty" } }
+        if have.contains(want) || (want == "focus" && list_arg(n, "states").contains("focusable")) { return want }
+        if have.is_empty() { fail bfazai.Fail { msg: "tools: click_element: ref $r has no available actions" } }
+        fail bfazai.Fail { msg: "tools: click_element: action ${bfazai.quote(want)} is not available on ref $r (available: ${std.text.join(have, ", ")})" }
+    }
+    if have.is_empty() { fail bfazai.Fail { msg: "tools: click_element: ref $r has no available actions" } }
+    for k in ["click", "press", "activate", "jump", "toggle"] { if have.contains(k) { return k.clone() } }
+    fail bfazai.Fail { msg: "tools: click_element: ref $r has no default action (available: ${std.text.join(have, ", ")}); specify \"action\" explicitly" }
+}
+
+/// What the user reads about a call: the title names the control, the detail says all of it.
+fn on_element(t: Tools, a: std.json.Value, n: std.json.Value, tool: str, title: str, actual: str, request: str, done: str) -> Prepared {
+    let where: str = if t.elements.window != "" { bfazai.quote(t.elements.window) } else { t.elements.app.clone() }
+    let target: Option<bfazai.Point> = .None
+    if bounds_of(n) is .Some(r) { target = .Some(bfazai.Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }) }
+    Prepared {
+        tool: tool.clone(),
+        title: title.clone(),
+        detail: with_detail("$actual on ${node_text(n)} in $where", a),
+        target,
+        mutates: true,
+        work: helper(tool, request, done),
+    }
+}
+
+fn shown(n: std.json.Value, a: std.json.Value) -> str {
+    for s in [str_arg(a, "label"), str_arg(n, "name"), str_arg(n, "role")] { if s != "" { return "“${bfazai.clip(one_line(s), 40)}”" } }
+    "an element"
+}
+
+fn request(t: Tools, op: str, n: std.json.Value) -> bfazai.Obj {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("op", op)
+    o.text("bus", t.elements.bus)
+    o.raw("target", std.json.encode(n))
+    o
+}
+
+fn click_element(t: Tools, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
+    let n: std.json.Value = element(t, "click_element", a)?
+    let act: str = action_for(n, a)?
+    let o: bfazai.Obj = request(t, "do", n)
+    o.text("action", act)
+    let verb: str = match act { "click" => "Clicking", "press" => "Pressing", "activate" => "Activating", "toggle" => "Toggling", _ => "Running $act on" }
+    on_element(t, a, n, "click_element", "$verb ${shown(n, a)}", "action ${bfazai.quote(act)}", o.end(), "Performed ${bfazai.quote(act)} on ref ${int_arg(a, "ref")} (${node_text(n)}).")
+}
+
+fn set_text(t: Tools, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
+    let n: std.json.Value = element(t, "set_text", a)?
+    let text: str = str_arg(a, "text")
+    let states: Vec<str> = list_arg(n, "states")
+    let r: i32 = int_arg(a, "ref")
+    if !states.contains("editable") || states.contains("read-only") { fail bfazai.Fail { msg: "tools: set_text: ref $r (${node_text(n)}) is not editable" } }
+    if text.contains("\0") || text.len() > CLIPBOARD_MAX { fail bfazai.Fail { msg: "tools: set_text: text must be at most $CLIPBOARD_MAX bytes without NUL" } }
+    let o: bfazai.Obj = request(t, "set", n)
+    o.text("text", text)
+    on_element(t, a, n, "set_text", "Setting text in ${shown(n, a)}", "set text ${bfazai.quote(text)}", o.end(), "Set text (${std.text.char_count(text)} characters) on ref $r (${node_text(n)}).")
+}

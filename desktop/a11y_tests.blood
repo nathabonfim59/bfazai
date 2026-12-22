@@ -1,0 +1,24 @@
+namespace bfazai.a11y
+
+test "names from applications are cleaned" {
+    assert clean("  a\n\tb\u{7}c  ", 200) == "a bc"
+    assert clean("abcdef", 3) == "abc…"
+    assert clean("abc ", 3) == "abc"
+    assert selectable(["Click", " x", "", "a\nb"]) == ["click", "", "", ""]
+}
+
+test "states and roles" {
+    let s: u64 = 1u64 << 25 | 1u64 << 8 | 1u64 << 7 | 1u64 << 43
+    assert on_screen(s) && !disabled(s)
+    assert labels(s) == ["editable", "read-only"]
+    assert !on_screen(s | 1u64 << 6)
+    assert role_name(43) == "push button" && role_name(-1) == "unknown" && role_name(9999) == "unknown"
+}
+
+test "bounds are cut to the window" {
+    let w: Option<bfazai.Rect> = .Some(bfazai.Rect { x: 100.0, y: 50.0, w: 200.0, h: 100.0 })
+    assert place(w, [10, 10, 20, 20]) == .Some(bfazai.Rect { x: 110.0, y: 60.0, w: 20.0, h: 20.0 })
+    assert place(w, [-10, 90, 20, 20]) == .Some(bfazai.Rect { x: 100.0, y: 140.0, w: 10.0, h: 10.0 })
+    assert place(w, [300, 0, 5, 5]) == .None
+    assert place(.None, [0, 0, 5, 5]) == .None
+}

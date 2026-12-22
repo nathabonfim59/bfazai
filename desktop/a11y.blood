@@ -1,0 +1,592 @@
+/// Reading and using the accessibility tree of one application, over AT-SPI. It runs in a short
+/// process of its own (`bfazai a11y-helper`): an application can be slow to answer, and the daemon
+/// must stay able to stop everything at once. Applications are not trusted: every reply is checked.
+namespace bfazai.a11y
+
+const ACCESSIBLE: str = "org.a11y.atspi.Accessible"
+const COMPONENT: str = "org.a11y.atspi.Component"
+const ACTION: str = "org.a11y.atspi.Action"
+const TEXT: str = "org.a11y.atspi.Text"
+const EDITABLE: str = "org.a11y.atspi.EditableText"
+const VALUE: str = "org.a11y.atspi.Value"
+const APPLICATION: str = "org.a11y.atspi.Application"
+const BUS: str = "org.freedesktop.DBus"
+
+const S_ACTIVE: u64 = 1
+const S_DEFUNCT: u64 = 6
+const S_EDITABLE: u64 = 7
+const S_ENABLED: u64 = 8
+const S_FOCUSABLE: u64 = 11
+const S_FOCUSED: u64 = 12
+const S_SELECTABLE: u64 = 22
+const S_SENSITIVE: u64 = 24
+const S_SHOWING: u64 = 25
+const S_STALE: u64 = 27
+const S_READ_ONLY: u64 = 43
+
+const SNAPSHOT_TIME: u64 = 8000
+const CALL_TIME: u64 = 2000
+const DEFAULT_NODES: u64 = 150
+const MAX_NODES: u64 = 1000
+const MAX_DEPTH: u64 = 30
+const MAX_CHILDREN: u64 = 100
+const MAX_VISITS: u64 = 1500
+const MAX_APPS: u64 = 256
+const MAX_WINDOWS: u64 = 32
+const MAX_ACTIONS: u64 = 8
+const TEXT_LIMIT: u64 = 200
+const UNSURE: str = "the action may have been performed; take a new snapshot and inspect the result before retrying"
+
+@derive(Eq)
+struct Obj {
+    dest: str
+    path: str
+}
+
+struct Node {
+    obj: Obj
+    app: Obj
+    role_number: i64 = 0
+    role: str = ""
+    name: str = ""
+    /// Fingerprints of the raw name and the raw action names, to notice a changed element.
+    name_key: str = ""
+    actions_key: str = ""
+    states: u64 = 0
+    ifaces: Vec<str> = []
+    children: u64 = 0
+    extent: Vec<i64> = []
+    actions: Vec<str> = []
+    value: str = ""
+}
+
+struct Walk {
+    c: bfazai.bus.Conn
+    until: u64
+    late: u64 = 0
+    max: u64 = 150
+    filter: str = ""
+    origin: Option<bfazai.Rect> = .None
+    visits: u64 = 0
+    cut: bool = false
+    seen: Set<str>
+    out: Vec<str> = []
+}
+
+fn has_state(states: u64, bit: u64) -> bool { states >> bit & 1 == 1 }
+
+fn on_screen(states: u64) -> bool { has_state(states, S_SHOWING) && !has_state(states, S_DEFUNCT) && !has_state(states, S_STALE) }
+
+fn disabled(states: u64) -> bool { !has_state(states, S_ENABLED) && !has_state(states, S_SENSITIVE) }
+
+fn labels(states: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let named: Vec<(u64, str)> = [
+        (S_FOCUSED, "focused"), (S_FOCUSABLE, "focusable"), (S_ACTIVE, "active"), (4, "checked"), (32, "indeterminate"),
+        (20, "pressed"), (S_SELECTABLE, "selectable"), (23, "selected"), (10, "expanded"), (5, "collapsed"),
+        (S_EDITABLE, "editable"), (S_READ_ONLY, "read-only"), (33, "required"), (16, "modal"), (3, "busy"),
+    ]
+    for n in named { if has_state(states, n.0) { out.push(n.1.clone()) } }
+    if disabled(states) { out.push("disabled") }
+    out
+}
+
+fn role_name(n: i64) -> str { if n < 0 || n >= ROLES.len().to_i64() { "unknown" } else { ROLES[n.to_u64()].clone() } }
+
+/// Text on one line, without control characters, at most `max` characters.
+fn clean(s: str, max: u64) -> str {
+    let out: str = ""
+    let gap: bool = false
+    let n: u64 = 0
+    for c in s.chars() {
+        if c == 32 || (c >= 9 && c <= 13) || c == 0x85 || c == 0xa0 || c == 0x2028 || c == 0x2029 {
+            gap = n > 0
+            continue
+        }
+        if c < 32 || (c >= 127 && c < 160) { continue }
+        if gap {
+            out.push(" ")
+            n += 1
+            gap = false
+        }
+        if n >= max {
+            out.push("…")
+            return out
+        }
+        std.text.push_char(mut out, c)
+        n += 1
+    }
+    out
+}
+
+fn key_of(parts: Vec<str>) -> str {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for p in parts {
+        b.push_u64_le(p.len())
+        b.push_str(p)
+    }
+    std.enc.base64_str(std.hash.blake3(b.view_of()), .Standard)
+}
+
+/// The names an action can be chosen by; "" keeps the place of one that can't be.
+fn selectable(names: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names {
+        if out.len() >= MAX_ACTIONS { break }
+        let ok: bool = n != "" && n.len() <= 64 && n.trim() == n && clean(n, 64) == n
+        out.push(if ok { std.text.ascii_lower_str(n) } else { "" })
+    }
+    out
+}
+
+fn one_of(list: str, x: str) -> bool { list.contains("|$x|") }
+
+const INTERACTIVE: str = "|push button|toggle button|check box|radio button|check menu item|radio menu item|menu item|tearoff menu item|menu|page tab|link|combo box|entry|password text|spin button|slider|text|terminal|switch|push button menu|date editor|color chooser|dial|tree item|autocomplete|"
+const CONTENT: str = "|label|static|heading|paragraph|caption|title bar|dialog|alert|notification|info bar|status bar|progress bar|level bar|tool tip|image|icon|list item|table cell|table column header|table row header|column header|row header|block quote|footnote|accelerator label|"
+const TEXT_ROLES: str = "|entry|text|terminal|spin button|combo box|autocomplete|"
+const NUMBER_ROLES: str = "|slider|progress bar|level bar|dial|spin button|scroll bar|"
+
+fn interesting(n: Node) -> bool {
+    if n.actions.any({ a => a != "" }) || has_state(n.states, S_EDITABLE) || has_state(n.states, S_SELECTABLE) || has_state(n.states, S_FOCUSED) { return true }
+    one_of(INTERACTIVE, n.role) || (one_of(CONTENT, n.role) && (n.name != "" || n.value != ""))
+}
+
+fn wants_text(n: Node) -> bool {
+    let editable: bool = has_state(n.states, S_EDITABLE)
+    if n.role.starts_with("document") { return editable }
+    editable || one_of(TEXT_ROLES, n.role) || (n.name == "" && one_of(CONTENT, n.role))
+}
+
+fn matches(filter: str, n: Node) -> bool {
+    filter == "" || [n.name.clone(), n.role.clone(), n.value.clone()].any({ s => std.text.ascii_lower_str(s).contains(filter) })
+}
+
+/// Where a node is on the desktop, cut to its window.
+fn place(origin: Option<bfazai.Rect>, e: Vec<i64>) -> Option<bfazai.Rect> {
+    let .Some(o) = origin else { return .None }
+    if e.len() != 4 || e[2] <= 0 || e[3] <= 0 { return .None }
+    let x0: f64 = std.num.max(o.x + e[0].to_f64(), o.x)
+    let y0: f64 = std.num.max(o.y + e[1].to_f64(), o.y)
+    let x1: f64 = std.num.min(o.x + e[0].to_f64() + e[2].to_f64(), o.x + o.w)
+    let y1: f64 = std.num.min(o.y + e[1].to_f64() + e[3].to_f64(), o.y + o.h)
+    if x1 <= x0 || y1 <= y0 { return .None }
+    .Some(bfazai.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+}
+
+// ---- calls ----
+
+fn closed(msg: str) -> bfazai.bus.Trouble { bfazai.bus.Trouble { msg: msg.clone(), closed: true } }
+
+fn Walk.call(mut w: Walk, o: Obj, iface: str, member: str, sig: str, move body: Vec<bfazai.bus.Value>) -> bfazai.bus.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let now: u64 = std.sys.Clock.now()
+    if now >= w.until { fail bfazai.bus.Trouble { msg: "the application took too long to answer", late: true, closed: true } }
+    let ms: u64 = std.num.min(CALL_TIME, (w.until - now) / bfazai.MS + 1)
+    let r: Vec<bfazai.bus.Value> = w.c.call(o.dest, o.path, iface, member, sig, move body, ms) catch {
+        e => {
+            if e.late {
+                w.late += 1
+                // One lost answer may be one broken element; more mean a stuck application.
+                if w.late > 1 { fail closed("the application is not answering") }
+            }
+            fail e
+        }
+    }
+    if r.len() == 1 { r[0].inner() } else { .List(r) }
+}
+
+fn Walk.prop(mut w: Walk, o: Obj, iface: str, name: str) -> bfazai.bus.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    w.call(o, "org.freedesktop.DBus.Properties", "Get", "ss", [bfazai.bus.text(iface), bfazai.bus.text(name)])?
+}
+
+fn malformed(what: str) -> bfazai.bus.Trouble { bfazai.bus.Trouble { msg: "malformed $what" } }
+
+fn Walk.states(mut w: Walk, o: Obj) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let l: Vec<bfazai.bus.Value> = w.call(o, ACCESSIBLE, "GetState", "", [])?.as_list() ?? []
+    if l.is_empty() || l.len() > 2 { fail malformed("states") }
+    let bits: u64 = 0
+    for i in 0..l.len() {
+        let x: i64 = l[i].as_int() ?? -1
+        if x < 0 || x > 0xffff_ffff { fail malformed("states") }
+        bits = bits | x.to_u64() << (32 * i)
+    }
+    bits
+}
+
+fn Walk.count(mut w: Walk, o: Obj) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    std.num.max(w.prop(o, ACCESSIBLE, "ChildCount")?.as_int() ?? 0, 0).to_u64()
+}
+
+fn object(v: bfazai.bus.Value) -> Option<Obj> {
+    let l: Vec<bfazai.bus.Value> = v.as_list() ?? []
+    if l.len() != 2 { return .None }
+    let dest: str = l[0].as_text() ?? ""
+    let path: str = l[1].as_text() ?? ""
+    if dest == "" || !path.starts_with("/") || path == "/org/a11y/atspi/null" { return .None }
+    .Some(Obj { dest, path })
+}
+
+fn Walk.kids(mut w: Walk, o: Obj, count: u64, limit: u64) -> Vec<Obj> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let out: Vec<Obj> = []
+    if count > limit {
+        // Asking for all of a huge list could take the application minutes.
+        w.cut = true
+        for i in 0..limit { if object(w.call(o, ACCESSIBLE, "GetChildAtIndex", "i", [.Int(i.to_i64())])?) is .Some(k) { out.push(k) } }
+        return out
+    }
+    for v in w.call(o, ACCESSIBLE, "GetChildren", "", [])?.as_list() ?? [] {
+        if out.len() < limit && object(v) is .Some(k) { out.push(k) }
+    }
+    out
+}
+
+fn Walk.action_names(mut w: Walk, o: Obj) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let out: Vec<str> = []
+    for a in w.call(o, ACTION, "GetActions", "", [])?.as_list() ?? [] {
+        let l: Vec<bfazai.bus.Value> = a.as_list() ?? []
+        if l.is_empty() || l[0].as_text() is .None { fail malformed("actions") }
+        out.push(l[0].as_text() ?? "")
+    }
+    out
+}
+
+fn Walk.ifaces(mut w: Walk, o: Obj) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let out: Vec<str> = []
+    for i in w.call(o, ACCESSIBLE, "GetInterfaces", "", [])?.as_list() ?? [] { out.push(i.as_text() ?? "") }
+    out
+}
+
+/// `fallback` when an answer is missing, but never when the bus or the application is gone.
+fn soft<T>(move r: Result<T, bfazai.bus.Trouble>, move fallback: T) -> T fails { bfazai.bus.Trouble } {
+    match r {
+        .Ok(v) => v,
+        .Err(e) => {
+            if e.closed { fail bfazai.bus.Trouble { msg: e.msg.clone(), closed: true, late: e.late } }
+            fallback
+        },
+    }
+}
+
+/// One element, or nothing when it is gone, off screen or unreadable.
+fn Walk.fetch(mut w: Walk, o: Obj, root: bool) -> Option<Node> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let got: Option<Node> = soft(try { .Some(w.read(o, root)?) }, .None)?
+    if got is .Some(n) && (has_state(n.states, S_DEFUNCT) || has_state(n.states, S_STALE) || (!root && !on_screen(n.states))) { return .None }
+    got
+}
+
+fn Walk.read(mut w: Walk, o: Obj, root: bool) -> Node needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let n: Node = Node { obj: o.clone(), app: o.clone(), states: w.states(o)? }
+    if !root && !on_screen(n.states) { return n }
+    n.role_number = w.call(o, ACCESSIBLE, "GetRole", "", [])?.as_int() ?? -1
+    n.role = role_name(n.role_number)
+    let .Some(raw) = w.prop(o, ACCESSIBLE, "Name")?.as_text() else { fail malformed("name") }
+    n.name_key = key_of([raw.clone()])
+    n.name = clean(raw, TEXT_LIMIT)
+    n.ifaces = soft(try w.ifaces(o), [])?
+    n.children = soft(try w.count(o), 0)?
+    if n.ifaces.contains(COMPONENT) && (root || w.origin is .Some(_)) {
+        let e: bfazai.bus.Value = soft(try w.call(o, COMPONENT, "GetExtents", "u", [.Int(1)]), .Int(0))?
+        for v in e.as_list() ?? [] { n.extent.push(v.as_int() ?? 0) }
+    }
+    n.actions_key = key_of([])
+    if n.ifaces.contains(ACTION) {
+        let got: Result<Vec<str>, bfazai.bus.Trouble> = try w.action_names(o)
+        match got {
+            .Ok(names) => {
+                n.actions = selectable(names)
+                n.actions_key = key_of(names)
+            },
+            .Err(e) => {
+                if e.closed { fail closed(e.msg) }
+                // Never equal to a later reading, so the element can't be acted on.
+                n.actions_key = ""
+            },
+        }
+    }
+    n.value = w.value(n)?
+    n
+}
+
+/// What an element holds. A password field is never read.
+fn Walk.value(mut w: Walk, n: Node) -> str needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    if n.role == "password text" { return "" }
+    if n.ifaces.contains(TEXT) && wants_text(n) {
+        let len: i64 = soft(try { w.prop(n.obj, TEXT, "CharacterCount")?.as_int() ?? 0 }, 0)?
+        if len <= 0 { return "" }
+        let end: i64 = std.num.min(len, TEXT_LIMIT.to_i64() + 1)
+        let s: str = soft(try { w.call(n.obj, TEXT, "GetText", "ii", [.Int(0), .Int(end)])?.as_text() ?? "" }, "")?
+        return clean(s, TEXT_LIMIT)
+    }
+    if n.ifaces.contains(VALUE) && one_of(NUMBER_ROLES, n.role) {
+        if soft(try { w.prop(n.obj, VALUE, "CurrentValue")?.as_real() }, .None)? is .Some(x) { return bfazai.num(x) }
+    }
+    ""
+}
+
+fn words(l: Vec<str>) -> str { bfazai.list(l.filter { x => x != "" }.map { x => std.json.encode(x) }) }
+
+fn rect_json(r: bfazai.Rect) -> str { "[${r.x},${r.y},${r.w},${r.h}]" }
+
+fn Walk.emit(mut w: Walk, n: Node, depth: u64, parent: i64) -> i64 {
+    let at: i64 = w.out.len().to_i64()
+    let o: bfazai.Obj = bfazai.obj()
+    o.raw("ref", "$at")
+    o.raw("parent", "$parent")
+    o.raw("depth", "$depth")
+    o.text("role", n.role)
+    o.text("name", n.name)
+    o.text("value", if n.value == n.name { "" } else { n.value.clone() })
+    o.raw("states", words(labels(n.states)))
+    o.raw("actions", words(n.actions))
+    if place(w.origin, n.extent) is .Some(r) { o.raw("bounds", rect_json(r)) }
+    o.text("dest", n.obj.dest)
+    o.text("path", n.obj.path)
+    o.raw("kind", "${n.role_number}")
+    o.text("name_key", n.name_key)
+    o.text("actions_key", n.actions_key)
+    o.flag("editable", n.ifaces.contains(EDITABLE) && has_state(n.states, S_EDITABLE))
+    o.flag("focusable", n.ifaces.contains(COMPONENT) && has_state(n.states, S_FOCUSABLE))
+    w.out.push(o.end())
+    at
+}
+
+fn Walk.visit(mut w: Walk, n: Node, depth: u64, parent: i64) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let at: i64 = parent
+    if depth == 0 || (interesting(n) && matches(w.filter, n)) { at = w.emit(n, depth, parent) }
+    if n.children == 0 { return }
+    if depth >= MAX_DEPTH || w.out.len() >= w.max || w.visits >= MAX_VISITS {
+        w.cut = true
+        return
+    }
+    for k in soft(try w.kids(n.obj, n.children, MAX_CHILDREN), [])? {
+        if w.out.len() >= w.max || w.visits >= MAX_VISITS {
+            w.cut = true
+            return
+        }
+        if !w.seen.insert("${k.dest} ${k.path}") { continue }
+        w.visits += 1
+        if w.fetch(k, false)? is .Some(child) { w.visit(child, depth + 1, at)? }
+    }
+}
+
+// ---- finding the window ----
+
+fn registry() -> Obj { Obj { dest: "org.a11y.atspi.Registry", path: "/org/a11y/atspi/accessible/root" } }
+
+fn Walk.pid_of(mut w: Walk, dest: str) -> i64 needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let bus: Obj = Obj { dest: BUS.clone(), path: "/org/freedesktop/DBus" }
+    soft(try { w.call(bus, BUS, "GetConnectionUnixProcessID", "s", [bfazai.bus.text(dest)])?.as_int() ?? -1 }, -1)?
+}
+
+/// The windows of process `pid`; of every process when it is 0.
+fn Walk.windows(mut w: Walk, pid: i64) -> Vec<Node> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let root: Obj = registry()
+    let total: u64 = w.count(root)?
+    let apps: Vec<Obj> = w.kids(root, total, MAX_APPS)?
+    w.cut = false
+    let out: Vec<Node> = []
+    let found: bool = false
+    let hint: str = ""
+    for a in apps {
+        if pid != 0 && w.pid_of(a.dest)? != pid { continue }
+        found = true
+        let n: u64 = soft(try w.count(a), 0)?
+        for k in soft(try w.kids(a, n, MAX_WINDOWS), [])? {
+            if out.len() >= MAX_WINDOWS && pid != 0 { break }
+            if w.fetch(k, true)? is .Some(win) {
+                win.app = a.clone()
+                out.push(win)
+            }
+        }
+        if pid != 0 && out.is_empty() { hint = w.hint(a)? }
+    }
+    if pid != 0 && !found {
+        fail bfazai.bus.Trouble { msg: "no accessible application for process $pid among ${apps.len()} registered; the app may not expose accessibility, or it runs in a sandbox that hides its pid. Chromium and Electron apps need --force-renderer-accessibility" }
+    }
+    if pid != 0 && out.is_empty() { fail bfazai.bus.Trouble { msg: "process $pid has no readable window on the accessibility bus$hint" } }
+    out
+}
+
+fn Walk.hint(mut w: Walk, app: Obj) -> str needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
+    let kit: str = std.text.ascii_lower_str(soft(try { w.prop(app, APPLICATION, "ToolkitName")?.as_text() ?? "" }, "")?)
+    if ["chrom", "electron", "blink"].any({ k => kit.contains(k) }) {
+        return "; Chromium and Electron apps build their accessibility tree only when started with --force-renderer-accessibility"
+    }
+    "; the app may not support accessibility, so use screenshots instead"
+}
+
+/// The window to show: by title, else the active one, else any that is on screen.
+fn choose(wins: Vec<Node>, title: str) -> Option<u64> {
+    if title != "" && wins.find_index({ x => x.name == title && on_screen(x.states) }) is .Some(i) { return .Some(i) }
+    if wins.find_index({ x => has_state(x.states, S_ACTIVE) && on_screen(x.states) }) is .Some(i) { return .Some(i) }
+    wins.find_index({ x => on_screen(x.states) })
+}
+
+/// The window's place on the desktop, only when it is certain which window it is and that the
+/// application's coordinates start at its corner.
+fn origin_of(all: Vec<bfazai.niri.Window>, pid: i64, root: Node, showing: u64) -> Option<bfazai.Rect> {
+    let own: Vec<bfazai.niri.Window> = all.filter { x => x.pid == pid }
+    let same: Vec<bfazai.niri.Window> = own.filter { x => root.name != "" && clean(x.title, TEXT_LIMIT) == root.name }
+    if same.is_empty() && own.len() == 1 && showing == 1 { same = own }
+    if same.len() != 1 || root.extent.len() != 4 { return .None }
+    let .Some(r) = same[0].bounds else { return .None }
+    if r.w <= 0.0 || r.h <= 0.0 || root.extent[0] != 0 || root.extent[1] != 0 { return .None }
+    if (root.extent[2].to_f64() - r.w).abs() > std.num.max(16.0, r.w * 0.05) { return .None }
+    if (root.extent[3].to_f64() - r.h).abs() > std.num.max(16.0, r.h * 0.05) { return .None }
+    .Some(r)
+}
+
+fn connect() -> bfazai.bus.Conn needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    let s: bfazai.bus.Conn = bfazai.bus.session()?
+    let r: Result<Vec<bfazai.bus.Value>, bfazai.bus.Trouble> = try s.call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", [], 5000)
+    s.close()
+    let addr: str = if r is .Ok(l) && l.len() == 1 { l[0].as_text() ?? "" } else { "" }
+    if addr == "" { fail bfazai.Fail { msg: "the accessibility bus is not available (it comes with at-spi2-core)" } }
+    bfazai.bus.dial(addr)?
+}
+
+fn arg(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn number(v: std.json.Value, key: str) -> i64 { if v.get_view(key) is .Some(x) { x.as_i64() ?? 0 } else { 0 } }
+
+fn flag(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+fn snapshot(mut w: Walk, q: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail, bfazai.bus.Trouble } {
+    let pid: i64 = number(q, "pid")
+    let title: str = ""
+    let all: Vec<bfazai.niri.Window> = bfazai.niri.windows() catch { bfazai.Fail { .. } => [] }
+    let front: Option<bfazai.niri.Window> = all.find { x => x.focused }
+    if pid == 0 && bfazai.niri.available() {
+        let .Some(f) = front else { fail bfazai.Fail { msg: "no window has focus; focus one or pass a pid" } }
+        if f.pid <= 0 { fail bfazai.Fail { msg: "the compositor did not report the focused window's process id; pass a pid" } }
+        pid = f.pid
+    }
+    if front is .Some(f) && f.pid == pid { title = clean(f.title, TEXT_LIMIT) }
+    let wins: Vec<Node> = w.windows(pid)?
+    // Without a window list the active window is the application's own word for it.
+    if pid == 0 {
+        let shown: Vec<Node> = wins.filter { x => on_screen(x.states) }
+        wins = shown.filter { x => has_state(x.states, S_ACTIVE) }
+        if wins.is_empty() && shown.len() == 1 { wins = shown } else if wins.is_empty() && !shown.is_empty() {
+            let some: Vec<str> = []
+            for x in shown { if some.len() < 20 { some.push("${w.pid_of(x.app.dest)?} (${bfazai.quote(x.name)})") } }
+            fail bfazai.Fail { msg: "no window says it is active; pass a pid: ${std.text.join(some, ", ")}" }
+        }
+    }
+    let .Some(at) = choose(wins, title) else {
+        fail bfazai.Fail { msg: if pid == 0 { "no active window on the accessibility bus; pass a pid" } else { "process $pid has ${wins.len()} window(s) but none is visible (minimised, or on a workspace that is not shown)" } }
+    }
+    let root: Node = wins[at].clone()
+    if pid == 0 { pid = w.pid_of(root.app.dest)? }
+    let app: str = clean(soft(try { w.prop(root.app, ACCESSIBLE, "Name")?.as_text() ?? "" }, "")?, TEXT_LIMIT)
+    w.origin = origin_of(all, pid, root, wins.count({ x => on_screen(x.states) }))
+    let _ = w.seen.insert("${root.obj.dest} ${root.obj.path}")
+    let end: Result<(), bfazai.bus.Trouble> = try w.visit(root, 0, -1)
+    match end {
+        .Ok(_) => {},
+        // What was read so far is still true.
+        .Err(e) => {
+            if w.out.len() < 2 || !e.late { fail e }
+            w.cut = true
+        },
+    }
+    if w.out.len() <= 1 && root.children == 0 { fail bfazai.Fail { msg: "${bfazai.quote(root.name)} has an empty accessibility tree${w.hint(root.app)?}" } }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("bus", w.c.guid)
+    o.text("app", app)
+    o.text("window", root.name)
+    o.raw("pid", "$pid")
+    o.flag("cut", w.cut)
+    o.raw("nodes", bfazai.list(w.out))
+    o.end()
+}
+
+fn describe(t: std.json.Value) -> str {
+    if arg(t, "name") == "" { "unnamed ${arg(t, "role")}" } else { "${arg(t, "role")} ${bfazai.quote(arg(t, "name"))}" }
+}
+
+/// Reads the element again and refuses to act on one that changed. Answers its action names.
+fn recheck(mut w: Walk, o: Obj, t: std.json.Value, setting: bool) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail, bfazai.bus.Trouble } {
+    let what: str = describe(t)
+    let stale: str = "stale snapshot: the $what"
+    let n: Node = w.read(o, true) catch {
+        e => {
+            if e.gone { fail bfazai.Fail { msg: "$stale is gone; call elements again" } }
+            fail e
+        }
+    }
+    if has_state(n.states, S_DEFUNCT) || has_state(n.states, S_STALE) { fail bfazai.Fail { msg: "$stale is gone; call elements again" } }
+    if n.role_number != number(t, "kind") || n.name_key != arg(t, "name_key") || n.actions_key == "" || n.actions_key != arg(t, "actions_key")
+        || (n.ifaces.contains(EDITABLE) && has_state(n.states, S_EDITABLE)) != flag(t, "editable")
+        || (n.ifaces.contains(COMPONENT) && has_state(n.states, S_FOCUSABLE)) != flag(t, "focusable") {
+        fail bfazai.Fail { msg: "$stale changed; call elements again" }
+    }
+    if !on_screen(n.states) { fail bfazai.Fail { msg: "the $what is not visible; scroll it into view and take a new snapshot" } }
+    if disabled(n.states) { fail bfazai.Fail { msg: "the $what is disabled" } }
+    if setting && (!flag(t, "editable") || has_state(n.states, S_READ_ONLY)) { fail bfazai.Fail { msg: "the $what is not an editable text field" } }
+    n.actions
+}
+
+fn act(mut w: Walk, q: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail, bfazai.bus.Trouble } {
+    let .Some(t) = q.get_view("target") else { fail bfazai.Fail { msg: "no target" } }
+    // Object names are only good on the bus that gave them.
+    if w.c.guid != arg(q, "bus") { fail bfazai.Fail { msg: "stale snapshot: the accessibility bus restarted; call elements again" } }
+    let o: Obj = Obj { dest: arg(t, "dest"), path: arg(t, "path") }
+    let what: str = describe(t)
+    let setting: bool = arg(q, "op") == "set"
+    let names: Vec<str> = recheck(mut w, o, t.to_owned(), setting)?
+    let want: str = std.text.ascii_lower_str(arg(q, "action").trim())
+    let iface: str = COMPONENT.clone()
+    let member: str = "GrabFocus"
+    let sig: str = ""
+    let body: Vec<bfazai.bus.Value> = []
+    if setting {
+        iface = EDITABLE.clone()
+        member = "SetTextContents"
+        sig = "s"
+        body.push(bfazai.bus.text(arg(q, "text")))
+    } else if want != "focus" || names.contains("focus") {
+        let n: u64 = names.count({ x => x == want })
+        if want == "" || n == 0 { fail bfazai.Fail { msg: "the $what has no action ${bfazai.quote(want)}; its actions: ${std.text.join(names, ", ")}" } }
+        if n > 1 { fail bfazai.Fail { msg: "the $what has more than one action ${bfazai.quote(want)}, so it cannot be chosen" } }
+        iface = ACTION.clone()
+        member = "DoAction"
+        sig = "i"
+        body.push(.Int((names.find_index({ x => x == want }) ?? 0).to_i64()))
+    } else if !flag(t, "focusable") { fail bfazai.Fail { msg: "the $what cannot take keyboard focus" } }
+    let r: bfazai.bus.Value = w.call(o, iface, member, sig, move body) catch {
+        e => {
+            if e.late || e.gone || e.closed { fail bfazai.Fail { msg: "$UNSURE ($what)" } }
+            fail bfazai.Fail { msg: "$member on the $what failed: ${e.msg}" }
+        }
+    }
+    let .Some(ok) = r.as_flag() else { fail bfazai.Fail { msg: "$UNSURE ($what)" } }
+    if !ok { fail bfazai.Fail { msg: if setting { "the $what refused the new text" } else { "the $what refused ${bfazai.quote(want)}" } } }
+    "{}"
+}
+
+/// The helper: one JSON request on stdin, one JSON answer on stdout.
+pub fn serve() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let q: std.json.Value = std.json.Value.parse_bytes(input.view_of()) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "malformed request" } }
+    let c: bfazai.bus.Conn = connect()?
+    let max: i64 = number(q, "max")
+    let w: Walk = Walk {
+        c,
+        until: std.sys.Clock.now() + SNAPSHOT_TIME * bfazai.MS,
+        max: if max <= 0 { DEFAULT_NODES } else { std.num.min(max.to_u64(), MAX_NODES) },
+        filter: std.text.ascii_lower_str(arg(q, "filter").trim()),
+        seen: Set.new(),
+    }
+    let r: Result<str, bfazai.Fail> = try {
+        try { if arg(q, "op") == "snapshot" { snapshot(mut w, q)? } else { act(mut w, q)? } } catch {
+            bfazai.bus.Trouble { msg, .. } => fail bfazai.Fail { msg },
+            bfazai.Fail { msg } => fail bfazai.Fail { msg },
+        }
+    }
+    w.c.close()
+    match r {
+        .Ok(s) => std.sys.Stdio.write_out(s)?,
+        .Err(e) => fail e,
+    }
+}
