@@ -1,4 +1,4 @@
-namespace fazai.mcp
+namespace bfazai.mcp
 
 fn say(mut m: Mcp, line: str) -> str {
     m.take(std.bytes.of_str(line), "rnd")

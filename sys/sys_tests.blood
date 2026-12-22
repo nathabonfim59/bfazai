@@ -1,4 +1,4 @@
-namespace fazai.sys
+namespace bfazai.sys
 
 test "a memfd keeps what is written at an offset" {
     provide { Sys } {
@@ -29,7 +29,7 @@ test "a descriptor crosses a socket pair with its bytes" {
 
 test "a unix listener accepts a client of the same user and sees its bytes" {
     provide { Sys, std.sys.Host } {
-        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("fazai")?
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai")?
         let path: str = "${dir.path()}/s.sock"
         defer std.r#test.TempDir.close_quiet(move dir)
         let l: i32 = unix_listen(path)?
@@ -49,7 +49,7 @@ test "a unix listener accepts a client of the same user and sees its bytes" {
 
 test "connecting where nothing listens is refused" {
     provide { Sys } {
-        let code: i32 = try { let _ = unix_connect("/tmp/fazai-no-such.sock")?; 0 } catch { SysError { code, .. } => code }
+        let code: i32 = try { let _ = unix_connect("/tmp/bfazai-no-such.sock")?; 0 } catch { SysError { code, .. } => code }
         assert code == 2
     }
 }

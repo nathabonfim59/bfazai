@@ -1,8 +1,8 @@
-namespace fazai.agent
+namespace bfazai.agent
 
-const INIT: str = r#"{"type":"system","subtype":"init","session_id":"s","model":"m1","tools":["mcp__fazai__click"],"mcp_servers":[{"name":"fazai","status":"connected"}],"permissionMode":"default","apiKeySource":"none"}"#
+const INIT: str = r#"{"type":"system","subtype":"init","session_id":"s","model":"m1","tools":["mcp__bfazai__click"],"mcp_servers":[{"name":"bfazai","status":"connected"}],"permissionMode":"default","apiKeySource":"none"}"#
 
-fn fresh() -> Agent { over(fazai.sys.Child {}, "", ["hush"], []) }
+fn fresh() -> Agent { over(bfazai.sys.Child {}, "", ["hush"], []) }
 
 /// Feeds lines and shows what came out.
 fn feed(mut a: Agent, lines: Vec<str>) -> str {
@@ -18,7 +18,7 @@ fn feed(mut a: Agent, lines: Vec<str>) -> str {
             .Delta(t) => s.push("+$t "),
             .Message { id, text } => s.push("$id=$text "),
             .ToolUse => s.push("tool "),
-            .Done { model, cost } => s.push("done $model ${fazai.num(cost)}"),
+            .Done { model, cost } => s.push("done $model ${bfazai.num(cost)}"),
             .Stopped => s.push("stopped"),
             .Failed(t) => s.push("failed: $t"),
             .Forbidden => s.push("forbidden"),
@@ -36,7 +36,7 @@ test "a turn streams its text once" {
         r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"Hel"}}}"#,
         r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[{"type":"text","text":"Hello"}]}}"#,
         r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[{"type":"text","text":"Hello"}]}}"#,
-        r#"{"type":"assistant","uuid":"2","message":{"id":"m","content":[{"type":"tool_use","name":"mcp__fazai__click","id":"t"}]}}"#,
+        r#"{"type":"assistant","uuid":"2","message":{"id":"m","content":[{"type":"tool_use","name":"mcp__bfazai__click","id":"t"}]}}"#,
         r#"{"type":"user","message":{"content":"big"}}"#,
         r#"{"type":"result","subtype":"success","is_error":false,"result":"Hello","total_cost_usd":0.25}"#,
     ]) == "verified +Hel m=Hello tool done m1 0.25"
@@ -53,13 +53,13 @@ test "blocks of one message join, repeated text does not" {
     ]) == "verified m=One. m=One. Two. m=One. Two. Three. "
 }
 
-test "anything but fazai's tools on the subscription is refused" {
+test "anything but bfazai's tools on the subscription is refused" {
     for (from, to, why) in [
-        ("mcp__fazai__click\"", "Bash\"", "Claude reported an unexpected tool \"Bash\""),
+        ("mcp__bfazai__click\"", "Bash\"", "Claude reported an unexpected tool \"Bash\""),
         ("\"none\"", "\"ANTHROPIC_API_KEY\"", "Claude is not using the subscription login (credential source \"ANTHROPIC_API_KEY\")"),
         ("\"default\"", "\"bypassPermissions\"", "Claude is in permission mode \"bypassPermissions\""),
-        ("\"connected\"", "\"failed\"", "the fazai MCP server is \"failed\", not connected"),
-        ("[\"mcp__fazai__click\"]", "[]", "Claude reported no tools; the fazai MCP server did not load"),
+        ("\"connected\"", "\"failed\"", "the bfazai MCP server is \"failed\", not connected"),
+        ("[\"mcp__bfazai__click\"]", "[]", "Claude reported no tools; the bfazai MCP server did not load"),
     ] {
         let a: Agent = fresh()
         a.say("hi")
@@ -72,7 +72,7 @@ test "output before init, nested agents and stray tools end the session" {
     a.say("hi")
     assert feed(mut a, [r#"{"type":"result","subtype":"success"}"#]) == "end: Claude sent output before it was verified"
     assert feed(mut a, [INIT.clone(), r#"{"type":"assistant","parent_tool_use_id":"x","message":{}}"#]) == "end: Claude started nested agent activity"
-    assert feed(mut a, [r#"{"type":"assistant","message":{"content":[{"type":"server_tool_use","name":"web"}]}}"#]) == "end: Claude tried to use a forbidden tool, so fazai stopped it"
+    assert feed(mut a, [r#"{"type":"assistant","message":{"content":[{"type":"server_tool_use","name":"web"}]}}"#]) == "end: Claude tried to use a forbidden tool, so bfazai stopped it"
 }
 
 test "a failed turn hides secrets" {
@@ -89,11 +89,11 @@ test "an earlier conversation is replayed as history, newest last" {
 }
 
 /// A stand-in for claude: checks its input and answers from a script.
-fn fake(script: str) -> Agent needs { fazai.sys.Sys, std.sys.Host } fails { fazai.sys.SysError } {
-    over(fazai.sys.spawn(fazai.sys.Spawn { argv: ["/bin/sh", "-c", script.clone()], env: ["PATH=/usr/bin:/bin"], cwd: "/", stdin: true })?, "", ["hush"], [])
+fn fake(script: str) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    over(bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["/bin/sh", "-c", script.clone()], env: ["PATH=/usr/bin:/bin"], cwd: "/", stdin: true })?, "", ["hush"], [])
 }
 
-fn until_events(mut a: Agent) -> Vec<Event> needs { fazai.sys.Sys, std.sys.Host } {
+fn until_events(mut a: Agent) -> Vec<Event> needs { bfazai.sys.Sys, std.sys.Host } {
     let all: Vec<Event> = []
     for _ in 0..400 {
         for e in a.pump(std.sys.Clock.now()) { all.push(e.clone()) }
@@ -104,9 +104,9 @@ fn until_events(mut a: Agent) -> Vec<Event> needs { fazai.sys.Sys, std.sys.Host 
 }
 
 test "an interrupted turn keeps the process for the next one" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let ok: str = "{\"type\":\"result\",\"subtype\":\"success\",\"result\":\"ok\"}"
-        let a: Agent = fake("read l; echo '$INIT'; read i; echo '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"fazai-interrupt-1\"}}'; echo '$ok'; read n; echo '$ok'; read e")?
+        let a: Agent = fake("read l; echo '$INIT'; read i; echo '{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":\"bfazai-interrupt-1\"}}'; echo '$ok'; read n; echo '$ok'; read e")?
         a.say("one")
         a.interrupt(std.sys.Clock.now())
         let first: Vec<Event> = until_events(mut a)
@@ -124,7 +124,7 @@ test "an interrupted turn keeps the process for the next one" {
 }
 
 test "a process that dies says why" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let a: Agent = fake("read l; echo 'not logged in hush' >&2; exit 1")?
         a.say("one")
         let got: Vec<Event> = until_events(mut a)

@@ -1,7 +1,7 @@
 /// The part that decides. One thread owns everything: a turn from the first word to the last, the
 /// Claude process behind it, its tool calls one at a time, the approvals, and what happens when the
 /// user touches the keyboard or mouse. Nothing here waits; `tick` moves whatever is ready.
-namespace fazai.brain
+namespace bfazai.brain
 
 const APPROVAL_TIME: u64 = 120_000_000_000
 const MAX_IDS: u64 = 4096
@@ -14,14 +14,14 @@ const TASK_CANCELLED: str = "The task was cancelled; the action was not performe
 const CALL_CANCELLED: str = "The action was cancelled."
 const DENIED: str = "The user denied this action; it was not performed."
 const EXPIRED: str = "The user didn't answer the approval request in time; the action was not performed."
-const WATCH_DOWN: str = "fazai can't watch the user's mouse and keyboard right now (takeover detection isn't working), so the action was not performed. Tell the user and stop."
-const WATCH_LOST: str = "Takeover detection stopped working, so fazai stopped this action; it may be incomplete. Stop and wait."
-const NOT_RELEASED: str = "fazai couldn't confirm it released the keyboard and mouse, so the action was not performed. Stop and wait."
+const WATCH_DOWN: str = "bfazai can't watch the user's mouse and keyboard right now (takeover detection isn't working), so the action was not performed. Tell the user and stop."
+const WATCH_LOST: str = "Takeover detection stopped working, so bfazai stopped this action; it may be incomplete. Stop and wait."
+const NOT_RELEASED: str = "bfazai couldn't confirm it released the keyboard and mouse, so the action was not performed. Stop and wait."
 const TOO_MANY: str = "This conversation made too many tool calls; ask the user to start a new conversation."
 const UNAUTHORIZED: str = "tool call is not authorized for the current agent session"
 const BAD_ID: str = "tool request id is missing or malformed"
 const STALE_ID: str = "tool request is stale or was already used"
-const HELD: str = "Couldn't release keys or buttons fazai may hold; it won't act until that works"
+const HELD: str = "Couldn't release keys or buttons bfazai may hold; it won't act until that works"
 
 @derive(Copy, Eq)
 enum Phase { None, Voice, Agent }
@@ -56,7 +56,7 @@ enum Mark { Live, Used, Dropped }
 
 /// A Claude process and the calls it may make.
 struct Session {
-    agent: fazai.agent.Agent
+    agent: bfazai.agent.Agent
     capability: str
     model: str
     effort: str
@@ -91,29 +91,29 @@ struct Call {
     stage: Stage = .New
     /// Changes something or sends input.
     acts: bool = false
-    prepared: Vec<fazai.tools.Prepared> = []
-    job: Vec<fazai.tools.Job> = []
-    step: fazai.Step
-    approval: Option<fazai.Approval> = .None
+    prepared: Vec<bfazai.tools.Prepared> = []
+    job: Vec<bfazai.tools.Job> = []
+    step: bfazai.Step
+    approval: Option<bfazai.Approval> = .None
 }
 
 pub struct Brain {
-    pub settings: fazai.config.Settings
-    pub hud: fazai.hud.Hud
+    pub settings: bfazai.config.Settings
+    pub hud: bfazai.hud.Hud
     pub answers: Vec<Answer> = []
     /// JSON lines for `--headless`, kept only when `log` is set.
     pub log: bool = false
     pub lines: Vec<str> = []
     /// Whether conversations are saved.
     pub record: bool = true
-    pub health: fazai.Health
-    tools: fazai.tools.Tools
-    watch: fazai.takeover.Watch
+    pub health: bfazai.Health
+    tools: bfazai.tools.Tools
+    watch: bfazai.takeover.Watch
     exe: str
     socket: str
-    state: fazai.State = .Idle
+    state: bfazai.State = .Idle
     reason: str = ""
-    talk: fazai.Conversation
+    talk: bfazai.Conversation
     /// The turn's number in the conversation.
     number: u64 = 0
     serial: u64 = 0
@@ -123,22 +123,22 @@ pub struct Brain {
     calls: Vec<Call> = []
     /// None or one; closed ones wait in `leaving`.
     session: Vec<Session> = []
-    leaving: Vec<fazai.agent.Agent> = []
-    voice: Vec<fazai.hex.Dictation> = []
-    old_voice: Vec<fazai.hex.Dictation> = []
+    leaving: Vec<bfazai.agent.Agent> = []
+    voice: Vec<bfazai.hex.Dictation> = []
+    old_voice: Vec<bfazai.hex.Dictation> = []
     /// Input may be held down and could not be let go.
     held: bool = false
     next_health: u64 = 0
     closed: bool = false
 }
 
-pub fn new(settings: fazai.config.Settings, exe: str, socket: str, move hud: fazai.hud.Hud) -> Brain needs { fazai.sys.Sys, std.sys.Host } {
+pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bfazai.hud.Hud) -> Brain needs { bfazai.sys.Sys, std.sys.Host } {
     let b: Brain = Brain {
         settings: settings.clone(),
         hud,
-        health: fazai.Health {},
-        tools: fazai.tools.open(),
-        watch: fazai.takeover.none(),
+        health: bfazai.Health {},
+        tools: bfazai.tools.open(),
+        watch: bfazai.takeover.none(),
         exe: exe.clone(),
         socket: socket.clone(),
         talk: new_talk(),
@@ -155,9 +155,9 @@ fn new_id(kind: str) -> str needs { std.sys.Host } {
     "$kind-${std.enc.hex_str(raw)}"
 }
 
-fn new_talk() -> fazai.Conversation needs { std.sys.Host } {
+fn new_talk() -> bfazai.Conversation needs { std.sys.Host } {
     let at: i64 = wall()
-    fazai.Conversation { id: new_id("conv"), started: at, updated: at }
+    bfazai.Conversation { id: new_id("conv"), started: at, updated: at }
 }
 
 /// Takes out an item that is known to be there.
@@ -171,7 +171,7 @@ fn missing<T>() -> T {
 
 // ---- telling the world ----
 
-fn tell(mut b: Brain, n: fazai.News) needs { std.sys.Clock } {
+fn tell(mut b: Brain, n: bfazai.News) needs { std.sys.Clock } {
     if b.log {
         let line: str = n.json(b.talk.id, b.number)
         if line != "" { b.lines.push(line) }
@@ -179,7 +179,7 @@ fn tell(mut b: Brain, n: fazai.News) needs { std.sys.Clock } {
     b.hud.news(n, std.sys.Clock.now())
 }
 
-fn set_state(mut b: Brain, s: fazai.State, reason: str) needs { std.sys.Clock } {
+fn set_state(mut b: Brain, s: bfazai.State, reason: str) needs { std.sys.Clock } {
     if b.state == s && b.reason == reason { return }
     b.state = s
     b.reason = reason.clone()
@@ -188,23 +188,23 @@ fn set_state(mut b: Brain, s: fazai.State, reason: str) needs { std.sys.Clock } 
 
 pub fn Brain.notice(mut b: Brain, text: str) needs { std.sys.Clock } { tell(mut b, .Notice(text.clone())) }
 
-fn add_message(mut b: Brain, role: fazai.Role, text: str, step: Option<fazai.Step>) needs { std.sys.Host } {
+fn add_message(mut b: Brain, role: bfazai.Role, text: str, step: Option<bfazai.Step>) needs { std.sys.Host } {
     let at: i64 = wall()
-    b.talk.messages.push(fazai.Message { role, text: text.clone(), step: step.clone(), at })
+    b.talk.messages.push(bfazai.Message { role, text: text.clone(), step: step.clone(), at })
     b.talk.updated = at
     b.unsaved = true
 }
 
-fn save(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn save(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if !b.unsaved || !b.record { return }
     b.unsaved = false
-    let why: str = try { fazai.config.archive(b.talk)?; "" } catch { fazai.Fail { msg } => msg }
+    let why: str = try { bfazai.config.archive(b.talk)?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" { b.notice("Couldn't save this conversation: $why") }
 }
 
 /// Records how a step ended.
-fn end_step(mut b: Brain, step: fazai.Step, status: fazai.Status, error: str) needs { std.sys.Host } {
-    let s: fazai.Step = step.clone()
+fn end_step(mut b: Brain, step: bfazai.Step, status: bfazai.Status, error: str) needs { std.sys.Host } {
+    let s: bfazai.Step = step.clone()
     s.status = status
     s.error = error.clone()
     s.end = wall()
@@ -216,8 +216,8 @@ fn end_step(mut b: Brain, step: fazai.Step, status: fazai.Status, error: str) ne
 // ---- input ----
 
 /// Lets go of every key and button. Until that is confirmed nothing acts.
-fn release(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
-    let ok: bool = try { b.tools.desk.release_all()?; true } catch { fazai.Fail { .. } => false }
+fn release(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    let ok: bool = try { b.tools.desk.release_all()?; true } catch { bfazai.Fail { .. } => false }
     if b.held == !ok { return }
     b.held = !ok
     if !ok { b.notice(HELD) }
@@ -226,10 +226,10 @@ fn release(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
 
 fn watch_problem(b: Brain) -> str { b.watch.problem() }
 
-fn refresh_health(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
-    let h: fazai.Health = b.health.clone()
+fn refresh_health(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    let h: bfazai.Health = b.health.clone()
     h.takeover = watch_problem(b)
-    h.hex = fazai.hex.problem()
+    h.hex = bfazai.hex.problem()
     h.claude = if std.sys.which("claude", .AllowScripts) is .Some(_) { "" } else { "Claude Code isn't installed" }
     h.input = if b.held { HELD.clone() } else { b.health.input.clone() }
     if !b.held && h.input == HELD { h.input = "" }
@@ -239,27 +239,27 @@ fn refresh_health(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
     tell(mut b, .Health(h.clone()))
     if !lost || b.turn.phase != .Agent { return }
     if !b.settings.need_takeover {
-        b.notice("${h.takeover}; takeover isn't required in Settings, so fazai keeps going.")
+        b.notice("${h.takeover}; takeover isn't required in Settings, so bfazai keeps going.")
         return
     }
     stop_acting(mut b)
-    b.notice("${h.takeover}; fazai won't act until it works again.")
+    b.notice("${h.takeover}; bfazai won't act until it works again.")
 }
 
 /// Looks at what the desktop offers, once at the start.
-pub fn Brain.check_desktop(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
-    let why: str = try { b.tools.desk.ready()?; "" } catch { fazai.Fail { msg } => msg }
+pub fn Brain.check_desktop(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    let why: str = try { b.tools.desk.ready()?; "" } catch { bfazai.Fail { msg } => msg }
     if why == "" {
-        let o: fazai.desk.Offers = b.tools.desk.offers()
-        if !o.input { b.health.input = "This compositor doesn't let fazai send input" }
-        if !o.capture { b.health.capture = "This compositor doesn't let fazai take screenshots" }
+        let o: bfazai.desk.Offers = b.tools.desk.offers()
+        if !o.input { b.health.input = "This compositor doesn't let bfazai send input" }
+        if !o.capture { b.health.capture = "This compositor doesn't let bfazai take screenshots" }
     } else {
         b.health.input = why.clone()
         b.health.capture = why
     }
 }
 
-fn stop_acting(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn stop_acting(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     let i: u64 = 0
     while i < b.calls.len() {
         if b.calls[i].acts && b.calls[i].stage != .New { stop_call(mut b, i, WATCH_LOST, "Stopped: takeover detection failed", true) } else { i += 1 }
@@ -267,7 +267,7 @@ fn stop_acting(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
 }
 
 /// The user did something with their own hands.
-fn touched(mut b: Brain, t: fazai.takeover.Touch) needs { fazai.sys.Sys, std.sys.Host } {
+fn touched(mut b: Brain, t: bfazai.takeover.Touch) needs { bfazai.sys.Sys, std.sys.Host } {
     if t == .Escape {
         b.cancel()
         return
@@ -280,7 +280,7 @@ fn touched(mut b: Brain, t: fazai.takeover.Touch) needs { fazai.sys.Sys, std.sys
     })
 }
 
-fn pause(mut b: Brain, why: str) needs { fazai.sys.Sys, std.sys.Host } {
+fn pause(mut b: Brain, why: str) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.turn.phase != .Agent || (b.state != .Thinking && b.state != .Acting) { return }
     b.turn.paused = true
     b.turn.resuming = false
@@ -292,10 +292,10 @@ fn pause(mut b: Brain, why: str) needs { fazai.sys.Sys, std.sys.Host } {
 }
 
 /// Continues after a pause.
-pub fn Brain.resume(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.resume(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.state != .Paused { return }
     if b.settings.need_takeover && watch_problem(b) != "" {
-        b.notice("Takeover detection isn't working, so fazai can't continue safely. Fix it or cancel.")
+        b.notice("Takeover detection isn't working, so bfazai can't continue safely. Fix it or cancel.")
         return
     }
     release(mut b)
@@ -304,12 +304,12 @@ pub fn Brain.resume(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
     set_state(mut b, .Thinking, "")
 }
 
-fn finish_resume(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn finish_resume(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if !b.turn.resuming || (!b.session.is_empty() && b.session[0].agent.busy()) { return }
     b.turn.resuming = false
     let down: bool = b.settings.need_takeover && watch_problem(b) != ""
     if b.held || down {
-        set_state(mut b, .Paused, if b.held { HELD } else { "Takeover detection isn't working, so fazai can't continue safely" })
+        set_state(mut b, .Paused, if b.held { HELD } else { "Takeover detection isn't working, so bfazai can't continue safely" })
         return
     }
     b.turn.paused = false
@@ -322,7 +322,7 @@ fn finish_resume(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
 
 // ---- turns ----
 
-fn begin_turn(mut b: Brain, phase: Phase) needs { fazai.sys.Sys, std.sys.Host } {
+fn begin_turn(mut b: Brain, phase: Phase) needs { bfazai.sys.Sys, std.sys.Host } {
     let now: u64 = std.sys.Clock.now()
     if !b.talk.messages.is_empty() && (b.settings.continue_within == 0 || now >= b.last_active + b.settings.continue_within) {
         revoke(mut b)
@@ -334,14 +334,14 @@ fn begin_turn(mut b: Brain, phase: Phase) needs { fazai.sys.Sys, std.sys.Host } 
     b.turn = Turn { phase, serial: b.serial, start: now }
 }
 
-fn end_turn(mut b: Brain, abort: bool) needs { fazai.sys.Sys, std.sys.Host } {
+fn end_turn(mut b: Brain, abort: bool) needs { bfazai.sys.Sys, std.sys.Host } {
     let was: Phase = b.turn.phase
     let steps: u64 = b.turn.steps
     b.turn = Turn {}
     while !b.calls.is_empty() { stop_call(mut b, 0, TASK_CANCELLED, "", false) }
     b.last_active = std.sys.Clock.now()
     while !b.voice.is_empty() {
-        let d: fazai.hex.Dictation = pull(mut b.voice, 0)
+        let d: bfazai.hex.Dictation = pull(mut b.voice, 0)
         d.cancel(b.last_active)
         b.old_voice.push(d)
     }
@@ -361,7 +361,7 @@ fn turn_done(mut b: Brain, cancelled: bool) needs { std.sys.Clock } {
     tell(mut b, .TurnDone { ns: std.sys.Clock.now() - b.turn.start, steps: b.turn.steps, model: b.turn.model.clone(), cost: b.turn.cost, cancelled })
 }
 
-fn done(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn done(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     deny_pending(mut b, true)
     flush_text(mut b)
     turn_done(mut b, false)
@@ -369,7 +369,7 @@ fn done(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
     set_state(mut b, .Done, "")
 }
 
-fn fail_turn(mut b: Brain, msg: str) needs { fazai.sys.Sys, std.sys.Host } {
+fn fail_turn(mut b: Brain, msg: str) needs { bfazai.sys.Sys, std.sys.Host } {
     deny_pending(mut b, true)
     tell(mut b, .Failed(msg.clone()))
     end_turn(mut b, true)
@@ -377,9 +377,9 @@ fn fail_turn(mut b: Brain, msg: str) needs { fazai.sys.Sys, std.sys.Host } {
 }
 
 /// Ends the current turn, whatever it is doing.
-pub fn Brain.cancel(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } { stop_turn(mut b, "cancelled") }
+pub fn Brain.cancel(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } { stop_turn(mut b, "cancelled") }
 
-fn stop_turn(mut b: Brain, reason: str) needs { fazai.sys.Sys, std.sys.Host } {
+fn stop_turn(mut b: Brain, reason: str) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.turn.phase == .None { return }
     deny_pending(mut b, false)
     turn_done(mut b, true)
@@ -388,14 +388,14 @@ fn stop_turn(mut b: Brain, reason: str) needs { fazai.sys.Sys, std.sys.Host } {
 }
 
 /// A typed request.
-pub fn Brain.ask(mut b: Brain, text: str) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.ask(mut b: Brain, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
     let t: str = text.trim()
     if t == "" || b.closed || b.state.busy() { return }
     begin_turn(mut b, .Agent)
     send(mut b, t)
 }
 
-fn send(mut b: Brain, text: str) needs { fazai.sys.Sys, std.sys.Host } {
+fn send(mut b: Brain, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
     b.turn.phase = .Agent
     b.turn.request = text.clone()
     b.turn.past = b.talk.messages.len()
@@ -406,14 +406,14 @@ fn send(mut b: Brain, text: str) needs { fazai.sys.Sys, std.sys.Host } {
 }
 
 /// Forgets the conversation and starts another.
-pub fn Brain.new_conversation(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.new_conversation(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     revoke(mut b)
     b.cancel()
     reset_talk(mut b)
     set_state(mut b, .Idle, "")
 }
 
-fn reset_talk(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn reset_talk(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     save(mut b)
     b.talk = new_talk()
     b.number = 0
@@ -445,24 +445,24 @@ fn flush_text(mut b: Brain) needs { std.sys.Host } {
 
 // ---- voice ----
 
-pub fn Brain.listen(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.listen(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.closed || b.state.busy() { return }
     begin_turn(mut b, .Voice)
     set_state(mut b, .Listening, "")
-    b.voice.push(fazai.hex.listen(std.sys.Clock.now()))
+    b.voice.push(bfazai.hex.listen(std.sys.Clock.now()))
 }
 
-pub fn Brain.stop_listening(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.stop_listening(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.state != .Listening || b.voice.is_empty() { return }
     set_state(mut b, .Transcribing, "")
     b.voice[0].finish(std.sys.Clock.now())
 }
 
-pub fn Brain.cancel_listening(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.cancel_listening(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.state == .Listening || b.state == .Transcribing { b.cancel() }
 }
 
-fn hear(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+fn hear(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.voice.is_empty() { return }
     for e in b.voice[0].pump(now) {
         if b.turn.phase != .Voice { return }
@@ -489,7 +489,7 @@ fn hear(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
 
 // ---- Claude ----
 
-fn revoke(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn revoke(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     while !b.session.is_empty() {
         let s: Session = pull(mut b.session, 0)
         s.agent.close(std.sys.Clock.now())
@@ -497,20 +497,20 @@ fn revoke(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
     }
 }
 
-fn past(b: Brain) -> Vec<fazai.agent.Past> {
-    let out: Vec<fazai.agent.Past> = []
+fn past(b: Brain) -> Vec<bfazai.agent.Past> {
+    let out: Vec<bfazai.agent.Past> = []
     for i in 0..b.turn.past {
-        let m: fazai.Message = b.talk.messages[i].clone()
+        let m: bfazai.Message = b.talk.messages[i].clone()
         out.push(match m.role {
-            .User => fazai.agent.Past { who: "User", text: m.text },
-            .Assistant => fazai.agent.Past { who: "Assistant", text: m.text },
-            .Step => fazai.agent.Past { who: "Action taken", text: if m.step is .Some(s) { summary(s) } else { "" } },
+            .User => bfazai.agent.Past { who: "User", text: m.text },
+            .Assistant => bfazai.agent.Past { who: "Assistant", text: m.text },
+            .Step => bfazai.agent.Past { who: "Action taken", text: if m.step is .Some(s) { summary(s) } else { "" } },
         })
     }
     out
 }
 
-fn summary(s: fazai.Step) -> str {
+fn summary(s: bfazai.Step) -> str {
     let t: str = "${s.title} (${s.status.name()})"
     if s.detail != "" { t.push(": ${s.detail}") }
     if s.error != "" { t.push(" — ${s.error}") }
@@ -518,7 +518,7 @@ fn summary(s: fazai.Step) -> str {
 }
 
 /// Hands Claude the waiting request once it is free, starting a process when there is none that fits.
-fn prompt(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.turn.prompt == "" || b.turn.paused { return }
     if !b.session.is_empty() {
         let s: view Session = b.session[0]
@@ -527,7 +527,7 @@ fn prompt(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
     if b.session.is_empty() {
         let capability: str = new_id("cap")
         b.tools.reset()
-        let c: fazai.agent.Config = fazai.agent.Config {
+        let c: bfazai.agent.Config = bfazai.agent.Config {
             exe: b.exe.clone(),
             socket: b.socket.clone(),
             capability: capability.clone(),
@@ -536,8 +536,8 @@ fn prompt(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
             past: past(b),
         }
         let why: str = ""
-        let a: Option<fazai.agent.Agent> = try { .Some(fazai.agent.start(c)?) } catch {
-            fazai.Fail { msg } => {
+        let a: Option<bfazai.agent.Agent> = try { .Some(bfazai.agent.start(c)?) } catch {
+            bfazai.Fail { msg } => {
                 why = msg
                 .None
             }
@@ -556,7 +556,7 @@ fn prompt(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
     b.turn.prompt = ""
 }
 
-fn hear_claude(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+fn hear_claude(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.session.is_empty() { return }
     for e in b.session[0].agent.pump(now) {
         // An event can end the session.
@@ -596,29 +596,29 @@ fn hear_claude(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
     if !b.session.is_empty() && b.session[0].agent.dead != "" { revoke(mut b) }
 }
 
-/// Claude reached for something other than fazai's tools: its process goes at once.
-fn forbidden(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+/// Claude reached for something other than bfazai's tools: its process goes at once.
+fn forbidden(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     revoke(mut b)
     b.turn.seq += 1
     b.turn.steps += 1
-    let s: fazai.Step = fazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: "forbidden", title: "Blocking a forbidden tool", start: wall() }
+    let s: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: "forbidden", title: "Blocking a forbidden tool", start: wall() }
     tell(mut b, .Started(s.clone()))
-    end_step(mut b, s, .Failed, "Tool access is limited to fazai")
-    fail_turn(mut b, "Claude tried to use a forbidden tool, so fazai stopped it")
+    end_step(mut b, s, .Failed, "Tool access is limited to bfazai")
+    fail_turn(mut b, "Claude tried to use a forbidden tool, so bfazai stopped it")
 }
 
 // ---- tool calls ----
 
-fn reply_json(r: fazai.tools.Reply) -> str {
+fn reply_json(r: bfazai.tools.Reply) -> str {
     let parts: Vec<str> = []
     if r.text != "" || r.image == "" { parts.push("{\"type\":\"text\",\"text\":${std.json.encode(r.text)}}") }
     if r.image != "" { parts.push("{\"type\":\"image\",\"data\":\"${r.image}\",\"mimeType\":\"image/png\"}") }
-    "{\"content\":${fazai.list(parts)},\"isError\":${if r.error { "true" } else { "false" }}}"
+    "{\"content\":${bfazai.list(parts)},\"isError\":${if r.error { "true" } else { "false" }}}"
 }
 
-fn answer(mut b: Brain, to: Caller, r: fazai.tools.Reply) { b.answers.push(Answer { to, result: reply_json(r) }) }
+fn answer(mut b: Brain, to: Caller, r: bfazai.tools.Reply) { b.answers.push(Answer { to, result: reply_json(r) }) }
 
-fn refuse(mut b: Brain, to: Caller, text: str) { answer(mut b, to, fazai.tools.failed(text)) }
+fn refuse(mut b: Brain, to: Caller, text: str) { answer(mut b, to, bfazai.tools.failed(text)) }
 
 fn valid_id(id: str) -> bool {
     for i in 0..id.len() {
@@ -640,7 +640,7 @@ fn authorized(b: Brain, capability: str) -> bool {
     !b.closed && !b.session.is_empty() && b.session[0].verified && capability != "" && same_secret(b.session[0].capability, capability)
 }
 
-pub fn Brain.tool_list(b: Brain) -> str { "{\"tools\":${fazai.list(b.tools.list.map { t => t.raw.clone() })}}" }
+pub fn Brain.tool_list(b: Brain) -> str { "{\"tools\":${bfazai.list(b.tools.list.map { t => t.raw.clone() })}}" }
 
 /// Lets a call in, or answers why not.
 pub fn Brain.call(mut b: Brain, to: Caller, name: str, args: std.json.Value, session: str, request: str) {
@@ -663,11 +663,11 @@ pub fn Brain.call(mut b: Brain, to: Caller, name: str, args: std.json.Value, ses
         return
     }
     b.session[0].ids.insert(request.clone(), .Live)
-    b.calls.push(Call { from: to, request: request.clone(), name: name.clone(), args: args.clone(), step: fazai.Step { id: "", tool: name.clone(), title: "" } })
+    b.calls.push(Call { from: to, request: request.clone(), name: name.clone(), args: args.clone(), step: bfazai.Step { id: "", tool: name.clone(), title: "" } })
 }
 
 /// Drops a call the model gave up on; answers what is wrong with the request, or "".
-pub fn Brain.cancel_call(mut b: Brain, session: str, request: str) -> str needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.cancel_call(mut b: Brain, session: str, request: str) -> str needs { bfazai.sys.Sys, std.sys.Host } {
     if !authorized(b, session) { return UNAUTHORIZED.clone() }
     if !valid_id(request) { return BAD_ID.clone() }
     let live: bool = b.session[0].ids.lookup(request) is .Some(m) && m == .Live
@@ -686,7 +686,7 @@ pub fn Brain.cancel_call(mut b: Brain, session: str, request: str) -> str needs 
 }
 
 /// The other end of a connection is gone, and with it whoever wanted its calls.
-pub fn Brain.hung_up(mut b: Brain, conn: u64) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.hung_up(mut b: Brain, conn: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     let i: u64 = 0
     while i < b.calls.len() {
         if b.calls[i].from.conn == conn { stop_call(mut b, i, CALL_CANCELLED, "Cancelled", true) } else { i += 1 }
@@ -696,14 +696,14 @@ pub fn Brain.hung_up(mut b: Brain, conn: u64) needs { fazai.sys.Sys, std.sys.Hos
 fn used(mut b: Brain, request: str) { if !b.session.is_empty() && b.session[0].ids.contains(request) { b.session[0].ids.insert(request.clone(), .Used) } }
 
 /// Stops one call wherever it is, lets go of input and answers it. `record` writes its step down.
-fn stop_call(mut b: Brain, i: u64, text: str, why: str, record: bool) needs { fazai.sys.Sys, std.sys.Host } {
+fn stop_call(mut b: Brain, i: u64, text: str, why: str, record: bool) needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Call = pull(mut b.calls, i)
     used(mut b, c.request)
     if c.stage == .Asking { resolve(mut b, c, false, false, record, "") }
     if c.stage == .Running {
         let gone: bool = b.tools.stop(mut b.hud, mut c.job[0])
         if c.acts { release(mut b) }
-        if !gone { b.notice("fazai couldn't stop a command it started; it may still be running.") }
+        if !gone { b.notice("bfazai couldn't stop a command it started; it may still be running.") }
         if record { end_step(mut b, c.step, .Failed, why) }
         if b.state == .Acting { set_state(mut b, .Thinking, "") }
     }
@@ -718,13 +718,13 @@ fn blocked(mut b: Brain, acts: bool) -> str needs { std.sys.Host } {
         if b.settings.need_takeover { return WATCH_DOWN.clone() }
         if !b.turn.noted {
             b.turn.noted = true
-            b.notice("Takeover detection is off: fazai won't stop if you touch the mouse or keyboard.")
+            b.notice("Takeover detection is off: bfazai won't stop if you touch the mouse or keyboard.")
         }
     }
     ""
 }
 
-fn needs_approval(b: Brain, p: fazai.tools.Prepared) -> bool {
+fn needs_approval(b: Brain, p: bfazai.tools.Prepared) -> bool {
     match b.settings.approvals {
         .Yolo => false,
         .Everything => p.mandatory || p.mutates || p.consequential,
@@ -740,10 +740,10 @@ fn drop_first(mut b: Brain, text: str) {
     refuse(mut b, c.from, text)
 }
 
-fn prepare(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+fn prepare(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     let why: str = ""
-    let got: Option<fazai.tools.Prepared> = try { .Some(b.tools.prepare(b.calls[0].name, b.calls[0].args)?) } catch {
-        fazai.Fail { msg } => {
+    let got: Option<bfazai.tools.Prepared> = try { .Some(b.tools.prepare(b.calls[0].name, b.calls[0].args)?) } catch {
+        bfazai.Fail { msg } => {
             why = msg
             .None
         }
@@ -759,13 +759,13 @@ fn prepare(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
         return
     }
     b.turn.seq += 1
-    let step: fazai.Step = fazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), target: p.target }
+    let step: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), target: p.target }
     b.calls[0].acts = acts
     b.calls[0].step = step.clone()
     let ask: bool = needs_approval(b, p)
     if ask {
         let (title, risk) = if p.mandatory { ("Run this command?", "It runs a command on your computer") } else if p.consequential { ("Allow this action?", "It may send, delete, buy, submit or post something for you") } else { ("Allow this step?", "You asked to approve every step that changes something") }
-        let a: fazai.Approval = fazai.Approval {
+        let a: bfazai.Approval = bfazai.Approval {
             id: new_id("ap"),
             step: step.id.clone(),
             title: title.clone(),
@@ -785,8 +785,8 @@ fn prepare(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
 }
 
 fn run(mut b: Brain, now: u64) needs { std.sys.Host } {
-    let p: fazai.tools.Prepared = pull(mut b.calls[0].prepared, 0)
-    b.calls[0].job.push(fazai.tools.begin(move p, now))
+    let p: bfazai.tools.Prepared = pull(mut b.calls[0].prepared, 0)
+    b.calls[0].job.push(bfazai.tools.begin(move p, now))
     b.calls[0].stage = .Running
     b.calls[0].step.start = wall()
     b.turn.steps += 1
@@ -811,14 +811,14 @@ fn deny_pending(mut b: Brain, record: bool) needs { std.sys.Host } {
 }
 
 /// The approval the user is being asked for.
-pub fn Brain.pending(b: Brain) -> Option<fazai.Approval> {
+pub fn Brain.pending(b: Brain) -> Option<bfazai.Approval> {
     if b.calls.is_empty() || b.calls[0].stage != .Asking { .None } else { b.calls[0].approval.clone() }
 }
 
 /// The user's answer to the pending approval. False when there is none.
-pub fn Brain.decide(mut b: Brain, allow: bool) -> bool needs { fazai.sys.Sys, std.sys.Host } { settle(mut b, allow, std.sys.Clock.now()) }
+pub fn Brain.decide(mut b: Brain, allow: bool) -> bool needs { bfazai.sys.Sys, std.sys.Host } { settle(mut b, allow, std.sys.Clock.now()) }
 
-fn settle(mut b: Brain, allow: bool, now: u64) -> bool needs { fazai.sys.Sys, std.sys.Host } {
+fn settle(mut b: Brain, allow: bool, now: u64) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
     let .Some(a) = b.pending() else { return false }
     let late: bool = now >= a.expires
     if !allow || late {
@@ -844,7 +844,7 @@ fn Call.clone_head(c: Call) -> Call {
     Call { from: c.from, request: c.request.clone(), name: c.name.clone(), args: .Null, step: c.step.clone(), approval: c.approval.clone() }
 }
 
-fn work(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+fn work(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     while !b.calls.is_empty() {
         match b.calls[0].stage {
             .New => {
@@ -874,7 +874,7 @@ fn work(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
 // ---- the loop's view ----
 
 pub fn Brain.status(b: Brain) -> str {
-    let o: fazai.Obj = fazai.obj()
+    let o: bfazai.Obj = bfazai.obj()
     o.text("state", b.state.name())
     o.some("reason", b.reason)
     o.text("conversation", b.talk.id)
@@ -885,20 +885,20 @@ pub fn Brain.status(b: Brain) -> str {
     o.end()
 }
 
-pub fn Brain.state(b: Brain) -> fazai.State { b.state }
+pub fn Brain.state(b: Brain) -> bfazai.State { b.state }
 
 /// Changes the approval mode and keeps it.
-pub fn Brain.set_approvals(mut b: Brain, a: fazai.config.Approvals) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+pub fn Brain.set_approvals(mut b: Brain, a: bfazai.config.Approvals) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if a == b.settings.approvals { return }
-    if a == .Yolo && b.turn.phase != .None { fail fazai.Fail { msg: "Wait for the current turn to finish before turning on Yolo" } }
-    let s: fazai.config.Settings = b.settings.clone()
+    if a == .Yolo && b.turn.phase != .None { fail bfazai.Fail { msg: "Wait for the current turn to finish before turning on Yolo" } }
+    let s: bfazai.config.Settings = b.settings.clone()
     s.approvals = a
-    fazai.config.save(s)?
+    bfazai.config.save(s)?
     b.settings = s
     tell(mut b, .Yolo(a == .Yolo))
 }
 
-pub fn Brain.watch(b: Brain, mut fds: Vec<fazai.sys.PollFd>) {
+pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
     b.watch.watch(mut fds)
     for s in b.session { s.agent.watch(mut fds) }
     for d in b.voice { d.watch(mut fds) }
@@ -925,7 +925,7 @@ pub fn Brain.due(b: Brain) -> u64 {
 }
 
 /// Moves everything that is ready.
-pub fn Brain.tick(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     b.watch.scan(now)
     // The user's hands come before anything Claude wants.
     for t in b.watch.read(now) { touched(mut b, t) }
@@ -949,27 +949,27 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { fazai.sys.Sys, std.sys.Host } 
     work(mut b, now)
     for d in mut b.old_voice { let _ = d.pump(now) }
     b.old_voice.retain { d => !d.over() }
-    let still: Vec<fazai.agent.Agent> = []
+    let still: Vec<bfazai.agent.Agent> = []
     while !b.leaving.is_empty() {
-        let a: fazai.agent.Agent = pull(mut b.leaving, 0)
+        let a: bfazai.agent.Agent = pull(mut b.leaving, 0)
         if !a.finished(now) { still.push(a) }
     }
     b.leaving = still
 }
 
 /// Stops everything; keep ticking until `idle` or patience runs out.
-pub fn Brain.close(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.close(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.closed { return }
     b.closed = true
     revoke(mut b)
-    stop_turn(mut b, "fazai is shutting down")
+    stop_turn(mut b, "bfazai is shutting down")
     if b.held { release(mut b) }
     save(mut b)
 }
 
 pub fn Brain.idle(b: Brain) -> bool { b.leaving.is_empty() && b.old_voice.is_empty() }
 
-pub fn Brain.drop(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Brain.drop(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     b.hud.close()
     b.tools.desk.close()
     b.watch.close()

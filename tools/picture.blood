@@ -1,5 +1,5 @@
 /// Screenshots for the model: how large, the downscale, and the PNG.
-namespace fazai.picture
+namespace bfazai.picture
 
 const MAX_EDGE: u64 = 1280
 /// Vision input is billed per 28 pixel tile; larger images are shrunk by the API anyway.
@@ -69,7 +69,7 @@ fn weight(s: Span, i: u64) -> f64 { if i == 0 { s.head } else if i + 1 == s.n { 
 
 /// Cuts `part` out of a picture and shrinks it to `w` by `h` as R, G, B rows, averaging the area
 /// each pixel covers so small text stays readable.
-pub fn shrink(img: fazai.desk.Image, part: Box, w: u64, h: u64) -> std.bytes.Bytes {
+pub fn shrink(img: bfazai.desk.Image, part: Box, w: u64, h: u64) -> std.bytes.Bytes {
     let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(w * h * 3)
     let cols: Vec<Span> = []
     let rx: f64 = part.w.to_f64() / w.to_f64()

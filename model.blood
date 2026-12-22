@@ -1,5 +1,5 @@
 /// What a turn is made of, as the brain, the capsule, `ctl status` and the history file see it.
-namespace fazai
+namespace bfazai
 
 @derive(Copy, Eq)
 pub enum State { Idle, Listening, Transcribing, Thinking, Acting, Waiting, Paused, Done, Error }

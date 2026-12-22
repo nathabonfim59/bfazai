@@ -1,6 +1,6 @@
-/// The few libc calls fazai needs that `std` does not wrap: descriptor passing, memfds, a poll over
+/// The few libc calls bfazai needs that `std` does not wrap: descriptor passing, memfds, a poll over
 /// any number of descriptors and children whose pipes the event loop can watch.
-namespace fazai.sys
+namespace bfazai.sys
 
 pub const POLLIN: i16 = 1
 pub const POLLOUT: i16 = 4

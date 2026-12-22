@@ -1,4 +1,4 @@
-namespace fazai.tools
+namespace bfazai.tools
 
 /// The descriptors Claude sees, one JSON object per line, in list order. The same schemas check
 /// the arguments of every call.

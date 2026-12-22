@@ -1,6 +1,6 @@
 /// The tools Claude acts with. `prepare` checks a call and says what it will do; `begin` and
 /// `advance` carry it out in small steps between which the event loop can stop it.
-namespace fazai.tools
+namespace bfazai.tools
 
 const PULSE_LEAD: u64 = 300_000_000
 const HELPER_TIME: u64 = 15
@@ -14,11 +14,11 @@ const NO_CLIPBOARD: str = "The clipboard is empty or holds no text."
 @derive(Copy)
 struct Shot {
     /// The logical area the image shows, and the whole output, when it was taken.
-    view: fazai.Rect
-    out: fazai.Rect
+    view: bfazai.Rect
+    out: bfazai.Rect
     scale: f64
     /// The captured pixels the image covers, of `full_w` by `full_h`.
-    part: fazai.picture.Box
+    part: bfazai.picture.Box
     full_w: u64
     full_h: u64
     w: u64
@@ -35,7 +35,7 @@ struct Ground {
 }
 
 enum Act {
-    Pointer { kind: Kind, to: fazai.Point, dx: i32, dy: i32 }
+    Pointer { kind: Kind, to: bfazai.Point, dx: i32, dy: i32 }
     Text(str)
     Keys(Vec<str>)
 }
@@ -44,12 +44,12 @@ enum Act {
 enum Program { Helper, Clipboard, Shell }
 
 enum Work {
-    Capture { output: str, zoom: Option<fazai.picture.Box>, rev: u64 }
-    Input { ground: Option<Ground>, at: Option<fazai.Point>, act: Act, done: str }
+    Capture { output: str, zoom: Option<bfazai.picture.Box>, rev: u64 }
+    Input { ground: Option<Ground>, at: Option<bfazai.Point>, act: Act, done: str }
     Windows
     Focus { id: str, done: str }
     Run { kind: Program, name: str, argv: Vec<str>, input: str, secs: u64, hint: str, done: str }
-    Annotate { ground: Ground, note: fazai.hud.Annotation, ttl: u64 }
+    Annotate { ground: Ground, note: bfazai.hud.Annotation, ttl: u64 }
     Clear(str)
     Wait { ns: u64, done: str }
 }
@@ -59,7 +59,7 @@ pub struct Prepared {
     pub tool: str
     pub title: str
     pub detail: str = ""
-    pub target: Option<fazai.Point> = .None
+    pub target: Option<bfazai.Point> = .None
     /// Changes the desktop or sends input.
     pub mutates: bool = false
     /// The model declared that this sends, deletes, buys or the like.
@@ -87,21 +87,21 @@ pub struct Job {
     started: bool = false
     due: u64
     until: u64 = 0
-    plan: fazai.plan.Plan
+    plan: bfazai.plan.Plan
     at: u64 = 0
-    child: Option<fazai.sys.Child> = .None
+    child: Option<bfazai.sys.Child> = .None
     input: std.bytes.Bytes
     out: std.bytes.Bytes
     err: std.bytes.Bytes
     out_dropped: u64 = 0
     err_dropped: u64 = 0
-    exit: fazai.sys.Exit = .Running
+    exit: bfazai.sys.Exit = .Running
     timed_out: bool = false
 }
 
 pub struct Tools {
     pub list: Vec<Tool>
-    pub desk: fazai.desk.Desk
+    pub desk: bfazai.desk.Desk
     /// Whether pulses and annotations are drawn.
     pub overlay: bool = true
     shots: Map<str, Shot>
@@ -110,7 +110,7 @@ pub struct Tools {
 }
 
 pub fn open() -> Tools needs { std.sys.Env } {
-    Tools { list: load(), desk: fazai.desk.closed(fazai.niri.available()), shots: Map.new() }
+    Tools { list: load(), desk: bfazai.desk.closed(bfazai.niri.available()), shots: Map.new() }
 }
 
 /// Forgets every screenshot, so stale coordinates can no longer be used.
@@ -121,53 +121,53 @@ pub fn Tools.reset(mut t: Tools) {
 
 // ---- grounding ----
 
-fn shot_output(t: Tools, a: std.json.Value) -> str fails { fazai.Fail } {
+fn shot_output(t: Tools, a: std.json.Value) -> str fails { bfazai.Fail } {
     let want: str = str_arg(a, "output")
     if want != "" { return want }
-    if t.last == "" { fail fazai.Fail { msg: "tools: no screenshot yet; call screenshot first" } }
+    if t.last == "" { fail bfazai.Fail { msg: "tools: no screenshot yet; call screenshot first" } }
     t.last.clone()
 }
 
-fn shot_for(t: Tools, name: str) -> Shot fails { fazai.Fail } {
-    t.shots.lookup(name) ?? fail fazai.Fail { msg: "tools: no screenshot of output ${fazai.quote(name)} yet; call screenshot first" }
+fn shot_for(t: Tools, name: str) -> Shot fails { bfazai.Fail } {
+    t.shots.lookup(name) ?? fail bfazai.Fail { msg: "tools: no screenshot of output ${bfazai.quote(name)} yet; call screenshot first" }
 }
 
-fn logical(s: Shot, x: f64, y: f64) -> fazai.Point {
-    fazai.Point { x: s.view.x + x * s.view.w / s.w.to_f64(), y: s.view.y + y * s.view.h / s.h.to_f64() }
+fn logical(s: Shot, x: f64, y: f64) -> bfazai.Point {
+    bfazai.Point { x: s.view.x + x * s.view.w / s.w.to_f64(), y: s.view.y + y * s.view.h / s.h.to_f64() }
 }
 
 /// Image pixel to desktop position. A point outside the image is an error, never clamped.
-fn ground(s: Shot, name: str, x: f64, y: f64) -> fazai.Point fails { fazai.Fail } {
+fn ground(s: Shot, name: str, x: f64, y: f64) -> bfazai.Point fails { bfazai.Fail } {
     if x < 0.0 || x >= s.w.to_f64() || y < 0.0 || y >= s.h.to_f64() {
-        fail fazai.Fail { msg: "tools: point (${fazai.num(x)}, ${fazai.num(y)}) is outside the $name screenshot (${s.w}x${s.h})" }
+        fail bfazai.Fail { msg: "tools: point (${bfazai.num(x)}, ${bfazai.num(y)}) is outside the $name screenshot (${s.w}x${s.h})" }
     }
-    let p: fazai.Point = logical(s, x, y)
+    let p: bfazai.Point = logical(s, x, y)
     if !s.view.contains(p) || !s.out.contains(p) {
-        fail fazai.Fail { msg: "tools: point (${fazai.num(x)}, ${fazai.num(y)}) overflows output ${fazai.quote(name)}" }
+        fail bfazai.Fail { msg: "tools: point (${bfazai.num(x)}, ${bfazai.num(y)}) overflows output ${bfazai.quote(name)}" }
     }
     p
 }
 
-fn ground_rect(tool: str, s: Shot, name: str, x: f64, y: f64, w: f64, h: f64) -> fazai.Rect fails { fazai.Fail } {
-    let a: fazai.Point = ground(s, name, x, y)?
-    if w <= 0.0 || h <= 0.0 { fail fazai.Fail { msg: "tools: $tool: width and height must be positive and finite, got ${fazai.num(w)}x${fazai.num(h)}" } }
+fn ground_rect(tool: str, s: Shot, name: str, x: f64, y: f64, w: f64, h: f64) -> bfazai.Rect fails { bfazai.Fail } {
+    let a: bfazai.Point = ground(s, name, x, y)?
+    if w <= 0.0 || h <= 0.0 { fail bfazai.Fail { msg: "tools: $tool: width and height must be positive and finite, got ${bfazai.num(w)}x${bfazai.num(h)}" } }
     if x + w > s.w.to_f64() || y + h > s.h.to_f64() {
-        fail fazai.Fail { msg: "tools: $tool: box (${fazai.num(x)}, ${fazai.num(y)}) ${fazai.num(w)}x${fazai.num(h)} reaches outside the $name screenshot (${s.w}x${s.h})" }
+        fail bfazai.Fail { msg: "tools: $tool: box (${bfazai.num(x)}, ${bfazai.num(y)}) ${bfazai.num(w)}x${bfazai.num(h)} reaches outside the $name screenshot (${s.w}x${s.h})" }
     }
-    let b: fazai.Point = logical(s, x + w, y + h)
-    fazai.Rect { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }
+    let b: bfazai.Point = logical(s, x + w, y + h)
+    bfazai.Rect { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y }
 }
 
 /// Checks that the screenshot a call was aimed with is still the model's latest and that the
 /// output has not moved since.
-fn verify(mut t: Tools, g: Ground) needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
-    let name: str = fazai.quote(g.out)
-    let .Some(s) = t.shots.lookup(g.out) else { fail fazai.Fail { msg: "tools: screenshot of $name changed since this call was prepared; call screenshot again" } }
-    if s.rev != g.rev { fail fazai.Fail { msg: "tools: screenshot of $name changed since this call was prepared; call screenshot again" } }
+fn verify(mut t: Tools, g: Ground) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    let name: str = bfazai.quote(g.out)
+    let .Some(s) = t.shots.lookup(g.out) else { fail bfazai.Fail { msg: "tools: screenshot of $name changed since this call was prepared; call screenshot again" } }
+    if s.rev != g.rev { fail bfazai.Fail { msg: "tools: screenshot of $name changed since this call was prepared; call screenshot again" } }
     t.desk.ready()?
-    let .Some(at) = t.desk.find(g.out) else { fail fazai.Fail { msg: "tools: output $name is gone; take a new screenshot" } }
+    let .Some(at) = t.desk.find(g.out) else { fail bfazai.Fail { msg: "tools: output $name is gone; take a new screenshot" } }
     if t.desk.outputs[at].rect != s.out || t.desk.outputs[at].scale != s.scale {
-        fail fazai.Fail { msg: "tools: output $name moved or rescaled since the screenshot; take a new one" }
+        fail bfazai.Fail { msg: "tools: output $name moved or rescaled since the screenshot; take a new one" }
     }
 }
 
@@ -179,17 +179,17 @@ fn with_detail(actual: str, a: std.json.Value) -> str {
     if d == "" { actual.clone() } else { "$actual — $d" }
 }
 
-fn at_text(p: fazai.Point) -> str { "(${fazai.num(p.x)}, ${fazai.num(p.y)})" }
+fn at_text(p: bfazai.Point) -> str { "(${bfazai.num(p.x)}, ${bfazai.num(p.y)})" }
 
-fn point_title(verb: str, a: std.json.Value, p: fazai.Point) -> str {
+fn point_title(verb: str, a: std.json.Value, p: bfazai.Point) -> str {
     let label: str = str_arg(a, "label")
     if label != "" { "$verb “$label”" } else { "$verb at ${at_text(p)}" }
 }
 
-pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
-    let .Some(at) = t.list.find_index({ x => x.name == name }) else { fail fazai.Fail { msg: "tools: unknown tool ${fazai.quote(name)}" } }
+pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    let .Some(at) = t.list.find_index({ x => x.name == name }) else { fail bfazai.Fail { msg: "tools: unknown tool ${bfazai.quote(name)}" } }
     let bad: str = problem(t.list[at], a)
-    if bad != "" { fail fazai.Fail { msg: bad } }
+    if bad != "" { fail bfazai.Fail { msg: bad } }
     let p: Prepared = match name {
         "screenshot" => screenshot(t, a)?,
         "click" => pointer(mut t, a, name, .Click)?,
@@ -216,13 +216,13 @@ pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared nee
     p
 }
 
-fn screenshot(t: Tools, a: std.json.Value) -> Prepared fails { fazai.Fail } {
+fn screenshot(t: Tools, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let given: u64 = 0
     for k in ["x", "y", "width", "height"] { if has(a, k) { given += 1 } }
     if given == 0 {
         return Prepared { tool: "screenshot", title: "Looking at the screen", work: .Capture { output: str_arg(a, "output"), zoom: .None, rev: 0 } }
     }
-    if given != 4 { fail fazai.Fail { msg: "tools: screenshot: a zoom needs all of x, y, width and height" } }
+    if given != 4 { fail bfazai.Fail { msg: "tools: screenshot: a zoom needs all of x, y, width and height" } }
     let out: str = shot_output(t, a)?
     let s: Shot = shot_for(t, out)?
     let x: f64 = num_arg(a, "x")
@@ -230,33 +230,33 @@ fn screenshot(t: Tools, a: std.json.Value) -> Prepared fails { fazai.Fail } {
     let w: f64 = num_arg(a, "width")
     let h: f64 = num_arg(a, "height")
     let _ = ground_rect("screenshot", s, out, x, y, w, h)?
-    let part: fazai.picture.Box = zoom_box(s, x, y, w, h)
+    let part: bfazai.picture.Box = zoom_box(s, x, y, w, h)
     if part.w < 16 || part.h < 16 {
-        fail fazai.Fail { msg: "tools: screenshot: zoom box covers ${part.w}x${part.h} captured pixels; make it at least 16 on each side" }
+        fail bfazai.Fail { msg: "tools: screenshot: zoom box covers ${part.w}x${part.h} captured pixels; make it at least 16 on each side" }
     }
     Prepared { tool: "screenshot", title: "Looking closer", work: .Capture { output: out, zoom: .Some(part), rev: s.rev } }
 }
 
 /// The captured pixels a box in the image touches.
-fn zoom_box(s: Shot, x: f64, y: f64, w: f64, h: f64) -> fazai.picture.Box {
+fn zoom_box(s: Shot, x: f64, y: f64, w: f64, h: f64) -> bfazai.picture.Box {
     let rx: f64 = s.part.w.to_f64() / s.w.to_f64()
     let ry: f64 = s.part.h.to_f64() / s.h.to_f64()
     let x0: u64 = (x * rx).floor().to_u64()
     let y0: u64 = (y * ry).floor().to_u64()
     let x1: u64 = std.num.min(((x + w) * rx).ceil().to_u64(), s.part.w)
     let y1: u64 = std.num.min(((y + h) * ry).ceil().to_u64(), s.part.h)
-    fazai.picture.Box { x: s.part.x + x0, y: s.part.y + y0, w: x1 - x0, h: y1 - y0 }
+    bfazai.picture.Box { x: s.part.x + x0, y: s.part.y + y0, w: x1 - x0, h: y1 - y0 }
 }
 
-fn pointer(mut t: Tools, a: std.json.Value, tool: str, kind: Kind) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn pointer(mut t: Tools, a: std.json.Value, tool: str, kind: Kind) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let dx: i32 = int_arg(a, "dx")
     let dy: i32 = int_arg(a, "dy")
-    if kind == .Scroll && dx == 0 && dy == 0 { fail fazai.Fail { msg: "tools: scroll: at least one of \"dx\" and \"dy\" must be non-zero" } }
+    if kind == .Scroll && dx == 0 && dy == 0 { fail bfazai.Fail { msg: "tools: scroll: at least one of \"dx\" and \"dy\" must be non-zero" } }
     let out: str = shot_output(t, a)?
     let s: Shot = shot_for(t, out)?
     let x: f64 = num_arg(a, "x")
     let y: f64 = num_arg(a, "y")
-    let p: fazai.Point = ground(s, out, x, y)?
+    let p: bfazai.Point = ground(s, out, x, y)?
     let g: Ground = Ground { out: out.clone(), rev: s.rev }
     verify(mut t, g)?
     let way: str = if dy > 0 { "down" } else if dy < 0 { "up" } else if dx > 0 { "right" } else { "left" }
@@ -278,20 +278,20 @@ fn pointer(mut t: Tools, a: std.json.Value, tool: str, kind: Kind) -> Prepared n
             ground: .Some(g),
             at: .Some(p),
             act: .Pointer { kind, to: p, dx, dy },
-            done: "$did $to pixel (${fazai.num(x)}, ${fazai.num(y)}) of the $out screenshot.",
+            done: "$did $to pixel (${bfazai.num(x)}, ${bfazai.num(y)}) of the $out screenshot.",
         },
     }
 }
 
-fn drag(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn drag(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let out: str = shot_output(t, a)?
     let s: Shot = shot_for(t, out)?
-    let from: fazai.Point = ground(s, out, num_arg(a, "x1"), num_arg(a, "y1"))?
-    let to: fazai.Point = ground(s, out, num_arg(a, "x2"), num_arg(a, "y2"))?
+    let from: bfazai.Point = ground(s, out, num_arg(a, "x1"), num_arg(a, "y1"))?
+    let to: bfazai.Point = ground(s, out, num_arg(a, "x2"), num_arg(a, "y2"))?
     let g: Ground = Ground { out: out.clone(), rev: s.rev }
     verify(mut t, g)?
     let label: str = str_arg(a, "label")
-    let pixels: str = "(${fazai.num(num_arg(a, "x1"))}, ${fazai.num(num_arg(a, "y1"))}) to (${fazai.num(num_arg(a, "x2"))}, ${fazai.num(num_arg(a, "y2"))})"
+    let pixels: str = "(${bfazai.num(num_arg(a, "x1"))}, ${bfazai.num(num_arg(a, "y1"))}) to (${bfazai.num(num_arg(a, "x2"))}, ${bfazai.num(num_arg(a, "y2"))})"
     Prepared {
         tool: "drag",
         title: if label != "" { "Dragging “$label”" } else { "Dragging from ${at_text(from)} to ${at_text(to)}" },
@@ -308,15 +308,15 @@ fn drag(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.
 }
 
 /// The optional spot a keyboard action is marked at.
-fn key_target(mut t: Tools, a: std.json.Value) -> (Option<Ground>, Option<fazai.Point>) needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn key_target(mut t: Tools, a: std.json.Value) -> (Option<Ground>, Option<bfazai.Point>) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     if !has(a, "x") && !has(a, "y") {
-        if has(a, "output") { fail fazai.Fail { msg: "tools: \"output\" requires \"x\" and \"y\"" } }
+        if has(a, "output") { fail bfazai.Fail { msg: "tools: \"output\" requires \"x\" and \"y\"" } }
         return (.None, .None)
     }
-    if !has(a, "x") || !has(a, "y") { fail fazai.Fail { msg: "tools: \"x\" and \"y\" must be given together" } }
+    if !has(a, "x") || !has(a, "y") { fail bfazai.Fail { msg: "tools: \"x\" and \"y\" must be given together" } }
     let out: str = shot_output(t, a)?
     let s: Shot = shot_for(t, out)?
-    let p: fazai.Point = ground(s, out, num_arg(a, "x"), num_arg(a, "y"))?
+    let p: bfazai.Point = ground(s, out, num_arg(a, "x"), num_arg(a, "y"))?
     let g: Ground = Ground { out, rev: s.rev }
     verify(mut t, g)?
     (.Some(g), .Some(p))
@@ -324,28 +324,28 @@ fn key_target(mut t: Tools, a: std.json.Value) -> (Option<Ground>, Option<fazai.
 
 fn one_line(s: str) -> str { s.replace("\r\n", "⏎").replace("\n", "⏎").replace("\r", "⏎") }
 
-fn type_text(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn type_text(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let text: str = str_arg(a, "text")
-    if text == "" { fail fazai.Fail { msg: "tools: type_text: \"text\" must not be empty" } }
+    if text == "" { fail bfazai.Fail { msg: "tools: type_text: \"text\" must not be empty" } }
     // Fails here, before the user is asked, when a character cannot be typed.
-    let _ = fazai.plan.text(text)?
+    let _ = bfazai.plan.text(text)?
     let (g, p) = key_target(mut t, a)?
     let label: str = str_arg(a, "label")
-    let shown: str = if label != "" { one_line(label) } else { fazai.clip(one_line(text), 32) }
+    let shown: str = if label != "" { one_line(label) } else { bfazai.clip(one_line(text), 32) }
     Prepared {
         tool: "type_text",
         title: "Typing “$shown”",
-        detail: with_detail("type ${fazai.quote(text)}", a),
+        detail: with_detail("type ${bfazai.quote(text)}", a),
         target: p,
         mutates: true,
         work: .Input { ground: g, at: p, done: "Typed ${std.text.char_count(text)} characters.", act: .Text(text) },
     }
 }
 
-fn press_keys(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn press_keys(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let keys: Vec<str> = list_arg(a, "keys")
-    if keys.is_empty() { fail fazai.Fail { msg: "tools: press_keys: \"keys\" must not be empty" } }
-    let _ = fazai.plan.chord(keys)?
+    if keys.is_empty() { fail bfazai.Fail { msg: "tools: press_keys: \"keys\" must not be empty" } }
+    let _ = bfazai.plan.chord(keys)?
     let (g, p) = key_target(mut t, a)?
     let chord: str = std.text.join(keys, "+")
     Prepared {
@@ -358,25 +358,25 @@ fn press_keys(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys
     }
 }
 
-fn focus_window(a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn focus_window(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let id: str = str_arg(a, "id")
-    let all: Vec<fazai.niri.Window> = list_windows()?
-    let .Some(at) = all.find_index({ w => w.id == id }) else { fail fazai.Fail { msg: "tools: no window ${fazai.quote(id)}; call windows to list them" } }
+    let all: Vec<bfazai.niri.Window> = list_windows()?
+    let .Some(at) = all.find_index({ w => w.id == id }) else { fail bfazai.Fail { msg: "tools: no window ${bfazai.quote(id)}; call windows to list them" } }
     let title: str = all[at].title.clone()
     let app: str = all[at].app.clone()
     let name: str = if title != "" { title.clone() } else if app != "" { app.clone() } else { id.clone() }
     let label: str = str_arg(a, "label")
-    let what: str = if title != "" || app != "" { " (${fazai.quote(title)} ${fazai.quote(app)})" } else { "" }
+    let what: str = if title != "" || app != "" { " (${bfazai.quote(title)} ${bfazai.quote(app)})" } else { "" }
     Prepared {
         tool: "focus_window",
         title: "Focusing “${if label != "" { label } else { name.clone() }}”",
         detail: with_detail("focus window $id$what", a),
         mutates: true,
-        work: .Focus { id, done: "Focused ${fazai.quote(name)}." },
+        work: .Focus { id, done: "Focused ${bfazai.quote(name)}." },
     }
 }
 
-fn app_id(raw: str) -> str fails { fazai.Fail } {
+fn app_id(raw: str) -> str fails { bfazai.Fail } {
     let id: str = raw.trim()
     if id.ends_with(".desktop") { id = id[0..id.len() - 8].clone() }
     let ok: bool = id.len() > 0 && id.len() <= 128 && std.text.is_ascii_alnum(id.byte(0))
@@ -385,12 +385,12 @@ fn app_id(raw: str) -> str fails { fazai.Fail } {
         if !std.text.is_ascii_alnum(b) && b != '.' && b != '_' && b != '+' && b != '-' { ok = false }
     }
     if !ok {
-        fail fazai.Fail { msg: "tools: launch_app: ${fazai.quote(raw)} is not a desktop entry ID (letters, digits, \".\", \"_\", \"+\" and \"-\", e.g. \"firefox\" or \"org.gnome.Nautilus\")" }
+        fail bfazai.Fail { msg: "tools: launch_app: ${bfazai.quote(raw)} is not a desktop entry ID (letters, digits, \".\", \"_\", \"+\" and \"-\", e.g. \"firefox\" or \"org.gnome.Nautilus\")" }
     }
     id
 }
 
-fn launch_app(a: std.json.Value) -> Prepared fails { fazai.Fail } {
+fn launch_app(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let id: str = app_id(str_arg(a, "app"))?
     let label: str = str_arg(a, "label")
     Prepared {
@@ -411,29 +411,29 @@ fn launch_app(a: std.json.Value) -> Prepared fails { fazai.Fail } {
 }
 
 /// The host of an http or https address, or why it is refused.
-fn url_host(url: str) -> str fails { fazai.Fail } {
-    if url == "" { fail fazai.Fail { msg: "tools: open_url: \"url\" must not be empty" } }
-    if url.len() > 2048 { fail fazai.Fail { msg: "tools: open_url: URL is longer than 2048 bytes" } }
+fn url_host(url: str) -> str fails { bfazai.Fail } {
+    if url == "" { fail bfazai.Fail { msg: "tools: open_url: \"url\" must not be empty" } }
+    if url.len() > 2048 { fail bfazai.Fail { msg: "tools: open_url: URL is longer than 2048 bytes" } }
     for c in url.chars() {
         if c <= 32 || (c >= 127 && c <= 160) || c == 0x2028 || c == 0x2029 || c == 0x3000 {
-            fail fazai.Fail { msg: "tools: open_url: URL must not contain spaces or control characters" }
+            fail bfazai.Fail { msg: "tools: open_url: URL must not contain spaces or control characters" }
         }
     }
     let low: str = std.text.ascii_lower_str(url)
     let skip: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else {
-        fail fazai.Fail { msg: "tools: open_url: only http and https URLs can be opened" }
+        fail bfazai.Fail { msg: "tools: open_url: only http and https URLs can be opened" }
     }
     let end: u64 = skip
     while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' && url.byte(end) != '#' { end += 1 }
     let host: str = url[skip..end].clone()
-    if host.contains("@") { fail fazai.Fail { msg: "tools: open_url: URLs with embedded credentials are not allowed" } }
-    if host.contains("\\") || host.contains("\"") || host.contains("<") || host.contains(">") { fail fazai.Fail { msg: "tools: open_url: invalid URL: bad host" } }
+    if host.contains("@") { fail bfazai.Fail { msg: "tools: open_url: URLs with embedded credentials are not allowed" } }
+    if host.contains("\\") || host.contains("\"") || host.contains("<") || host.contains(">") { fail bfazai.Fail { msg: "tools: open_url: invalid URL: bad host" } }
     if !host.starts_with("[") { host = host.split(":")[0].clone() }
-    if host == "" { fail fazai.Fail { msg: "tools: open_url: URL has no host" } }
+    if host == "" { fail bfazai.Fail { msg: "tools: open_url: URL has no host" } }
     host
 }
 
-fn open_url(a: std.json.Value) -> Prepared fails { fazai.Fail } {
+fn open_url(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let url: str = str_arg(a, "url").trim()
     let host: str = url_host(url)?
     Prepared {
@@ -469,16 +469,16 @@ fn clipboard_get() -> Prepared {
     }
 }
 
-fn clipboard_set(a: std.json.Value) -> Prepared fails { fazai.Fail } {
+fn clipboard_set(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let text: str = str_arg(a, "text")
-    if text.len() > CLIPBOARD_MAX { fail fazai.Fail { msg: "tools: clipboard_set: text is longer than $CLIPBOARD_MAX bytes" } }
-    if text.contains("\0") { fail fazai.Fail { msg: "tools: clipboard_set: text must be valid text without NUL bytes" } }
+    if text.len() > CLIPBOARD_MAX { fail bfazai.Fail { msg: "tools: clipboard_set: text is longer than $CLIPBOARD_MAX bytes" } }
+    if text.contains("\0") { fail bfazai.Fail { msg: "tools: clipboard_set: text must be valid text without NUL bytes" } }
     let n: u64 = std.text.char_count(text)
     Prepared {
         tool: "clipboard_set",
         title: "Copying to the clipboard",
         // The whole text: a shortened one could hide a harmful end.
-        detail: with_detail("copy $n characters: ${fazai.quote(text)}", a),
+        detail: with_detail("copy $n characters: ${bfazai.quote(text)}", a),
         mutates: true,
         work: .Run {
             kind: .Helper,
@@ -492,7 +492,7 @@ fn clipboard_set(a: std.json.Value) -> Prepared fails { fazai.Fail } {
     }
 }
 
-fn annotate(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+fn annotate(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let kind: str = str_arg(a, "kind")
     let need: Vec<str> = match kind {
         "circle" => ["x", "y", "width", "height"],
@@ -500,25 +500,25 @@ fn annotate(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, 
         "highlight" => ["x", "y", "width", "height"],
         "arrow" => ["x", "y", "x2", "y2"],
         "label" => ["x", "y", "text"],
-        _ => fail fazai.Fail { msg: "tools: annotate: unknown kind ${fazai.quote(kind)}; use circle, rect, arrow, label or highlight" },
+        _ => fail bfazai.Fail { msg: "tools: annotate: unknown kind ${bfazai.quote(kind)}; use circle, rect, arrow, label or highlight" },
     }
-    for k in need { if !has(a, k) { fail fazai.Fail { msg: "tools: annotate: a $kind needs ${fazai.quote(k)}" } } }
+    for k in need { if !has(a, k) { fail bfazai.Fail { msg: "tools: annotate: a $kind needs ${bfazai.quote(k)}" } } }
     for k in ["width", "height", "x2", "y2", "text"] {
-        if has(a, k) && !need.contains(k) { fail fazai.Fail { msg: "tools: annotate: argument ${fazai.quote(k)} does not apply to a $kind" } }
+        if has(a, k) && !need.contains(k) { fail bfazai.Fail { msg: "tools: annotate: argument ${bfazai.quote(k)} does not apply to a $kind" } }
     }
     let color: str = str_arg(a, "color")
     if color == "" { color = "accent" }
-    if color != "accent" && color != "warn" && color != "ok" { fail fazai.Fail { msg: "tools: annotate: unknown color ${fazai.quote(color)}; use accent, warn or ok" } }
+    if color != "accent" && color != "warn" && color != "ok" { fail bfazai.Fail { msg: "tools: annotate: unknown color ${bfazai.quote(color)}; use accent, warn or ok" } }
     let ttl: i32 = int_arg(a, "ttl_seconds")
-    if ttl < 0 || ttl > 300 { fail fazai.Fail { msg: "tools: annotate: ttl_seconds must be 0 to 300, got $ttl" } }
+    if ttl < 0 || ttl > 300 { fail bfazai.Fail { msg: "tools: annotate: ttl_seconds must be 0 to 300, got $ttl" } }
     let out: str = shot_output(t, a)?
     let s: Shot = shot_for(t, out)?
-    let from: fazai.Point = ground(s, out, num_arg(a, "x"), num_arg(a, "y"))?
-    let note: fazai.hud.Annotation = fazai.hud.Annotation { kind: kind.clone(), color: color.clone(), from }
-    let target: fazai.Point = from
+    let from: bfazai.Point = ground(s, out, num_arg(a, "x"), num_arg(a, "y"))?
+    let note: bfazai.hud.Annotation = bfazai.hud.Annotation { kind: kind.clone(), color: color.clone(), from }
+    let target: bfazai.Point = from
     let (title, actual) = match kind {
         "arrow" => {
-            let to: fazai.Point = ground(s, out, num_arg(a, "x2"), num_arg(a, "y2"))?
+            let to: bfazai.Point = ground(s, out, num_arg(a, "x2"), num_arg(a, "y2"))?
             note.to = to
             target = to
             ("Pointing at something", "arrow from logical ${at_text(from)} to ${at_text(to)} on $out")
@@ -526,14 +526,14 @@ fn annotate(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, 
         "label" => {
             let text: str = label_text(str_arg(a, "text"))?
             note.text = text.clone()
-            ("Adding a label", "label ${fazai.quote(text)} at logical ${at_text(from)} on $out")
+            ("Adding a label", "label ${bfazai.quote(text)} at logical ${at_text(from)} on $out")
         },
         _ => {
-            let r: fazai.Rect = ground_rect("annotate", s, out, num_arg(a, "x"), num_arg(a, "y"), num_arg(a, "width"), num_arg(a, "height"))?
+            let r: bfazai.Rect = ground_rect("annotate", s, out, num_arg(a, "x"), num_arg(a, "y"), num_arg(a, "width"), num_arg(a, "height"))?
             note.rect = r
-            target = fazai.Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }
+            target = bfazai.Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }
             let verb: str = match kind { "circle" => "Circling", "rect" => "Outlining", _ => "Highlighting" }
-            ("$verb an area", "$kind around logical ${at_text(from)} ${fazai.num(r.w)}x${fazai.num(r.h)} on $out")
+            ("$verb an area", "$kind around logical ${at_text(from)} ${bfazai.num(r.w)}x${bfazai.num(r.h)} on $out")
         },
     }
     let g: Ground = Ground { out, rev: s.rev }
@@ -549,12 +549,12 @@ fn annotate(mut t: Tools, a: std.json.Value) -> Prepared needs { fazai.sys.Sys, 
     }
 }
 
-fn label_text(raw: str) -> str fails { fazai.Fail } {
+fn label_text(raw: str) -> str fails { bfazai.Fail } {
     let s: str = raw.trim()
-    if s == "" { fail fazai.Fail { msg: "tools: annotate: label text must not be empty" } }
-    if std.text.char_count(s) > 120 { fail fazai.Fail { msg: "tools: annotate: label text is longer than 120 characters" } }
+    if s == "" { fail bfazai.Fail { msg: "tools: annotate: label text must not be empty" } }
+    if std.text.char_count(s) > 120 { fail bfazai.Fail { msg: "tools: annotate: label text is longer than 120 characters" } }
     for c in s.chars() {
-        if c < 32 || (c >= 127 && c < 160) { fail fazai.Fail { msg: "tools: annotate: label text must be a single line without control characters" } }
+        if c < 32 || (c >= 127 && c < 160) { fail bfazai.Fail { msg: "tools: annotate: label text must be a single line without control characters" } }
     }
     s
 }
@@ -570,31 +570,31 @@ fn clear_annotations(a: std.json.Value) -> Prepared {
     }
 }
 
-fn wait(a: std.json.Value) -> Prepared fails { fazai.Fail } {
+fn wait(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let secs: f64 = num_arg(a, "seconds")
-    if secs < 0.1 || secs > 30.0 { fail fazai.Fail { msg: "tools: wait: seconds must be 0.1 to 30, got ${fazai.num(secs)}" } }
+    if secs < 0.1 || secs > 30.0 { fail bfazai.Fail { msg: "tools: wait: seconds must be 0.1 to 30, got ${bfazai.num(secs)}" } }
     Prepared {
         tool: "wait",
-        title: "Waiting ${fazai.num(secs)} s",
-        work: .Wait { ns: (secs * 1.0e9).to_u64(), done: "Waited ${fazai.num(secs)} s." },
+        title: "Waiting ${bfazai.num(secs)} s",
+        work: .Wait { ns: (secs * 1.0e9).to_u64(), done: "Waited ${bfazai.num(secs)} s." },
     }
 }
 
 fn duration(secs: u64) -> str { if secs < 60 { "${secs}s" } else { "${secs / 60}m${secs % 60}s" } }
 
-fn home() -> str needs { std.sys.Env } fails { fazai.Fail } {
+fn home() -> str needs { std.sys.Env } fails { bfazai.Fail } {
     let d: str = std.sys.Env.var("HOME") ?? ""
-    if !d.starts_with("/") { fail fazai.Fail { msg: "tools: cannot find the home directory to run in" } }
+    if !d.starts_with("/") { fail bfazai.Fail { msg: "tools: cannot find the home directory to run in" } }
     d
 }
 
-fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { fazai.Fail } {
+fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { bfazai.Fail } {
     let cmd: str = str_arg(a, "command")
-    if cmd.trim() == "" { fail fazai.Fail { msg: "tools: run_command: \"command\" must not be empty" } }
-    if cmd.len() > COMMAND_MAX { fail fazai.Fail { msg: "tools: run_command: command is longer than $COMMAND_MAX bytes" } }
-    if cmd.contains("\0") { fail fazai.Fail { msg: "tools: run_command: command must be valid text without NUL bytes" } }
+    if cmd.trim() == "" { fail bfazai.Fail { msg: "tools: run_command: \"command\" must not be empty" } }
+    if cmd.len() > COMMAND_MAX { fail bfazai.Fail { msg: "tools: run_command: command is longer than $COMMAND_MAX bytes" } }
+    if cmd.contains("\0") { fail bfazai.Fail { msg: "tools: run_command: command must be valid text without NUL bytes" } }
     let secs: i32 = if has(a, "timeout_seconds") { int_arg(a, "timeout_seconds") } else { 30 }
-    if secs < 1 || secs > 300 { fail fazai.Fail { msg: "tools: run_command: timeout_seconds must be 1 to 300, got $secs" } }
+    if secs < 1 || secs > 300 { fail bfazai.Fail { msg: "tools: run_command: timeout_seconds must be 1 to 300, got $secs" } }
     Prepared {
         tool: "run_command",
         title: "Running a command",
@@ -605,18 +605,18 @@ fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { faza
     }
 }
 
-fn list_windows() -> Vec<fazai.niri.Window> needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
-    fazai.niri.windows() catch { fazai.Fail { msg } => fail fazai.Fail { msg: "tools: list windows: $msg" } }
+fn list_windows() -> Vec<bfazai.niri.Window> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    bfazai.niri.windows() catch { bfazai.Fail { msg } => fail bfazai.Fail { msg: "tools: list windows: $msg" } }
 }
 
-fn window_list(all: Vec<fazai.niri.Window>) -> str {
+fn window_list(all: Vec<bfazai.niri.Window>) -> str {
     if all.is_empty() { return "No windows.\n" }
     let s: str = ""
     for w in all {
-        s.push("- ${w.id}: ${fazai.quote(w.title)} (${w.app})")
+        s.push("- ${w.id}: ${bfazai.quote(w.title)} (${w.app})")
         if w.output != "" { s.push(" on ${w.output}") }
         if w.workspace != "" { s.push(" workspace ${w.workspace}") }
-        if w.bounds is .Some(r) { s.push(", rect (${fazai.num(r.x)},${fazai.num(r.y)}) ${fazai.num(r.w)}x${fazai.num(r.h)}") }
+        if w.bounds is .Some(r) { s.push(", rect (${bfazai.num(r.x)},${bfazai.num(r.y)}) ${bfazai.num(r.w)}x${bfazai.num(r.h)}") }
         s.push(if w.focused { ", focused\n" } else { "\n" })
     }
     s

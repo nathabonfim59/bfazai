@@ -1,25 +1,25 @@
 /// The daemon's socket: one JSON request or answer per line, from and to programs of the same user.
-/// `fazai ctl` and `fazai mcp` are its clients.
-namespace fazai.ipc
+/// `bfazai ctl` and `bfazai mcp` are its clients.
+namespace bfazai.ipc
 
 const MAX_LINE: u64 = 16777216
 const MAX_CONNS: u64 = 64
 /// Answers a client may leave unread before it is dropped.
 const MAX_UNREAD: u64 = 67108864
 
-pub const NOT_RUNNING: str = "fazai is not running (start it with `fazai` or `systemctl --user start fazai`)"
+pub const NOT_RUNNING: str = "bfazai is not running (start it with `bfazai` or `systemctl --user start bfazai`)"
 
-pub fn socket_path() -> str needs { fazai.sys.Sys, std.sys.Host } {
-    if std.sys.Env.var("FAZAI_SOCKET") is .Some(p) && p != "" { return p }
+pub fn socket_path() -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    if std.sys.Env.var("BFAZAI_SOCKET") is .Some(p) && p != "" { return p }
     let dir: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-    if dir == "" { dir = "/tmp/fazai-${fazai.sys.my_uid()}" }
-    "$dir/fazai/fazai.sock"
+    if dir == "" { dir = "/tmp/bfazai-${bfazai.sys.my_uid()}" }
+    "$dir/bfazai/bfazai.sock"
 }
 
 struct Conn {
     id: u64
     fd: i32
-    io: fazai.sys.Lines
+    io: bfazai.sys.Lines
 }
 
 pub struct Server {
@@ -36,47 +36,47 @@ pub struct Request {
     pub params: std.json.Value
 }
 
-fn bad(msg: str) -> fazai.Fail { fazai.Fail { msg: msg.clone() } }
+fn bad(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }
 
 /// Takes over the socket path. Fails when another daemon answers on it.
-pub fn open(path: str) -> Server needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+pub fn open(path: str) -> Server needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let dir: str = std.path.parent(path) catch { NotFound { .. } => fail bad("$path has no directory") }
-    let old: u32 = fazai.sys.private_umask(true, 0)
+    let old: u32 = bfazai.sys.private_umask(true, 0)
     let made: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
-    let _ = fazai.sys.private_umask(false, old)
+    let _ = bfazai.sys.private_umask(false, old)
     if !made { fail bad("can't create $dir") }
     let st: std.sys.Stat = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => fail bad("can't read $dir") }
     // Under /tmp someone else could have made it first.
     if st.kind != .Dir || st.mode & 0o077 != 0 { fail bad("$dir must be a directory only you can open (chmod 700)") }
-    let other: i32 = fazai.sys.unix_connect(path) catch { fazai.sys.SysError { .. } => -1 }
+    let other: i32 = bfazai.sys.unix_connect(path) catch { bfazai.sys.SysError { .. } => -1 }
     if other >= 0 {
-        fazai.sys.close(other)
-        fail bad("another fazai is already running ($path)")
+        bfazai.sys.close(other)
+        fail bad("another bfazai is already running ($path)")
     }
     std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
-    let fd: i32 = fazai.sys.unix_listen(path) catch { e => fail bad(e.text()) }
+    let fd: i32 = bfazai.sys.unix_listen(path) catch { e => fail bad(e.text()) }
     Server { fd, path: path.clone() }
 }
 
-pub fn Server.watch(s: Server, mut fds: Vec<fazai.sys.PollFd>) {
-    fds.push(fazai.sys.PollFd { fd: s.fd, events: fazai.sys.POLLIN, revents: 0 })
-    for c in s.conns { fds.push(fazai.sys.PollFd { fd: c.fd, events: if c.io.pending() { fazai.sys.POLLIN | fazai.sys.POLLOUT } else { fazai.sys.POLLIN }, revents: 0 }) }
+pub fn Server.watch(s: Server, mut fds: Vec<bfazai.sys.PollFd>) {
+    fds.push(bfazai.sys.PollFd { fd: s.fd, events: bfazai.sys.POLLIN, revents: 0 })
+    for c in s.conns { fds.push(bfazai.sys.PollFd { fd: c.fd, events: if c.io.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
 }
 
-fn accept_all(mut s: Server) needs { fazai.sys.Sys } {
-    while fazai.sys.accept(s.fd) is .Some(fd) {
-        let mine: bool = fazai.sys.peer_uid(fd) is .Some(uid) && uid == fazai.sys.my_uid()
+fn accept_all(mut s: Server) needs { bfazai.sys.Sys } {
+    while bfazai.sys.accept(s.fd) is .Some(fd) {
+        let mine: bool = bfazai.sys.peer_uid(fd) is .Some(uid) && uid == bfazai.sys.my_uid()
         if !mine || s.conns.len() >= MAX_CONNS {
-            fazai.sys.close(fd)
+            bfazai.sys.close(fd)
             continue
         }
         s.seq += 1
-        s.conns.push(Conn { id: s.seq, fd, io: fazai.sys.lines(MAX_LINE) })
+        s.conns.push(Conn { id: s.seq, fd, io: bfazai.sys.lines(MAX_LINE) })
     }
 }
 
 /// The requests that arrived; `gone` gets the connections that ended.
-pub fn Server.pump(mut s: Server, mut gone: Vec<u64>) -> Vec<Request> needs { fazai.sys.Sys } {
+pub fn Server.pump(mut s: Server, mut gone: Vec<u64>) -> Vec<Request> needs { bfazai.sys.Sys } {
     accept_all(mut s)
     let out: Vec<Request> = []
     let over: Vec<i32> = []
@@ -96,13 +96,13 @@ pub fn Server.pump(mut s: Server, mut gone: Vec<u64>) -> Vec<Request> needs { fa
     for fd in over {
         for c in s.conns { if c.fd == fd { gone.push(c.id) } }
         s.conns.retain { c => c.fd != fd }
-        fazai.sys.close(fd)
+        bfazai.sys.close(fd)
     }
     out
 }
 
 /// Answers a request with JSON, or with an error when that is not "".
-pub fn Server.reply(mut s: Server, conn: u64, id: u64, result: str, error: str) needs { fazai.sys.Sys } {
+pub fn Server.reply(mut s: Server, conn: u64, id: u64, result: str, error: str) needs { bfazai.sys.Sys } {
     for i in 0..s.conns.len() {
         if s.conns[i].id != conn { continue }
         s.conns[i].io.put(if error != "" { "{\"id\":$id,\"error\":${std.json.encode(error)}}" } else { "{\"id\":$id,\"result\":${if result == "" { "null" } else { result }}}" })
@@ -111,32 +111,32 @@ pub fn Server.reply(mut s: Server, conn: u64, id: u64, result: str, error: str) 
     }
 }
 
-pub fn Server.close(mut s: Server) needs { fazai.sys.Sys, std.sys.Host } {
-    for c in s.conns { fazai.sys.close(c.fd) }
+pub fn Server.close(mut s: Server) needs { bfazai.sys.Sys, std.sys.Host } {
+    for c in s.conns { bfazai.sys.close(c.fd) }
     s.conns.clear()
-    fazai.sys.close(s.fd)
+    bfazai.sys.close(s.fd)
     std.sys.Fs.remove(s.path) catch { std.sys.IoError { .. } => {} }
 }
 
 /// Asks the running daemon one thing and waits for the answer.
-pub fn call(method: str, params: str, ms: u64) -> std.json.Value needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
-    let fd: i32 = fazai.sys.unix_connect(socket_path()) catch { fazai.sys.SysError { .. } => fail bad(NOT_RUNNING) }
-    defer fazai.sys.close(fd)
-    let io: fazai.sys.Lines = fazai.sys.lines(MAX_LINE)
+pub fn call(method: str, params: str, ms: u64) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let fd: i32 = bfazai.sys.unix_connect(socket_path()) catch { bfazai.sys.SysError { .. } => fail bad(NOT_RUNNING) }
+    defer bfazai.sys.close(fd)
+    let io: bfazai.sys.Lines = bfazai.sys.lines(MAX_LINE)
     io.put("{\"id\":1,\"method\":${std.json.encode(method)},\"params\":$params}")
-    let end: u64 = std.sys.Clock.now() + ms * fazai.MS
+    let end: u64 = std.sys.Clock.now() + ms * bfazai.MS
     while std.sys.Clock.now() < end {
-        if !io.flush(fd) { fail bad("fazai closed the connection") }
+        if !io.flush(fd) { fail bad("bfazai closed the connection") }
         io.fill(fd)
         if io.next() is .Some(line) { return parse_answer(line)? }
-        if io.ended { fail bad("fazai closed the connection") }
-        let _ = fazai.sys.wait_one(fd, if io.pending() { fazai.sys.POLLOUT } else { fazai.sys.POLLIN }, 100)
+        if io.ended { fail bad("bfazai closed the connection") }
+        let _ = bfazai.sys.wait_one(fd, if io.pending() { bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, 100)
     }
-    fail bad("fazai didn't answer in time")
+    fail bad("bfazai didn't answer in time")
 }
 
-fn parse_answer(line: [u8]) -> std.json.Value fails { fazai.Fail } {
-    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => fail bad("fazai sent an unreadable answer") }
+fn parse_answer(line: [u8]) -> std.json.Value fails { bfazai.Fail } {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => fail bad("bfazai sent an unreadable answer") }
     if v.get_view("error") is .Some(e) && e.as_str() is .Some(text) && text != "" { fail bad(text) }
     if v.get_view("result") is .Some(r) { r.to_owned() } else { .Null }
 }

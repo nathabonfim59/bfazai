@@ -1,7 +1,7 @@
 Package {
-    name: "fazai"
+    name: "bfazai"
     version: "0.1.0"
-    entry: "fazai.main"
+    entry: "bfazai.main"
     ffi: Ffi {
         symbols: [
             "sendmsg", "memfd_create", "stpncpy", "poll", "close", "read", "write", "pread", "pwrite",

@@ -1,5 +1,5 @@
 /// Strict checking of tool arguments against the schema Claude was shown.
-namespace fazai.tools
+namespace bfazai.tools
 
 /// A tool as tools/list describes it.
 pub struct Tool {
@@ -47,14 +47,14 @@ fn problem(t: Tool, a: std.json.Value) -> str {
     for i in 0..keys.len() {
         let k: str = keys[i].clone()
         let v: std.json.Value = values[i].clone()
-        if props.get_view(k) is .None { return "tools: $name: unknown argument ${fazai.quote(k)}" }
-        if v == .Null { return "tools: $name: argument ${fazai.quote(k)} must not be null" }
+        if props.get_view(k) is .None { return "tools: $name: unknown argument ${bfazai.quote(k)}" }
+        if v == .Null { return "tools: $name: argument ${bfazai.quote(k)} must not be null" }
     }
     if t.schema.get_view("required") is .Some(need) {
         for i in 0..need.len() {
             let .Some(r) = need.at_view(i) else { continue }
             let key: str = r.as_str() ?? ""
-            if !has(a, key) { return "tools: $name: missing argument ${fazai.quote(key)}" }
+            if !has(a, key) { return "tools: $name: missing argument ${bfazai.quote(key)}" }
         }
     }
     for n in 0..keys.len() {
@@ -69,10 +69,10 @@ fn problem(t: Tool, a: std.json.Value) -> str {
             "boolean" => v.as_bool() is .Some(_),
             _ => v.is_array(),
         }
-        if !ok { return "tools: $name: argument ${fazai.quote(k)} must be $kind" }
+        if !ok { return "tools: $name: argument ${bfazai.quote(k)} must be $kind" }
         if kind == "array" {
             for i in 0..v.len() {
-                if v.at_view(i) is .Some(e) && e.as_str() is .None { return "tools: $name: argument ${fazai.quote(k)} must be an array of strings" }
+                if v.at_view(i) is .Some(e) && e.as_str() is .None { return "tools: $name: argument ${bfazai.quote(k)} must be an array of strings" }
             }
         }
     }

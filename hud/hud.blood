@@ -1,6 +1,6 @@
-/// The capsule and everything else fazai draws over the desktop: layer-shell surfaces on their own
+/// The capsule and everything else bfazai draws over the desktop: layer-shell surfaces on their own
 /// Wayland connection, painted in memory. Calls only queue; `pump` talks to the compositor.
-namespace fazai.hud
+namespace bfazai.hud
 
 const PULSE_TIME: u64 = 450_000_000
 const FRAME: u64 = 33_000_000
@@ -14,9 +14,9 @@ const ROOM: f64 = 12.0
 pub struct Annotation {
     pub kind: str
     pub color: str
-    pub rect: fazai.Rect = fazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    pub from: fazai.Point = fazai.Point { x: 0.0, y: 0.0 }
-    pub to: fazai.Point = fazai.Point { x: 0.0, y: 0.0 }
+    pub rect: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub from: bfazai.Point = bfazai.Point { x: 0.0, y: 0.0 }
+    pub to: bfazai.Point = bfazai.Point { x: 0.0, y: 0.0 }
     pub text: str = ""
     /// Monotonic time it disappears at; 0 keeps it until cleared.
     pub until: u64 = 0
@@ -32,7 +32,7 @@ struct Pane {
     surface: u32
     layer: u32
     /// Its place in desktop coordinates; the capsule's is only its size.
-    at: fazai.Rect
+    at: bfazai.Rect
     scale: i32
     ready: bool = false
     dirty: bool = true
@@ -45,7 +45,7 @@ struct Pane {
 pub struct Hud {
     on: bool = false
     bottom: bool = false
-    conn: fazai.wl.Conn
+    conn: bfazai.wl.Conn
     registry: u32 = 0
     compositor: u32 = 0
     shm: u32 = 0
@@ -55,14 +55,14 @@ pub struct Hud {
     shapes: u32 = 0
     shape: u32 = 0
     xdg: u32 = 0
-    outputs: Vec<fazai.desk.Output> = []
-    view: fazai.view.View
-    letters: fazai.paint.Type
+    outputs: Vec<bfazai.desk.Output> = []
+    view: bfazai.view.View
+    letters: bfazai.paint.Type
     /// None or one.
     capsule: Vec<Pane> = []
     panes: Vec<Pane> = []
-    box: fazai.Rect = fazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-    buttons: Vec<fazai.view.Button> = []
+    box: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    buttons: Vec<bfazai.view.Button> = []
     buffers: Set<u32>
     /// Taken away for a screenshot.
     hidden: bool = false
@@ -70,7 +70,7 @@ pub struct Hud {
     over: bool = false
     x: f64 = 0.0
     y: f64 = 0.0
-    pressed: Option<fazai.view.Press> = .None
+    pressed: Option<bfazai.view.Press> = .None
     clicks: Vec<Act> = []
     seq: u64 = 0
     /// Something was queued since the last `pump`.
@@ -78,15 +78,15 @@ pub struct Hud {
     now: u64 = 0
 }
 
-pub fn none() -> Hud { Hud { conn: fazai.wl.over(-1), view: fazai.view.view(), letters: fazai.paint.letters(.None), buffers: Set.new() } }
+pub fn none() -> Hud { Hud { conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new() } }
 
 /// Connects to the compositor. Without layer-shell or a font there is no capsule, and stderr says so.
-pub fn open(bottom: bool) -> Hud needs { fazai.sys.Sys, std.sys.Host } {
+pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
     let h: Hud = none()
     h.bottom = bottom
-    let why: str = try { h.connect()?; "" } catch { fazai.Fail { msg } => msg }
+    let why: str = try { h.connect()?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" {
-        std.sys.Stdio.eprintln("fazai: no capsule: $why")
+        std.sys.Stdio.eprintln("bfazai: no capsule: $why")
         h.conn.close()
         return h
     }
@@ -94,24 +94,24 @@ pub fn open(bottom: bool) -> Hud needs { fazai.sys.Sys, std.sys.Host } {
     h
 }
 
-fn Hud.connect(mut h: Hud) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
-    let font: Option<fazai.font.Font> = fazai.font.load()
-    if font is .None { fail fazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
-    h.letters = fazai.paint.letters(move font)
-    h.conn = fazai.wl.dial()?
+fn Hud.connect(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let font: Option<bfazai.font.Font> = bfazai.font.load()
+    if font is .None { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
+    h.letters = bfazai.paint.letters(move font)
+    h.conn = bfazai.wl.dial()?
     h.registry = h.conn.new_id()
-    h.conn.send(fazai.wl.DISPLAY, 1, fazai.wl.args().u32(h.registry))
+    h.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(h.registry))
     // The second round brings what the outputs say about themselves.
     h.round()?
     h.round()?
-    if h.compositor == 0 || h.shm == 0 || h.shell == 0 { fail fazai.Fail { msg: "this compositor has no layer-shell" } }
+    if h.compositor == 0 || h.shm == 0 || h.shell == 0 { fail bfazai.Fail { msg: "this compositor has no layer-shell" } }
 }
 
-fn Hud.round(mut h: Hud) needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
+fn Hud.round(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let id: u32 = h.conn.sync()
     let end: u64 = std.sys.Clock.now() + SETTLE * 5
     loop {
-        let m: fazai.wl.Msg = h.conn.wait(end)?
+        let m: bfazai.wl.Msg = h.conn.wait(end)?
         if m.obj == id { return }
         h.event(mut m)
     }
@@ -119,7 +119,7 @@ fn Hud.round(mut h: Hud) needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fa
 
 fn Hud.bind(mut h: Hud, name: u32, iface: str, version: u32) -> u32 {
     let id: u32 = h.conn.new_id()
-    h.conn.send(h.registry, 0, fazai.wl.args().u32(name).text(iface).u32(version).u32(id))
+    h.conn.send(h.registry, 0, bfazai.wl.args().u32(name).text(iface).u32(version).u32(id))
     id
 }
 
@@ -133,7 +133,7 @@ fn Hud.global(mut h: Hud, name: u32, iface: str, version: u32) {
         "zxdg_output_manager_v1" => h.xdg = h.bind(name, iface, std.num.min(version, 3)),
         "wl_output" => {
             let obj: u32 = h.bind(name, iface, std.num.min(version, 4))
-            h.outputs.push(fazai.desk.Output { global: name, obj })
+            h.outputs.push(bfazai.desk.Output { global: name, obj })
         },
         _ => {},
     }
@@ -141,12 +141,12 @@ fn Hud.global(mut h: Hud, name: u32, iface: str, version: u32) {
     for i in 0..h.outputs.len() {
         if h.outputs[i].xdg == 0 {
             h.outputs[i].xdg = h.conn.new_id()
-            h.conn.send(h.xdg, 1, fazai.wl.args().u32(h.outputs[i].xdg).u32(h.outputs[i].obj))
+            h.conn.send(h.xdg, 1, bfazai.wl.args().u32(h.outputs[i].xdg).u32(h.outputs[i].obj))
         }
     }
 }
 
-fn Hud.event(mut h: Hud, mut m: fazai.wl.Msg) {
+fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) {
     if m.obj == h.registry {
         if m.op == 0 {
             let name: u32 = m.u32()
@@ -168,10 +168,10 @@ fn Hud.event(mut h: Hud, mut m: fazai.wl.Msg) {
         }
         if has && h.pointer == 0 {
             h.pointer = h.conn.new_id()
-            h.conn.send(h.seat, 0, fazai.wl.args().u32(h.pointer))
+            h.conn.send(h.seat, 0, bfazai.wl.args().u32(h.pointer))
             if h.shapes != 0 {
                 h.shape = h.conn.new_id()
-                h.conn.send(h.shapes, 1, fazai.wl.args().u32(h.shape).u32(h.pointer))
+                h.conn.send(h.shapes, 1, bfazai.wl.args().u32(h.shape).u32(h.pointer))
             }
         }
         return
@@ -182,14 +182,14 @@ fn Hud.event(mut h: Hud, mut m: fazai.wl.Msg) {
     }
     if h.buffers.contains(m.obj) {
         // Released: the compositor has its own copy or is done with it.
-        h.conn.send(m.obj, 0, fazai.wl.args())
+        h.conn.send(m.obj, 0, bfazai.wl.args())
         let _ = h.buffers.remove(m.obj)
         return
     }
     for i in 0..h.outputs.len() {
         if m.obj == h.outputs[i].obj || m.obj == h.outputs[i].xdg {
-            fazai.desk.on_output(mut h.outputs[i], mut m)
-            fazai.desk.settle(mut h.outputs[i])
+            bfazai.desk.on_output(mut h.outputs[i], mut m)
+            bfazai.desk.settle(mut h.outputs[i])
             return
         }
     }
@@ -200,9 +200,9 @@ fn Hud.event(mut h: Hud, mut m: fazai.wl.Msg) {
     h.panes.retain { p => p.layer != 0 }
 }
 
-fn configured(mut c: fazai.wl.Conn, mut p: Pane, mut m: fazai.wl.Msg) {
+fn configured(mut c: bfazai.wl.Conn, mut p: Pane, mut m: bfazai.wl.Msg) {
     if m.op == 0 {
-        c.send(p.layer, 6, fazai.wl.args().u32(m.u32()))
+        c.send(p.layer, 6, bfazai.wl.args().u32(m.u32()))
         p.ready = true
         p.dirty = true
     } else {
@@ -211,12 +211,12 @@ fn configured(mut c: fazai.wl.Conn, mut p: Pane, mut m: fazai.wl.Msg) {
     }
 }
 
-fn discard(mut c: fazai.wl.Conn, p: Pane) {
-    c.send(p.layer, 7, fazai.wl.args())
-    c.send(p.surface, 0, fazai.wl.args())
+fn discard(mut c: bfazai.wl.Conn, p: Pane) {
+    c.send(p.layer, 7, bfazai.wl.args())
+    c.send(p.surface, 0, bfazai.wl.args())
 }
 
-fn Hud.pointed(mut h: Hud, mut m: fazai.wl.Msg) {
+fn Hud.pointed(mut h: Hud, mut m: bfazai.wl.Msg) {
     match m.op {
         0 => {
             let serial: u32 = m.u32()
@@ -224,7 +224,7 @@ fn Hud.pointed(mut h: Hud, mut m: fazai.wl.Msg) {
             h.x = m.fixed()
             h.y = m.fixed()
             // The arrow.
-            if h.shape != 0 { h.conn.send(h.shape, 1, fazai.wl.args().u32(serial).u32(1)) }
+            if h.shape != 0 { h.conn.send(h.shape, 1, bfazai.wl.args().u32(serial).u32(1)) }
         },
         1 => {
             h.over = false
@@ -238,7 +238,7 @@ fn Hud.pointed(mut h: Hud, mut m: fazai.wl.Msg) {
         3 => {
             let _ = m.u32()
             let _ = m.u32()
-            let left: bool = m.u32() == fazai.desk.LEFT
+            let left: bool = m.u32() == bfazai.desk.LEFT
             let down: bool = m.u32() == 1
             if left && h.over { h.click(down) }
         },
@@ -248,8 +248,8 @@ fn Hud.pointed(mut h: Hud, mut m: fazai.wl.Msg) {
 
 /// A button counts when it is pressed and let go of on the same one.
 fn Hud.click(mut h: Hud, down: bool) {
-    let hit: Option<fazai.view.Press> = .None
-    for b in h.buttons { if b.at.contains(fazai.Point { x: h.x, y: h.y }) { hit = .Some(b.press) } }
+    let hit: Option<bfazai.view.Press> = .None
+    for b in h.buttons { if b.at.contains(bfazai.Point { x: h.x, y: h.y }) { hit = .Some(b.press) } }
     if down {
         h.pressed = if hit is .Some(.Allow) && !h.view.armed(h.now) { .None } else { hit }
         return
@@ -277,82 +277,82 @@ fn Hud.touch(mut h: Hud) {
 // ---- surfaces ----
 
 /// Asks for a surface on `output` (0 lets the compositor pick the focused one).
-fn Hud.pane(mut h: Hud, output: u32, at: fazai.Rect, scale: i32, anchor: u32, margin: (i32, i32)) -> Pane {
+fn Hud.pane(mut h: Hud, output: u32, at: bfazai.Rect, scale: i32, anchor: u32, margin: (i32, i32)) -> Pane {
     let surface: u32 = h.conn.new_id()
-    h.conn.send(h.compositor, 0, fazai.wl.args().u32(surface))
+    h.conn.send(h.compositor, 0, bfazai.wl.args().u32(surface))
     let layer: u32 = h.conn.new_id()
-    h.conn.send(h.shell, 0, fazai.wl.args().u32(layer).u32(surface).u32(output).u32(3).text("fazai"))
-    h.conn.send(layer, 0, fazai.wl.args().u32(at.w.to_u32()).u32(at.h.to_u32()))
-    h.conn.send(layer, 1, fazai.wl.args().u32(anchor))
-    h.conn.send(layer, 2, fazai.wl.args().i32(-1))
-    h.conn.send(layer, 3, fazai.wl.args().i32(margin.0).i32(0).i32(margin.0).i32(margin.1))
+    h.conn.send(h.shell, 0, bfazai.wl.args().u32(layer).u32(surface).u32(output).u32(3).text("bfazai"))
+    h.conn.send(layer, 0, bfazai.wl.args().u32(at.w.to_u32()).u32(at.h.to_u32()))
+    h.conn.send(layer, 1, bfazai.wl.args().u32(anchor))
+    h.conn.send(layer, 2, bfazai.wl.args().i32(-1))
+    h.conn.send(layer, 3, bfazai.wl.args().i32(margin.0).i32(0).i32(margin.0).i32(margin.1))
     take_clicks(mut h.conn, h.compositor, surface, .None)
-    h.conn.send(surface, 8, fazai.wl.args().i32(scale))
-    h.conn.send(surface, 6, fazai.wl.args())
+    h.conn.send(surface, 8, bfazai.wl.args().i32(scale))
+    h.conn.send(surface, 6, bfazai.wl.args())
     h.queued = true
     Pane { surface, layer, at, scale }
 }
 
 /// Where a surface takes clicks; nowhere without a box.
-fn take_clicks(mut c: fazai.wl.Conn, compositor: u32, surface: u32, box: Option<fazai.Rect>) {
+fn take_clicks(mut c: bfazai.wl.Conn, compositor: u32, surface: u32, box: Option<bfazai.Rect>) {
     let id: u32 = c.new_id()
-    c.send(compositor, 1, fazai.wl.args().u32(id))
-    if box is .Some(r) { c.send(id, 1, fazai.wl.args().i32(r.x.to_i32()).i32(r.y.to_i32()).i32(r.w.to_i32()).i32(r.h.to_i32())) }
-    c.send(surface, 5, fazai.wl.args().u32(id))
-    c.send(id, 0, fazai.wl.args())
+    c.send(compositor, 1, bfazai.wl.args().u32(id))
+    if box is .Some(r) { c.send(id, 1, bfazai.wl.args().i32(r.x.to_i32()).i32(r.y.to_i32()).i32(r.w.to_i32()).i32(r.h.to_i32())) }
+    c.send(surface, 5, bfazai.wl.args().u32(id))
+    c.send(id, 0, bfazai.wl.args())
 }
 
-fn Hud.present(mut h: Hud, surface: u32, c: fazai.paint.Canvas) needs { fazai.sys.Sys } fails { fazai.Fail } {
+fn Hud.present(mut h: Hud, surface: u32, c: bfazai.paint.Canvas) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     let size: u64 = c.px.len()
-    let fd: i32 = fazai.sys.memfd("fazai-hud", size) catch { e => fail fazai.Fail { msg: e.text() } }
-    defer fazai.sys.close(fd)
-    fazai.sys.pwrite_all(fd, c.px, 0) catch { e => fail fazai.Fail { msg: e.text() } }
+    let fd: i32 = bfazai.sys.memfd("bfazai-hud", size) catch { e => fail bfazai.Fail { msg: e.text() } }
+    defer bfazai.sys.close(fd)
+    bfazai.sys.pwrite_all(fd, c.px, 0) catch { e => fail bfazai.Fail { msg: e.text() } }
     let pool: u32 = h.conn.new_id()
-    h.conn.send_fd(h.shm, 0, fazai.wl.args().u32(pool).i32(size.to_i32()), fd)?
+    h.conn.send_fd(h.shm, 0, bfazai.wl.args().u32(pool).i32(size.to_i32()), fd)?
     let buffer: u32 = h.conn.new_id()
-    h.conn.send(pool, 0, fazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
-    h.conn.send(pool, 1, fazai.wl.args())
+    h.conn.send(pool, 0, bfazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
+    h.conn.send(pool, 1, bfazai.wl.args())
     h.buffers.insert(buffer)
-    h.conn.send(surface, 1, fazai.wl.args().u32(buffer).i32(0).i32(0))
-    h.conn.send(surface, 9, fazai.wl.args().i32(0).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()))
-    h.conn.send(surface, 6, fazai.wl.args())
+    h.conn.send(surface, 1, bfazai.wl.args().u32(buffer).i32(0).i32(0))
+    h.conn.send(surface, 9, bfazai.wl.args().i32(0).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()))
+    h.conn.send(surface, 6, bfazai.wl.args())
 }
 
 fn whole_scale(s: f64) -> i32 { std.num.clamp(s.ceil().to_i32(), 1, 4) }
 
-fn Hud.output_at(h: Hud, p: fazai.Point) -> Option<u64> {
+fn Hud.output_at(h: Hud, p: bfazai.Point) -> Option<u64> {
     for i in 0..h.outputs.len() { if h.outputs[i].rect.contains(p) { return .Some(i) } }
     .None
 }
 
 /// A click-through surface over a desktop rectangle.
-fn Hud.place(mut h: Hud, at: fazai.Rect, near: fazai.Point) -> Option<Pane> {
+fn Hud.place(mut h: Hud, at: bfazai.Rect, near: bfazai.Point) -> Option<Pane> {
     if !h.on || h.hidden { return .None }
     let .Some(i) = h.output_at(near) else { return .None }
-    let o: fazai.desk.Output = h.outputs[i].clone()
+    let o: bfazai.desk.Output = h.outputs[i].clone()
     .Some(h.pane(o.obj, at, whole_scale(o.scale), 5, ((at.y - o.rect.y).to_i32(), (at.x - o.rect.x).to_i32())))
 }
 
-// ---- what fazai asks for ----
+// ---- what bfazai asks for ----
 
 /// A ring where a click is about to land.
-pub fn Hud.pulse(mut h: Hud, at: fazai.Point) {
+pub fn Hud.pulse(mut h: Hud, at: bfazai.Point) {
     let r: f64 = RING + 4.0
-    if h.place(fazai.Rect { x: (at.x - r).floor(), y: (at.y - r).floor(), w: 2.0 * r, h: 2.0 * r }, at) is .Some(p) { h.panes.push(p.clone()) }
+    if h.place(bfazai.Rect { x: (at.x - r).floor(), y: (at.y - r).floor(), w: 2.0 * r, h: 2.0 * r }, at) is .Some(p) { h.panes.push(p.clone()) }
 }
 
 /// Draws a pointer to something; its id, or `.None` when nothing can be drawn there.
 pub fn Hud.annotate(mut h: Hud, a: Annotation) -> Option<str> {
-    let near: fazai.Point = if a.kind == "arrow" || a.kind == "label" { a.from } else { fazai.Point { x: a.rect.x + a.rect.w / 2.0, y: a.rect.y + a.rect.h / 2.0 } }
+    let near: bfazai.Point = if a.kind == "arrow" || a.kind == "label" { a.from } else { bfazai.Point { x: a.rect.x + a.rect.w / 2.0, y: a.rect.y + a.rect.h / 2.0 } }
     let .Some(i) = h.output_at(near) else { return .None }
-    let screen: fazai.Rect = h.outputs[i].rect
-    let at: fazai.Rect = match a.kind {
+    let screen: bfazai.Rect = h.outputs[i].rect
+    let at: bfazai.Rect = match a.kind {
         "highlight" => screen,
         "arrow" => around(a.from, a.to),
-        "label" => fazai.Rect { x: a.from.x, y: a.from.y, w: (h.letters.width(a.text, 14.0) + 24.0).ceil(), h: 32.0 },
-        _ => fazai.Rect { x: a.rect.x - ROOM, y: a.rect.y - ROOM, w: a.rect.w + 2.0 * ROOM, h: a.rect.h + 2.0 * ROOM },
+        "label" => bfazai.Rect { x: a.from.x, y: a.from.y, w: (h.letters.width(a.text, 14.0) + 24.0).ceil(), h: 32.0 },
+        _ => bfazai.Rect { x: a.rect.x - ROOM, y: a.rect.y - ROOM, w: a.rect.w + 2.0 * ROOM, h: a.rect.h + 2.0 * ROOM },
     }
-    at = fazai.Rect { x: at.x.floor(), y: at.y.floor(), w: at.w.ceil().max(1.0), h: at.h.ceil().max(1.0) }
+    at = bfazai.Rect { x: at.x.floor(), y: at.y.floor(), w: at.w.ceil().max(1.0), h: at.h.ceil().max(1.0) }
     let .Some(p) = h.place(at, near) else { return .None }
     h.seq += 1
     let id: str = "note-${h.seq}"
@@ -364,8 +364,8 @@ pub fn Hud.annotate(mut h: Hud, a: Annotation) -> Option<str> {
     .Some(id)
 }
 
-fn around(a: fazai.Point, b: fazai.Point) -> fazai.Rect {
-    fazai.Rect { x: a.x.min(b.x) - ROOM, y: a.y.min(b.y) - ROOM, w: (a.x - b.x).abs() + 2.0 * ROOM, h: (a.y - b.y).abs() + 2.0 * ROOM }
+fn around(a: bfazai.Point, b: bfazai.Point) -> bfazai.Rect {
+    bfazai.Rect { x: a.x.min(b.x) - ROOM, y: a.y.min(b.y) - ROOM, w: (a.x - b.x).abs() + 2.0 * ROOM, h: (a.y - b.y).abs() + 2.0 * ROOM }
 }
 
 /// Removes one annotation, or all of them for "".
@@ -382,7 +382,7 @@ pub fn Hud.clear(mut h: Hud, id: str) {
 
 /// Takes everything off the screen and waits until the compositor did, so a screenshot shows the
 /// desktop alone.
-pub fn Hud.hide(mut h: Hud) needs { fazai.sys.Sys, std.sys.Clock } {
+pub fn Hud.hide(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
     if !h.on { return }
     h.hidden = true
     h.drop_capsule()
@@ -419,25 +419,25 @@ fn Hud.drop_capsule(mut h: Hud) {
     h.over = false
 }
 
-fn Hud.wait_done(mut h: Hud) needs { fazai.sys.Sys, std.sys.Clock } { h.round() catch { fazai.Fail { msg } => h.lost(msg) } }
+fn Hud.wait_done(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } { h.round() catch { bfazai.Fail { msg } => h.lost(msg) } }
 
-fn Hud.lost(mut h: Hud, why: str) needs { fazai.sys.Sys } {
+fn Hud.lost(mut h: Hud, why: str) needs { bfazai.sys.Sys } {
     if h.conn.dead == "" { h.conn.dead = why.clone() }
     h.on = false
     h.conn.close()
 }
 
-/// Lets clicks through the capsule while fazai clicks, so it can never press its own buttons.
-pub fn Hud.pass_through(mut h: Hud, on: bool) needs { fazai.sys.Sys, std.sys.Clock } {
+/// Lets clicks through the capsule while bfazai clicks, so it can never press its own buttons.
+pub fn Hud.pass_through(mut h: Hud, on: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
     if !h.on || h.through == on { return }
     h.through = on
     if h.capsule.is_empty() { return }
     take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, if on { .None } else { .Some(h.box) })
-    h.conn.send(h.capsule[0].surface, 6, fazai.wl.args())
+    h.conn.send(h.capsule[0].surface, 6, bfazai.wl.args())
     if on { h.wait_done() } else { h.queued = true }
 }
 
-pub fn Hud.news(mut h: Hud, n: fazai.News, now: u64) {
+pub fn Hud.news(mut h: Hud, n: bfazai.News, now: u64) {
     if !h.on { return }
     h.view.news(n, now)
     if n is .Asked(_) { h.pressed = .None }
@@ -457,8 +457,8 @@ pub fn Hud.reveal(mut h: Hud, now: u64) {
 
 // ---- the loop's view ----
 
-pub fn Hud.watch(h: Hud, mut fds: Vec<fazai.sys.PollFd>) {
-    if h.on { fds.push(fazai.sys.PollFd { fd: h.conn.fd, events: fazai.sys.POLLIN, revents: 0 }) }
+pub fn Hud.watch(h: Hud, mut fds: Vec<bfazai.sys.PollFd>) {
+    if h.on { fds.push(bfazai.sys.PollFd { fd: h.conn.fd, events: bfazai.sys.POLLIN, revents: 0 }) }
 }
 
 pub fn Hud.due(h: Hud) -> u64 {
@@ -473,22 +473,22 @@ pub fn Hud.due(h: Hud) -> u64 {
 }
 
 /// Reads what the user clicked and brings the screen up to date.
-pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { fazai.sys.Sys, std.sys.Clock } {
+pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sys.Clock } {
     let out: Vec<Act> = []
     if !h.on { return out }
     h.now = now
     h.queued = false
-    let why: str = try { h.refresh(now)?; "" } catch { fazai.Fail { msg } => msg }
+    let why: str = try { h.refresh(now)?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" { h.lost(why) }
     for a in h.clicks { out.push(a) }
     h.clicks.clear()
     out
 }
 
-fn Hud.refresh(mut h: Hud, now: u64) needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
+fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let _ = h.conn.fill(0)
     while h.conn.next() is .Some(m) {
-        let e: fazai.wl.Msg = m.clone()
+        let e: bfazai.wl.Msg = m.clone()
         h.event(mut e)
     }
     h.conn.check()?
@@ -497,7 +497,7 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { fazai.sys.Sys, std.sys.Clock } fail
         let scale: i32 = 1
         for o in h.outputs { scale = std.num.max(scale, whole_scale(o.scale)) }
         let anchor: u32 = if h.bottom { 2 } else { 1 }
-        let p: Pane = h.pane(0, fazai.Rect { x: 0.0, y: 0.0, w: fazai.view.WIDTH, h: fazai.view.HEIGHT }, scale, anchor, (if h.bottom { MARGIN * 2 } else { MARGIN }, 0))
+        let p: Pane = h.pane(0, bfazai.Rect { x: 0.0, y: 0.0, w: bfazai.view.WIDTH, h: bfazai.view.HEIGHT }, scale, anchor, (if h.bottom { MARGIN * 2 } else { MARGIN }, 0))
         h.capsule.push(p)
     }
     if !h.view.visible() && !h.capsule.is_empty() { h.drop_capsule() }
@@ -507,8 +507,8 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { fazai.sys.Sys, std.sys.Clock } fail
     h.conn.flush()?
 }
 
-fn Hud.draw_capsule(mut h: Hud) needs { fazai.sys.Sys } fails { fazai.Fail } {
-    let c: fazai.paint.Canvas = fazai.paint.canvas(fazai.view.WIDTH, fazai.view.HEIGHT, h.capsule[0].scale.to_f64())
+fn Hud.draw_capsule(mut h: Hud) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    let c: bfazai.paint.Canvas = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, h.capsule[0].scale.to_f64())
     let (box, buttons) = h.view.draw(mut c, mut h.letters, h.bottom)
     h.box = box
     h.buttons = buttons.clone()
@@ -517,10 +517,10 @@ fn Hud.draw_capsule(mut h: Hud) needs { fazai.sys.Sys } fails { fazai.Fail } {
     h.present(h.capsule[0].surface, c)?
 }
 
-fn Hud.draw_panes(mut h: Hud, now: u64) needs { fazai.sys.Sys } fails { fazai.Fail } {
+fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     for i in 0..h.panes.len() {
         if !h.panes[i].ready { continue }
-        let at: fazai.Rect = h.panes[i].at
+        let at: bfazai.Rect = h.panes[i].at
         let scale: f64 = h.panes[i].scale.to_f64()
         if h.panes[i].note is .Some(n) {
             if n.until != 0 && now >= n.until {
@@ -529,7 +529,7 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { fazai.sys.Sys } fails { fazai.Fa
                 continue
             }
             if !h.panes[i].dirty { continue }
-            let c: fazai.paint.Canvas = fazai.paint.canvas(at.w, at.h, scale)
+            let c: bfazai.paint.Canvas = bfazai.paint.canvas(at.w, at.h, scale)
             draw_note(n, at, mut c, mut h.letters)
             h.panes[i].dirty = false
             h.present(h.panes[i].surface, c)?
@@ -542,52 +542,52 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { fazai.sys.Sys } fails { fazai.Fa
             h.panes[i].layer = 0
             continue
         }
-        let c: fazai.paint.Canvas = fazai.paint.canvas(at.w, at.h, scale)
+        let c: bfazai.paint.Canvas = bfazai.paint.canvas(at.w, at.h, scale)
         let r: f64 = 3.0 + (RING - 3.0) * (1.0 - (1.0 - t) * (1.0 - t))
-        let color: fazai.paint.Color = fazai.paint.rgb(0x8b5cf6)
+        let color: bfazai.paint.Color = bfazai.paint.rgb(0x8b5cf6)
         color.a = (255.0 * (1.0 - t * t)).to_u8()
-        c.ellipse(fazai.Rect { x: at.w / 2.0 - r, y: at.h / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, 3.0, color)
+        c.ellipse(bfazai.Rect { x: at.w / 2.0 - r, y: at.h / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, 3.0, color)
         h.present(h.panes[i].surface, c)?
     }
     h.panes.retain { p => p.layer != 0 }
 }
 
-fn draw_note(n: Annotation, at: fazai.Rect, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type) {
-    let color: fazai.paint.Color = fazai.paint.rgb(match n.color {
+fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type) {
+    let color: bfazai.paint.Color = bfazai.paint.rgb(match n.color {
         "warn" => 0xf5a524,
         "ok" => 0x30d158,
         _ => 0x8b5cf6,
     })
-    let r: fazai.Rect = fazai.Rect { x: n.rect.x - at.x, y: n.rect.y - at.y, w: n.rect.w, h: n.rect.h }
+    let r: bfazai.Rect = bfazai.Rect { x: n.rect.x - at.x, y: n.rect.y - at.y, w: n.rect.w, h: n.rect.h }
     match n.kind {
-        "circle" => c.ellipse(fazai.Rect { x: r.x - 6.0, y: r.y - 6.0, w: r.w + 12.0, h: r.h + 12.0 }, 3.0, color),
-        "rect" => c.outline(fazai.Rect { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }, 8.0, 3.0, color),
+        "circle" => c.ellipse(bfazai.Rect { x: r.x - 6.0, y: r.y - 6.0, w: r.w + 12.0, h: r.h + 12.0 }, 3.0, color),
+        "rect" => c.outline(bfazai.Rect { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }, 8.0, 3.0, color),
         "highlight" => {
-            let dim: fazai.paint.Color = fazai.paint.Color { r: 0, g: 0, b: 0, a: 140 }
-            c.fill(fazai.Rect { x: 0.0, y: 0.0, w: at.w, h: r.y }, 0.0, dim)
-            c.fill(fazai.Rect { x: 0.0, y: r.y + r.h, w: at.w, h: at.h - r.y - r.h }, 0.0, dim)
-            c.fill(fazai.Rect { x: 0.0, y: r.y, w: r.x, h: r.h }, 0.0, dim)
-            c.fill(fazai.Rect { x: r.x + r.w, y: r.y, w: at.w - r.x - r.w, h: r.h }, 0.0, dim)
+            let dim: bfazai.paint.Color = bfazai.paint.Color { r: 0, g: 0, b: 0, a: 140 }
+            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: r.y }, 0.0, dim)
+            c.fill(bfazai.Rect { x: 0.0, y: r.y + r.h, w: at.w, h: at.h - r.y - r.h }, 0.0, dim)
+            c.fill(bfazai.Rect { x: 0.0, y: r.y, w: r.x, h: r.h }, 0.0, dim)
+            c.fill(bfazai.Rect { x: r.x + r.w, y: r.y, w: at.w - r.x - r.w, h: r.h }, 0.0, dim)
         },
         "arrow" => {
-            let a: fazai.Point = fazai.Point { x: n.from.x - at.x, y: n.from.y - at.y }
-            let b: fazai.Point = fazai.Point { x: n.to.x - at.x, y: n.to.y - at.y }
+            let a: bfazai.Point = bfazai.Point { x: n.from.x - at.x, y: n.from.y - at.y }
+            let b: bfazai.Point = bfazai.Point { x: n.to.x - at.x, y: n.to.y - at.y }
             c.line(a, b, 3.5, color)
             let len: f64 = std.f64.hypot(b.x - a.x, b.y - a.y).max(1.0)
             let ux: f64 = (b.x - a.x) / len
             let uy: f64 = (b.y - a.y) / len
             let back: f64 = 14.0
-            for side in [-0.6f64, 0.6] { c.line(b, fazai.Point { x: b.x - back * (ux - side * uy), y: b.y - back * (uy + side * ux) }, 3.5, color) }
+            for side in [-0.6f64, 0.6] { c.line(b, bfazai.Point { x: b.x - back * (ux - side * uy), y: b.y - back * (uy + side * ux) }, 3.5, color) }
         },
         _ => {
-            c.fill(fazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, 10.0, fazai.paint.rgb(0x0a0a0a))
-            c.outline(fazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, 10.0, 1.5, color)
-            c.write(mut t, n.text, 12.0, 21.0, 14.0, fazai.paint.rgb(0xfafafa))
+            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, 10.0, bfazai.paint.rgb(0x0a0a0a))
+            c.outline(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, 10.0, 1.5, color)
+            c.write(mut t, n.text, 12.0, 21.0, 14.0, bfazai.paint.rgb(0xfafafa))
         },
     }
 }
 
-pub fn Hud.close(mut h: Hud) needs { fazai.sys.Sys } {
+pub fn Hud.close(mut h: Hud) needs { bfazai.sys.Sys } {
     if !h.on { return }
     h.on = false
     h.conn.close()

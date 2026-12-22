@@ -1,5 +1,5 @@
 /// Newline-delimited messages over non-blocking descriptors.
-namespace fazai.sys
+namespace bfazai.sys
 
 /// Bytes read and not yet split, and bytes still to be written.
 pub struct Lines {

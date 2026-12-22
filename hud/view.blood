@@ -1,5 +1,5 @@
 /// What the capsule says: follows the news of a turn and lays it out.
-namespace fazai.view
+namespace bfazai.view
 
 pub const WIDTH: f64 = 420.0
 pub const HEIGHT: f64 = 480.0
@@ -26,12 +26,12 @@ pub enum Press { Allow, Deny, Cancel, Resume, Close }
 
 @derive(Copy)
 pub struct Button {
-    pub at: fazai.Rect
+    pub at: bfazai.Rect
     pub press: Press
 }
 
 pub struct View {
-    state: fazai.State = .Idle
+    state: bfazai.State = .Idle
     reason: str = ""
     stable: str = ""
     tentative: str = ""
@@ -40,7 +40,7 @@ pub struct View {
     whole: bool = false
     step: str = ""
     steps: u64 = 0
-    asked: Option<fazai.Approval> = .None
+    asked: Option<bfazai.Approval> = .None
     asked_at: u64 = 0
     notice: str = ""
     notice_until: u64 = 0
@@ -68,7 +68,7 @@ fn words(s: str) -> u64 {
     n
 }
 
-pub fn View.news(mut v: View, n: fazai.News, now: u64) {
+pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
     match n {
         .State { state, reason } => v.enter(state, reason, now),
         .Level(x) => {
@@ -119,7 +119,7 @@ pub fn View.news(mut v: View, n: fazai.News, now: u64) {
     }
 }
 
-fn View.enter(mut v: View, s: fazai.State, reason: str, now: u64) {
+fn View.enter(mut v: View, s: bfazai.State, reason: str, now: u64) {
     if s == .Listening { fresh(mut v) }
     v.state = s
     v.reason = reason.clone()
@@ -173,7 +173,7 @@ pub fn View.visible(v: View) -> bool { v.shown || v.yolo }
 /// Whether a click may allow the pending approval yet.
 pub fn View.armed(v: View, now: u64) -> bool { v.asked is .Some(_) && now >= v.asked_at + ARM }
 
-fn accent(s: fazai.State) -> u32 {
+fn accent(s: bfazai.State) -> u32 {
     match s {
         .Listening => 0xff0609,
         .Transcribing => 0x3b6cff,
@@ -188,7 +188,7 @@ fn accent(s: fazai.State) -> u32 {
 
 fn label(v: View) -> str {
     match v.state {
-        .Idle => "fazai",
+        .Idle => "bfazai",
         .Listening => "Listening",
         .Transcribing => "Transcribing",
         .Thinking => "Thinking",
@@ -224,7 +224,7 @@ fn tail(move all: Vec<str>, max: u64) -> Vec<str> {
     cut
 }
 
-fn rows(v: View, t: fazai.paint.Type) -> Vec<Row> {
+fn rows(v: View, t: bfazai.paint.Type) -> Vec<Row> {
     let w: f64 = WIDTH - 32.0
     let out: Vec<Row> = []
     if v.asked is .Some(a) {
@@ -233,7 +233,7 @@ fn rows(v: View, t: fazai.paint.Type) -> Vec<Row> {
         let fits: bool = detail.len() <= DETAIL_LINES
         if fits { out.push(.Lines { text: detail, size: 13.0, color: LABEL, card: true }) } else {
             // Nobody should allow what they can't read.
-            out.push(.Lines { text: t.wrap("Too long to show here. Read it with “fazai ctl status”, then use “fazai ctl approve”.", 13.0, w - 24.0), size: 13.0, color: LABEL, card: true })
+            out.push(.Lines { text: t.wrap("Too long to show here. Read it with “bfazai ctl status”, then use “bfazai ctl approve”.", 13.0, w - 24.0), size: 13.0, color: LABEL, card: true })
         }
         out.push(.Lines { text: t.wrap(a.risk, 12.0, w), size: 12.0, color: MUTED, card: false })
         out.push(.Buttons(if fits { [("Don't allow", .Deny), ("Allow", .Allow)] } else { [("Don't allow", .Deny)] }))
@@ -251,16 +251,16 @@ fn rows(v: View, t: fazai.paint.Type) -> Vec<Row> {
 }
 
 /// Draws the capsule at the top of a canvas (or its bottom) and answers its box and buttons.
-pub fn View.draw(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, bottom: bool) -> (fazai.Rect, Vec<Button>) {
+pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, bottom: bool) -> (bfazai.Rect, Vec<Button>) {
     let buttons: Vec<Button> = []
     let marker: str = if v.yolo { "Yolo mode" } else { "" }
     let marker_w: f64 = if v.yolo { t.width(marker, 12.0) + 16.0 } else { 0.0 }
     if !v.shown {
         let w: f64 = t.width(marker, 12.0) + 48.0
-        let box: fazai.Rect = fazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - 32.0 } else { 0.0 }, w, h: 32.0 }
+        let box: bfazai.Rect = bfazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - 32.0 } else { 0.0 }, w, h: 32.0 }
         plate(mut c, box)
         dot(mut c, box.x + 16.0, box.y + 12.0, MUTED)
-        c.write(mut t, marker, box.x + 32.0, box.y + 20.5, 12.0, fazai.paint.rgb(MUTED))
+        c.write(mut t, marker, box.x + 32.0, box.y + 20.5, 12.0, bfazai.paint.rgb(MUTED))
         return (box, buttons)
     }
     let body: Vec<Row> = rows(v, t)
@@ -277,20 +277,20 @@ pub fn View.draw(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, bo
     for r in body { h += r.height() }
     if !body.is_empty() { h += 6.0 }
     h = h.min(HEIGHT)
-    let box: fazai.Rect = fazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - h } else { 0.0 }, w, h }
+    let box: bfazai.Rect = bfazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - h } else { 0.0 }, w, h }
     plate(mut c, box)
     dot(mut c, box.x + 16.0, box.y + 16.0, accent(v.state))
     let x: f64 = box.x + 34.0
     let right: f64 = box.x + box.w - close
     cross(mut c, right + 18.0, box.y + 20.0)
-    buttons.push(Button { at: fazai.Rect { x: right + 4.0, y: box.y + 6.0, w: 28.0, h: 28.0 }, press: if v.state.busy() { .Cancel } else { .Close } })
+    buttons.push(Button { at: bfazai.Rect { x: right + 4.0, y: box.y + 6.0, w: 28.0, h: 28.0 }, press: if v.state.busy() { .Cancel } else { .Close } })
     if v.yolo {
         right -= marker_w
-        c.write(mut t, marker, right + 8.0, box.y + 24.5, 12.0, fazai.paint.rgb(MUTED))
+        c.write(mut t, marker, right + 8.0, box.y + 24.5, 12.0, bfazai.paint.rgb(MUTED))
     }
     if count != "" {
         right -= count_w
-        c.write(mut t, count, right + 4.0, box.y + 24.5, 12.0, fazai.paint.rgb(MUTED))
+        c.write(mut t, count, right + 4.0, box.y + 24.5, 12.0, bfazai.paint.rgb(MUTED))
     }
     if meter > 0.0 {
         right -= meter
@@ -298,30 +298,30 @@ pub fn View.draw(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, bo
             let at: u64 = i + v.bars.len()
             let level: f64 = if at >= BARS { v.bars[at - BARS] } else { 0.0 }
             let bh: f64 = 3.0 + 17.0 * level
-            c.fill(fazai.Rect { x: right + 4.0 + i.to_f64() * 5.0, y: box.y + 20.0 - bh / 2.0, w: 3.0, h: bh }, 1.5, fazai.paint.rgb(accent(.Listening)))
+            c.fill(bfazai.Rect { x: right + 4.0 + i.to_f64() * 5.0, y: box.y + 20.0 - bh / 2.0, w: 3.0, h: bh }, 1.5, bfazai.paint.rgb(accent(.Listening)))
         }
     }
-    if live { live_words(v, mut c, mut t, x, box.y + 24.5, right - x - 6.0) } else { c.write(mut t, t.fit(head, 13.0, right - x - 4.0), x, box.y + 24.5, 13.0, fazai.paint.rgb(LABEL)) }
-    if !body.is_empty() { c.fill(fazai.Rect { x: box.x + 1.0, y: box.y + 39.0, w: box.w - 2.0, h: 1.0 }, 0.0, fazai.paint.rgb(HAIR)) }
+    if live { live_words(v, mut c, mut t, x, box.y + 24.5, right - x - 6.0) } else { c.write(mut t, t.fit(head, 13.0, right - x - 4.0), x, box.y + 24.5, 13.0, bfazai.paint.rgb(LABEL)) }
+    if !body.is_empty() { c.fill(bfazai.Rect { x: box.x + 1.0, y: box.y + 39.0, w: box.w - 2.0, h: 1.0 }, 0.0, bfazai.paint.rgb(HAIR)) }
     let y: f64 = box.y + 44.0
     for r in body {
         match r {
             .Lines { text, size, color, card } => {
                 let pad: f64 = if card { 12.0 } else { 0.0 }
-                if card { c.fill(fazai.Rect { x: box.x + 16.0, y: y + 4.0, w: box.w - 32.0, h: r.height() - 8.0 }, 8.0, fazai.paint.rgb(CARD)) }
+                if card { c.fill(bfazai.Rect { x: box.x + 16.0, y: y + 4.0, w: box.w - 32.0, h: r.height() - 8.0 }, 8.0, bfazai.paint.rgb(CARD)) }
                 let base: f64 = y + size * 1.1 + if card { 11.0 } else { 3.0 }
                 for l in text {
-                    c.write(mut t, l, box.x + 16.0 + pad, base, size, fazai.paint.rgb(color))
+                    c.write(mut t, l, box.x + 16.0 + pad, base, size, bfazai.paint.rgb(color))
                     base += line(size)
                 }
             },
             .Buttons(all) => {
                 let bw: f64 = (box.w - 32.0 - 8.0 * (all.len() - 1).to_f64()) / all.len().to_f64()
                 for i in 0..all.len() {
-                    let at: fazai.Rect = fazai.Rect { x: box.x + 16.0 + i.to_f64() * (bw + 8.0), y: y + 6.0, w: bw, h: 34.0 }
+                    let at: bfazai.Rect = bfazai.Rect { x: box.x + 16.0 + i.to_f64() * (bw + 8.0), y: y + 6.0, w: bw, h: 34.0 }
                     let main: bool = all[i].1 == .Allow || all[i].1 == .Resume
-                    c.fill(at, 6.0, fazai.paint.rgb(if main { TEXT } else { 0x242424 }))
-                    c.write(mut t, all[i].0, at.x + (bw - t.width(all[i].0, 13.0)) / 2.0, at.y + 21.5, 13.0, fazai.paint.rgb(if main { 0x111111 } else { TEXT }))
+                    c.fill(at, 6.0, bfazai.paint.rgb(if main { TEXT } else { 0x242424 }))
+                    c.write(mut t, all[i].0, at.x + (bw - t.width(all[i].0, 13.0)) / 2.0, at.y + 21.5, 13.0, bfazai.paint.rgb(if main { 0x111111 } else { TEXT }))
                     buttons.push(Button { at, press: all[i].1 })
                 }
             },
@@ -331,28 +331,28 @@ pub fn View.draw(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, bo
     (box, buttons)
 }
 
-fn plate(mut c: fazai.paint.Canvas, box: fazai.Rect) {
+fn plate(mut c: bfazai.paint.Canvas, box: bfazai.Rect) {
     let r: f64 = std.f64.min(14.0, box.h / 2.0)
-    c.fill(box, r, fazai.paint.rgb(PLATE))
-    c.outline(box, r, 1.0, fazai.paint.rgb(HAIR))
+    c.fill(box, r, bfazai.paint.rgb(PLATE))
+    c.outline(box, r, 1.0, bfazai.paint.rgb(HAIR))
 }
 
-fn dot(mut c: fazai.paint.Canvas, x: f64, y: f64, color: u32) { c.fill(fazai.Rect { x, y, w: 8.0, h: 8.0 }, 4.0, fazai.paint.rgb(color)) }
+fn dot(mut c: bfazai.paint.Canvas, x: f64, y: f64, color: u32) { c.fill(bfazai.Rect { x, y, w: 8.0, h: 8.0 }, 4.0, bfazai.paint.rgb(color)) }
 
-fn cross(mut c: fazai.paint.Canvas, x: f64, y: f64) {
-    c.line(fazai.Point { x: x - 4.0, y: y - 4.0 }, fazai.Point { x: x + 4.0, y: y + 4.0 }, 1.4, fazai.paint.rgb(MUTED))
-    c.line(fazai.Point { x: x - 4.0, y: y + 4.0 }, fazai.Point { x: x + 4.0, y: y - 4.0 }, 1.4, fazai.paint.rgb(MUTED))
+fn cross(mut c: bfazai.paint.Canvas, x: f64, y: f64) {
+    c.line(bfazai.Point { x: x - 4.0, y: y - 4.0 }, bfazai.Point { x: x + 4.0, y: y + 4.0 }, 1.4, bfazai.paint.rgb(MUTED))
+    c.line(bfazai.Point { x: x - 4.0, y: y + 4.0 }, bfazai.Point { x: x + 4.0, y: y - 4.0 }, 1.4, bfazai.paint.rgb(MUTED))
 }
 
 /// The newest words that fit: settled ones bright, the ones that may still change muted.
-fn live_words(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, x: f64, y: f64, w: f64) {
+fn live_words(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, x: f64, y: f64, w: f64) {
     let sure: str = if v.stable != "" && v.tentative != "" { "${v.stable.trim()} " } else { v.stable.trim() }
     let maybe: str = v.tentative.trim()
     while t.width("$sure$maybe", 13.0) > w && (sure != "" || maybe != "") {
         if sure != "" { sure = rest(sure) } else { maybe = rest(maybe) }
     }
-    c.write(mut t, sure, x, y, 13.0, fazai.paint.rgb(TEXT))
-    c.write(mut t, maybe, x + t.width(sure, 13.0), y, 13.0, fazai.paint.rgb(MUTED))
+    c.write(mut t, sure, x, y, 13.0, bfazai.paint.rgb(TEXT))
+    c.write(mut t, maybe, x + t.width(sure, 13.0), y, 13.0, bfazai.paint.rgb(MUTED))
 }
 
 /// Everything after the first word.

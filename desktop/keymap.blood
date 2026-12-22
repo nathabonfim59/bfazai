@@ -1,7 +1,7 @@
 /// XKB keymaps for the virtual keyboard. The base layout is a US keyboard on the real evdev codes,
 /// because apps such as Chromium look at the physical key too. Characters a US keyboard lacks go on
 /// spare keys, one per character, in keymaps built for the text at hand.
-namespace fazai.keymap
+namespace bfazai.keymap
 
 pub const SHIFT: u32 = 1
 pub const CONTROL: u32 = 4
@@ -176,11 +176,11 @@ pub fn Keymap.find(k: Keymap, c: u32) -> Option<Press> {
 }
 
 /// The keymaps needed for `text`; there is always at least one, the base layout.
-pub fn build(text: str) -> Vec<Keymap> fails { fazai.Fail } {
+pub fn build(text: str) -> Vec<Keymap> fails { bfazai.Fail } {
     let extra: Vec<u32> = []
     for ch in text.chars() {
         let c: u32 = ch
-        if !printable(c) { fail fazai.Fail { msg: "wayland: character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)} cannot be typed" } }
+        if !printable(c) { fail bfazai.Fail { msg: "wayland: character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)} cannot be typed" } }
         if typed(c) is .None && !extra.contains(c) { extra.push(c) }
     }
     let maps: Vec<Keymap> = []
@@ -202,10 +202,10 @@ fn render(move chars: Vec<u32>) -> Keymap {
         lines.push((SPARE[i] + 8, "U${std.text.fmt_hex_u64_upper(chars[i].to_u64(), 4)}"))
     }
     lines.sort_by { a, b => a.0.cmp(b.0) }
-    let s: str = "xkb_keymap {\nxkb_keycodes \"fazai\" {\n minimum = 8;\n maximum = 255;\n"
+    let s: str = "xkb_keymap {\nxkb_keycodes \"bfazai\" {\n minimum = 8;\n maximum = 255;\n"
     for l in lines { s.push(" <K${l.0}> = ${l.0};\n") }
-    s.push("};\nxkb_types \"fazai\" { include \"complete\" };\n")
-    s.push("xkb_compatibility \"fazai\" { include \"complete\" };\nxkb_symbols \"fazai\" {\n")
+    s.push("};\nxkb_types \"bfazai\" { include \"complete\" };\n")
+    s.push("xkb_compatibility \"bfazai\" { include \"complete\" };\nxkb_symbols \"bfazai\" {\n")
     for l in lines { s.push(" key <K${l.0}> { [ ${l.1} ] };\n") }
     s.push(" modifier_map Control { <K37>, <K105> };\n modifier_map Mod1 { <K64>, <K108> };\n")
     s.push(" modifier_map Mod4 { <K133>, <K134> };\n modifier_map Shift { <K50>, <K62> };\n};\n};\n")

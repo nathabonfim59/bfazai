@@ -1,6 +1,6 @@
-/// `fazai mcp`: the MCP server Claude Code starts. It speaks JSON-RPC on stdin and stdout and hands
+/// `bfazai mcp`: the MCP server Claude Code starts. It speaks JSON-RPC on stdin and stdout and hands
 /// every tool call to the daemon, with the session's capability and an id the model never sees.
-namespace fazai.mcp
+namespace bfazai.mcp
 
 const MAX_LINE: u64 = 8388608
 const MAX_PENDING: u64 = 32
@@ -105,7 +105,7 @@ fn Mcp.initialize(mut m: Mcp, id: str, want: str) {
     }
     m.greeted = true
     let v: str = if VERSIONS.any({ x => x == want }) { want } else { VERSIONS[0] }
-    m.result(id, "{\"protocolVersion\":\"$v\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fazai\",\"version\":\"${fazai.VERSION}\"}}")
+    m.result(id, "{\"protocolVersion\":\"$v\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"bfazai\",\"version\":\"${bfazai.VERSION}\"}}")
 }
 
 fn Mcp.notified(mut m: Mcp, method: str, params: std.json.Value) {
@@ -131,7 +131,7 @@ fn Mcp.call(mut m: Mcp, id: str, params: std.json.Value, request: str) {
         m.error(id, -32602, "tools/call arguments must be an object")
         return
     }
-    let o: fazai.Obj = fazai.obj()
+    let o: bfazai.Obj = bfazai.obj()
     o.text("name", name)
     o.raw("arguments", if args is .Null { "{}" } else { std.json.encode(args) })
     o.text("session", m.session)
@@ -162,18 +162,18 @@ fn Mcp.lost(mut m: Mcp) {
     m.down.clear()
     let all: Vec<Pending> = m.pending.clone()
     m.pending.clear()
-    for p in all { m.finish(p, fazai.ipc.NOT_RUNNING, "") }
+    for p in all { m.finish(p, bfazai.ipc.NOT_RUNNING, "") }
 }
 
 /// Serves until stdin ends.
-pub fn serve() needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
-    fazai.sys.set_nonblocking(0)
-    fazai.sys.set_nonblocking(1)
-    let up: fazai.sys.Lines = fazai.sys.lines(MAX_LINE)
-    let down: fazai.sys.Lines = fazai.sys.lines(16777216)
-    let m: Mcp = Mcp { session: std.sys.Env.var("FAZAI_MCP_SESSION") ?? "" }
+pub fn serve() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    bfazai.sys.set_nonblocking(0)
+    bfazai.sys.set_nonblocking(1)
+    let up: bfazai.sys.Lines = bfazai.sys.lines(MAX_LINE)
+    let down: bfazai.sys.Lines = bfazai.sys.lines(16777216)
+    let m: Mcp = Mcp { session: std.sys.Env.var("BFAZAI_MCP_SESSION") ?? "" }
     let sock: i32 = -1
-    defer if sock >= 0 { fazai.sys.close(sock) }
+    defer if sock >= 0 { bfazai.sys.close(sock) }
     loop {
         up.fill(0)
         if up.too_long {
@@ -181,10 +181,10 @@ pub fn serve() needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
             up.skip_line()
         }
         while up.next() is .Some(line) {
-            let raw: Vec<u8> = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail fazai.Fail { msg: "mcp: no random numbers" } }
+            let raw: Vec<u8> = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail bfazai.Fail { msg: "mcp: no random numbers" } }
             m.take(line, std.enc.hex_str(raw))
         }
-        if !m.down.is_empty() && sock < 0 { sock = fazai.sys.unix_connect(fazai.ipc.socket_path()) catch { fazai.sys.SysError { .. } => -1 } }
+        if !m.down.is_empty() && sock < 0 { sock = bfazai.sys.unix_connect(bfazai.ipc.socket_path()) catch { bfazai.sys.SysError { .. } => -1 } }
         if sock < 0 { m.lost() } else {
             for l in m.down { down.put(l) }
             m.down.clear()
@@ -192,9 +192,9 @@ pub fn serve() needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
             down.fill(sock)
             while down.next() is .Some(line) { m.answered(line) }
             if !alive || down.ended || down.too_long {
-                fazai.sys.close(sock)
+                bfazai.sys.close(sock)
                 sock = -1
-                down = fazai.sys.lines(16777216)
+                down = bfazai.sys.lines(16777216)
                 m.lost()
             }
         }
@@ -203,9 +203,9 @@ pub fn serve() needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
         if !up.flush(1) { return }
         // Nobody is left to read an answer once the client closed its end.
         if up.ended { return }
-        let fds: Vec<fazai.sys.PollFd> = [fazai.sys.PollFd { fd: 0, events: fazai.sys.POLLIN, revents: 0 }]
-        if up.pending() { fds.push(fazai.sys.PollFd { fd: 1, events: fazai.sys.POLLOUT, revents: 0 }) }
-        if sock >= 0 { fds.push(fazai.sys.PollFd { fd: sock, events: if down.pending() { fazai.sys.POLLIN | fazai.sys.POLLOUT } else { fazai.sys.POLLIN }, revents: 0 }) }
-        let _ = fazai.sys.wait(mut fds, 60000)
+        let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 }]
+        if up.pending() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
+        if sock >= 0 { fds.push(bfazai.sys.PollFd { fd: sock, events: if down.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
+        let _ = bfazai.sys.wait(mut fds, 60000)
     }
 }

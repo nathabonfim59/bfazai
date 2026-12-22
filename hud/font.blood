@@ -1,6 +1,6 @@
 /// Reads a TrueType font and turns its outlines into coverage. Enough for the capsule's labels:
 /// no hinting, no kerning, no shaping.
-namespace fazai.font
+namespace bfazai.font
 
 const FONT_MAX: u64 = 33554432
 /// Straight pieces a curve is cut into.
@@ -55,7 +55,7 @@ fn Font.table(f: Font, tag: str) -> u64 {
     0
 }
 
-/// `.None` when these bytes are not a font with outlines fazai can read.
+/// `.None` when these bytes are not a font with outlines bfazai can read.
 pub fn parse(move raw: std.bytes.Bytes) -> Option<Font> {
     let f: Font = Font { raw, units: 0.0, long_loca: false, loca: 0, glyf: 0, hmtx: 0, metrics: 0, glyphs: 0, cmap: 0, format: 0, ascent: 0.0, descent: 0.0 }
     let head: u64 = f.table("head")
@@ -348,9 +348,9 @@ fn edge(ax: f64, ay: f64, bx: f64, by: f64, mut acc: Vec<f64>, w: u64) {
 fn add(mut acc: Vec<f64>, at: u64, v: f64) { if at < acc.len() { acc[at] = acc[at] + v } }
 
 /// The user's sans-serif font, as fontconfig knows it, else one from the usual places.
-pub fn load() -> Option<Font> needs { fazai.sys.Sys, std.sys.Host } {
+pub fn load() -> Option<Font> needs { bfazai.sys.Sys, std.sys.Host } {
     let paths: Vec<str> = []
-    let asked: Option<str> = fazai.doctor.output(["fc-match", "-f", "%{file}", "sans:fontformat=TrueType"], fazai.tools.clean_env())
+    let asked: Option<str> = bfazai.doctor.output(["fc-match", "-f", "%{file}", "sans:fontformat=TrueType"], bfazai.tools.clean_env())
     if asked is .Some(p) { paths.push(p.trim()) }
     for p in ["noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Regular.ttf", "TTF/DejaVuSans.ttf", "truetype/dejavu/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "liberation/LiberationSans-Regular.ttf"] { paths.push("/usr/share/fonts/$p") }
     for p in paths {

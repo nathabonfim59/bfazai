@@ -1,4 +1,4 @@
-namespace fazai.doctor
+namespace bfazai.doctor
 
 test "only a subscription login passes" {
     for (answer, why) in [
@@ -13,5 +13,5 @@ test "only a subscription login passes" {
 
 test "the report names each problem and its fix" {
     let s: str = report([Check { name: "Hex", problem: "Hex isn't running", fix: "Run hex start." }, Check { name: "Input", ok: "Fine" }], 1)
-    assert s == "fazai doctor\n\n  fail  Hex            Hex isn't running\n                       Run hex start.\n  ok    Input          Fine\n\n1 problem to fix.\n"
+    assert s == "bfazai doctor\n\n  fail  Hex            Hex isn't running\n                       Run hex start.\n  ok    Input          Fine\n\n1 problem to fix.\n"
 }

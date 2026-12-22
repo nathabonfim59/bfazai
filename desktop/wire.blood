@@ -1,5 +1,5 @@
 /// The Wayland wire format and one client connection.
-namespace fazai.wl
+namespace bfazai.wl
 
 pub const DISPLAY: u32 = 1
 const MAX_MESSAGE: u64 = 4096
@@ -77,14 +77,14 @@ pub fn over(fd: i32) -> Conn {
 }
 
 /// Connects to `$WAYLAND_DISPLAY`.
-pub fn dial() -> Conn needs { fazai.sys.Sys, std.sys.Env } fails { fazai.Fail } {
+pub fn dial() -> Conn needs { bfazai.sys.Sys, std.sys.Env } fails { bfazai.Fail } {
     let name: str = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
     let dir: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     if name == "" || (!name.starts_with("/") && dir == "") {
-        fail fazai.Fail { msg: "wayland: no Wayland session (WAYLAND_DISPLAY or XDG_RUNTIME_DIR is not set)" }
+        fail bfazai.Fail { msg: "wayland: no Wayland session (WAYLAND_DISPLAY or XDG_RUNTIME_DIR is not set)" }
     }
     let path: str = if name.starts_with("/") { name.clone() } else { "$dir/$name" }
-    let fd: i32 = fazai.sys.unix_connect(path) catch { e => fail fazai.Fail { msg: "wayland: ${e.text()}" } }
+    let fd: i32 = bfazai.sys.unix_connect(path) catch { e => fail bfazai.Fail { msg: "wayland: ${e.text()}" } }
     over(fd)
 }
 
@@ -94,8 +94,8 @@ pub fn Conn.new_id(mut c: Conn) -> u32 {
     id
 }
 
-pub fn Conn.close(mut c: Conn) needs { fazai.sys.Sys } {
-    fazai.sys.close(c.fd)
+pub fn Conn.close(mut c: Conn) needs { bfazai.sys.Sys } {
+    bfazai.sys.close(c.fd)
     c.fd = -1
     if c.dead == "" { c.dead = "closed" }
 }
@@ -118,20 +118,20 @@ pub fn Conn.send(mut c: Conn, obj: u32, op: u16, a: Args) {
 }
 
 /// Sends what is queued, waiting up to two seconds for a slow compositor.
-pub fn Conn.flush(mut c: Conn) needs { fazai.sys.Sys } fails { fazai.Fail } {
+pub fn Conn.flush(mut c: Conn) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     c.check()?
     while c.out.len() > 0 {
-        let sent: u64 = match fazai.sys.write_some(c.fd, c.out.view_of()) {
+        let sent: u64 = match bfazai.sys.write_some(c.fd, c.out.view_of()) {
             .Some(n) => n,
             .None => {
                 // The compositor closes after an error event; read it to report why.
                 let _ = c.fill(0)
                 if c.dead == "" { c.dead = "wayland: the compositor closed the connection" }
-                fail fazai.Fail { msg: c.dead.clone() }
+                fail bfazai.Fail { msg: c.dead.clone() }
             },
         }
         c.out.consume(sent)
-        if sent == 0 && !fazai.sys.wait_one(c.fd, fazai.sys.POLLOUT, 2000) {
+        if sent == 0 && !bfazai.sys.wait_one(c.fd, bfazai.sys.POLLOUT, 2000) {
             c.dead = "wayland: the compositor stopped reading"
         }
         c.check()?
@@ -139,16 +139,16 @@ pub fn Conn.flush(mut c: Conn) needs { fazai.sys.Sys } fails { fazai.Fail } {
 }
 
 /// Sends a request that carries a descriptor. The caller still owns `fd`.
-pub fn Conn.send_fd(mut c: Conn, obj: u32, op: u16, a: Args, fd: i32) needs { fazai.sys.Sys } fails { fazai.Fail } {
+pub fn Conn.send_fd(mut c: Conn, obj: u32, op: u16, a: Args, fd: i32) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     c.flush()?
     let m: std.bytes.Bytes = std.bytes.Bytes.new()
     put_header(mut m, obj, op, 8 + a.b.len())
     m.push_bytes(a.b.view_of())
     for _ in 0..50 {
-        let n: u64 = fazai.sys.send_fds(c.fd, m.view_of(), [fd]) catch {
+        let n: u64 = bfazai.sys.send_fds(c.fd, m.view_of(), [fd]) catch {
             e => {
                 c.dead = "wayland: ${e.text()}"
-                fail fazai.Fail { msg: c.dead.clone() }
+                fail bfazai.Fail { msg: c.dead.clone() }
             }
         }
         if n > 0 {
@@ -157,20 +157,20 @@ pub fn Conn.send_fd(mut c: Conn, obj: u32, op: u16, a: Args, fd: i32) needs { fa
             c.flush()?
             return
         }
-        let _ = fazai.sys.wait_one(c.fd, fazai.sys.POLLOUT, 100)
+        let _ = bfazai.sys.wait_one(c.fd, bfazai.sys.POLLOUT, 100)
     }
     c.dead = "wayland: the compositor stopped reading"
-    fail fazai.Fail { msg: c.dead.clone() }
+    fail bfazai.Fail { msg: c.dead.clone() }
 }
 
-pub fn Conn.check(c: Conn) fails { fazai.Fail } {
-    if c.dead != "" { fail fazai.Fail { msg: c.dead.clone() } }
+pub fn Conn.check(c: Conn) fails { bfazai.Fail } {
+    if c.dead != "" { fail bfazai.Fail { msg: c.dead.clone() } }
 }
 
 /// Reads what the compositor sent, waiting up to `timeout_ms`. Answers whether anything came.
-pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { fazai.sys.Sys } {
-    if c.fd < 0 || !fazai.sys.wait_one(c.fd, fazai.sys.POLLIN, timeout_ms) { return false }
-    match fazai.sys.read_some(c.fd, mut c.inbuf, 65536) {
+pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { bfazai.sys.Sys } {
+    if c.fd < 0 || !bfazai.sys.wait_one(c.fd, bfazai.sys.POLLIN, timeout_ms) { return false }
+    match bfazai.sys.read_some(c.fd, mut c.inbuf, 65536) {
         .Data(_) => true,
         .Empty => false,
         .Closed => {
@@ -215,7 +215,7 @@ pub fn Conn.sync(mut c: Conn) -> u32 {
 }
 
 /// Waits for the next event until `deadline` (a monotonic time).
-pub fn Conn.wait(mut c: Conn, deadline: u64) -> Msg needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
+pub fn Conn.wait(mut c: Conn, deadline: u64) -> Msg needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     c.flush()?
     loop {
         if c.next() is .Some(m) { return m }
@@ -223,13 +223,13 @@ pub fn Conn.wait(mut c: Conn, deadline: u64) -> Msg needs { fazai.sys.Sys, std.s
         let now: u64 = std.sys.Clock.now()
         if now >= deadline {
             c.dead = "wayland: the compositor did not answer in time"
-            fail fazai.Fail { msg: c.dead.clone() }
+            fail bfazai.Fail { msg: c.dead.clone() }
         }
-        let _ = c.fill(((deadline - now) / fazai.MS + 1).to_i32())
+        let _ = c.fill(((deadline - now) / bfazai.MS + 1).to_i32())
         c.check_unless_buffered()?
     }
 }
 
-fn Conn.check_unless_buffered(c: Conn) fails { fazai.Fail } {
+fn Conn.check_unless_buffered(c: Conn) fails { bfazai.Fail } {
     if c.inbuf.len() == 0 { c.check()? }
 }

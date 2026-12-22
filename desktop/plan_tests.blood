@@ -1,10 +1,10 @@
-namespace fazai.plan
+namespace bfazai.plan
 
 fn presses(p: Plan) -> str {
     let s: str = ""
     for op in p.ops {
         match op {
-            .Motion { to, last } => if last { s.push("move ${fazai.num(to.x)},${fazai.num(to.y)};") },
+            .Motion { to, last } => if last { s.push("move ${bfazai.num(to.x)},${bfazai.num(to.y)};") },
             .Button { code, down } => s.push(if down { "down $code;" } else { "up $code;" }),
             .Wheel { dx, dy } => s.push("wheel $dx,$dy;"),
             .Key { code, down, .. } => s.push(if down { "+$code " } else { "-$code " }),
@@ -17,20 +17,20 @@ fn presses(p: Plan) -> str {
 }
 
 test "a click glides there, then presses and releases" {
-    let p: Plan = click(.Some(fazai.Point { x: 0.0, y: 0.0 }), fazai.Point { x: 300.0, y: 400.0 }, fazai.desk.LEFT, 2)
+    let p: Plan = click(.Some(bfazai.Point { x: 0.0, y: 0.0 }), bfazai.Point { x: 300.0, y: 400.0 }, bfazai.desk.LEFT, 2)
     assert presses(p) == "move 300,400;down 272;up 272;down 272;up 272;"
     // 35 + 26 ln(501) = 196.6 ms in 16 steps.
     assert p.ops.count({ op => op is .Motion { .. } }) == 16
 }
 
 test "a drag holds the button between its ends" {
-    let p: Plan = drag(.None, fazai.Point { x: 10.0, y: 10.0 }, fazai.Point { x: 10.0, y: 60.0 })
+    let p: Plan = drag(.None, bfazai.Point { x: 10.0, y: 10.0 }, bfazai.Point { x: 10.0, y: 60.0 })
     assert presses(p) == "move 10,10;down 272;move 10,60;up 272;"
 }
 
 test "a chord releases in reverse order" {
     assert presses(chord(["ctrl", "shift", "t"])?) == "+29 +42 +20 -20 -42 -29 "
-    let msg: str = try { let _ = chord(["ctrl", "hyper"])?; "" } catch { fazai.Fail { msg } => msg }
+    let msg: str = try { let _ = chord(["ctrl", "hyper"])?; "" } catch { bfazai.Fail { msg } => msg }
     assert msg == "tools: press_keys: unknown key \"hyper\""
 }
 

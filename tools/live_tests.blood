@@ -1,9 +1,9 @@
-/// Runs only against the compositor named by FAZAI_LIVE_WAYLAND, which must be a headless one: these
+/// Runs only against the compositor named by BFAZAI_LIVE_WAYLAND, which must be a headless one: these
 /// tests move the pointer and type.
-namespace fazai.tools
+namespace bfazai.tools
 
-fn go(mut t: Tools, name: str, json: str) -> Reply needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail, std.json.Bad } {
-    let hud: fazai.hud.Hud = fazai.hud.none()
+fn go(mut t: Tools, name: str, json: str) -> Reply needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.json.Bad } {
+    let hud: bfazai.hud.Hud = bfazai.hud.none()
     let p: Prepared = t.prepare(name, std.json.Value.parse(json)?)?
     let j: Job = begin(move p, std.sys.Clock.now())
     loop {
@@ -16,10 +16,10 @@ fn go(mut t: Tools, name: str, json: str) -> Reply needs { fazai.sys.Sys, std.sy
 }
 
 test "live: look, click, type and scroll in a headless compositor" {
-    provide { fazai.sys.Sys, std.sys.Host } {
-        let want: str = std.sys.Env.var("FAZAI_LIVE_WAYLAND") ?? ""
-        if want == "" || want != (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") || fazai.niri.available() { return }
-        let dir: str = std.sys.Env.var("FAZAI_LIVE_DIR") ?? "/tmp"
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let want: str = std.sys.Env.var("BFAZAI_LIVE_WAYLAND") ?? ""
+        if want == "" || want != (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") || bfazai.niri.available() { return }
+        let dir: str = std.sys.Env.var("BFAZAI_LIVE_DIR") ?? "/tmp"
         let t: Tools = open()
         let shot: Reply = go(mut t, "screenshot", "{}")?
         assert !shot.error

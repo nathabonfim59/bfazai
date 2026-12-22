@@ -1,7 +1,7 @@
 /// One connection to the compositor for looking at the screen and acting on it: outputs, screen
 /// capture, a virtual pointer and keyboard, and text through the input method. Everything here is
 /// short request-and-answer work; the waits between input steps belong to the event loop.
-namespace fazai.desk
+namespace bfazai.desk
 
 const FMT_ARGB: u32 = 0
 const FMT_XRGB: u32 = 1
@@ -20,7 +20,7 @@ const IM_HOLD: u64 = 45_000_000_000
 pub struct Output {
     pub name: str = ""
     pub label: str = ""
-    pub rect: fazai.Rect = fazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    pub rect: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     pub scale: f64 = 1.0
     pub focused: bool = false
     global: u32 = 0
@@ -56,7 +56,7 @@ pub struct Offers {
 }
 
 pub struct Desk {
-    conn: fazai.wl.Conn
+    conn: bfazai.wl.Conn
     registry: u32 = 0
     pub outputs: Vec<Output> = []
     seat: u32 = 0
@@ -83,32 +83,32 @@ pub struct Desk {
     im_dones: u32 = 0
     im_unavailable: bool = false
     im_until: u64 = 0
-    pub cursor: Option<fazai.Point> = .None
+    pub cursor: Option<bfazai.Point> = .None
 }
 
 /// A desk with no connection yet; `ready` makes one.
 pub fn closed(global_pointer: bool) -> Desk {
-    let conn: fazai.wl.Conn = fazai.wl.over(-1)
+    let conn: bfazai.wl.Conn = bfazai.wl.over(-1)
     conn.dead = "not connected"
     Desk { conn, global_pointer }
 }
 
-fn drop_session(mut d: Desk) needs { fazai.sys.Sys } {
+fn drop_session(mut d: Desk) needs { bfazai.sys.Sys } {
     d.conn.close()
-    let cursor: Option<fazai.Point> = d.cursor
+    let cursor: Option<bfazai.Point> = d.cursor
     let fresh: Desk = closed(d.global_pointer)
     fresh.cursor = cursor
     d = move fresh
 }
 
 /// Closes the connection. The compositor releases whatever the virtual devices held.
-pub fn Desk.close(mut d: Desk) needs { fazai.sys.Sys } { drop_session(mut d) }
+pub fn Desk.close(mut d: Desk) needs { bfazai.sys.Sys } { drop_session(mut d) }
 
-fn deadline(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * fazai.MS }
+fn deadline(ms: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.now() + ms * bfazai.MS }
 
 fn bind(mut d: Desk, name: u32, iface: str, version: u32) -> u32 {
     let id: u32 = d.conn.new_id()
-    d.conn.send(d.registry, 0, fazai.wl.args().u32(name).text(iface).u32(version).u32(id))
+    d.conn.send(d.registry, 0, bfazai.wl.args().u32(name).text(iface).u32(version).u32(id))
     id
 }
 
@@ -117,13 +117,13 @@ fn want_geometry(mut d: Desk) {
     for i in 0..d.outputs.len() {
         if d.outputs[i].xdg == 0 {
             let id: u32 = d.conn.new_id()
-            d.conn.send(d.xdg_manager, 1, fazai.wl.args().u32(id).u32(d.outputs[i].obj))
+            d.conn.send(d.xdg_manager, 1, bfazai.wl.args().u32(id).u32(d.outputs[i].obj))
             d.outputs[i].xdg = id
         }
     }
 }
 
-fn on_global(mut d: Desk, mut m: fazai.wl.Msg) {
+fn on_global(mut d: Desk, mut m: bfazai.wl.Msg) {
     let name: u32 = m.u32()
     let iface: str = m.text()
     let version: u32 = m.u32()
@@ -150,7 +150,7 @@ fn on_global(mut d: Desk, mut m: fazai.wl.Msg) {
     want_geometry(mut d)
 }
 
-fn on_output(mut o: Output, mut m: fazai.wl.Msg) {
+fn on_output(mut o: Output, mut m: bfazai.wl.Msg) {
     if m.obj == o.obj {
         match m.op {
             0 => {
@@ -204,10 +204,10 @@ fn settle(mut o: Output) {
     let w: i32 = if turned { o.mode_h } else { o.mode_w }
     let h: i32 = if turned { o.mode_w } else { o.mode_h }
     if o.lw > 0 && o.lh > 0 {
-        o.rect = fazai.Rect { x: o.lx.to_f64(), y: o.ly.to_f64(), w: o.lw.to_f64(), h: o.lh.to_f64() }
+        o.rect = bfazai.Rect { x: o.lx.to_f64(), y: o.ly.to_f64(), w: o.lw.to_f64(), h: o.lh.to_f64() }
     } else {
         let s: i32 = std.num.max(o.int_scale, 1)
-        o.rect = fazai.Rect { x: o.gx.to_f64(), y: o.gy.to_f64(), w: (w / s).to_f64(), h: (h / s).to_f64() }
+        o.rect = bfazai.Rect { x: o.gx.to_f64(), y: o.gy.to_f64(), w: (w / s).to_f64(), h: (h / s).to_f64() }
     }
     o.scale = if o.rect.w > 0.0 { w.to_f64() / o.rect.w } else { o.int_scale.to_f64() }
     let model: str = o.model.trim()
@@ -215,7 +215,7 @@ fn settle(mut o: Output) {
     o.label = "${o.name} $more".trim()
 }
 
-fn handle(mut d: Desk, mut m: fazai.wl.Msg) {
+fn handle(mut d: Desk, mut m: bfazai.wl.Msg) {
     if m.obj == d.registry {
         if m.op == 0 {
             on_global(mut d, mut m)
@@ -251,31 +251,31 @@ fn handle(mut d: Desk, mut m: fazai.wl.Msg) {
 }
 
 /// Waits until the compositor handled everything sent so far.
-fn roundtrip(mut d: Desk, ms: u64) needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
+fn roundtrip(mut d: Desk, ms: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let done: u32 = d.conn.sync()
     let until: u64 = deadline(ms)
     loop {
-        let m: fazai.wl.Msg = d.conn.wait(until)?
+        let m: bfazai.wl.Msg = d.conn.wait(until)?
         if m.obj == done { return }
         handle(mut d, mut m)
     }
 }
 
 /// Makes sure the session is alive and the outputs are current.
-pub fn Desk.ready(mut d: Desk) needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+pub fn Desk.ready(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     if d.conn.dead == "" {
         let ok: bool = try {
             roundtrip(mut d, 3000)?
             // A monitor plugged in since was bound just now; its geometry needs one more round.
             if d.outputs.any({ o => o.mode_w == 0 }) { roundtrip(mut d, 3000)? }
             true
-        } catch { fazai.Fail { .. } => false }
+        } catch { bfazai.Fail { .. } => false }
         if ok { return }
     }
     drop_session(mut d)
-    d.conn = fazai.wl.dial()?
+    d.conn = bfazai.wl.dial()?
     d.registry = d.conn.new_id()
-    d.conn.send(fazai.wl.DISPLAY, 1, fazai.wl.args().u32(d.registry))
+    d.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(d.registry))
     for _ in 0..3 { roundtrip(mut d, 5000)? }
 }
 
@@ -297,13 +297,13 @@ pub fn Desk.find(d: Desk, name: str) -> Option<u64> { d.outputs.find_index { o =
 // ---- capture ----
 
 /// Copies one output's pixels in the orientation the user sees. The cursor is not drawn.
-pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
-    if d.screencopy == 0 || d.shm == 0 { fail fazai.Fail { msg: "wayland: compositor has no zwlr_screencopy_manager_v1" } }
+pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    if d.screencopy == 0 || d.shm == 0 { fail bfazai.Fail { msg: "wayland: compositor has no zwlr_screencopy_manager_v1" } }
     let name: str = d.outputs[at].name.clone()
     let failed: str = "wayland: screencopy failed for output $name"
     let transform: u32 = d.outputs[at].transform
     let frame: u32 = d.conn.new_id()
-    d.conn.send(d.screencopy, 0, fazai.wl.args().u32(frame).i32(0).u32(d.outputs[at].obj))
+    d.conn.send(d.screencopy, 0, bfazai.wl.args().u32(frame).i32(0).u32(d.outputs[at].obj))
     let until: u64 = deadline(5000)
     let format: u32 = 0
     let w: u64 = 0
@@ -312,7 +312,7 @@ pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { fazai.sys.Sys, std.sy
     let flags: u32 = 0
     let offered: bool = false
     while !offered {
-        let m: fazai.wl.Msg = d.conn.wait(until)?
+        let m: bfazai.wl.Msg = d.conn.wait(until)?
         if m.obj != frame {
             handle(mut d, mut m)
             continue
@@ -329,25 +329,25 @@ pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { fazai.sys.Sys, std.sy
                 offered = d.screencopy_v < 3
             },
             1 => { flags = m.u32() },
-            3 => fail fazai.Fail { msg: failed },
+            3 => fail bfazai.Fail { msg: failed },
             6 => { offered = true },
             _ => {},
         }
     }
-    if w == 0 { fail fazai.Fail { msg: "wayland: screencopy offered no supported format for output $name" } }
-    if h == 0 || w > 16384 || h > 16384 || stride < w * 4 { fail fazai.Fail { msg: "wayland: screencopy buffer has invalid geometry ${w}x$h stride $stride" } }
+    if w == 0 { fail bfazai.Fail { msg: "wayland: screencopy offered no supported format for output $name" } }
+    if h == 0 || w > 16384 || h > 16384 || stride < w * 4 { fail bfazai.Fail { msg: "wayland: screencopy buffer has invalid geometry ${w}x$h stride $stride" } }
     let size: u64 = stride * h
-    let fd: i32 = fazai.sys.memfd("fazai-capture", size) catch { e => fail fazai.Fail { msg: e.text() } }
-    defer fazai.sys.close(fd)
+    let fd: i32 = bfazai.sys.memfd("bfazai-capture", size) catch { e => fail bfazai.Fail { msg: e.text() } }
+    defer bfazai.sys.close(fd)
     let pool: u32 = d.conn.new_id()
     let buffer: u32 = d.conn.new_id()
-    d.conn.send_fd(d.shm, 0, fazai.wl.args().u32(pool).u32(size.to_u32()), fd)?
-    d.conn.send(pool, 0, fazai.wl.args().u32(buffer).u32(0).u32(w.to_u32()).u32(h.to_u32()).u32(stride.to_u32()).u32(format))
-    d.conn.send(frame, 0, fazai.wl.args().u32(buffer))
+    d.conn.send_fd(d.shm, 0, bfazai.wl.args().u32(pool).u32(size.to_u32()), fd)?
+    d.conn.send(pool, 0, bfazai.wl.args().u32(buffer).u32(0).u32(w.to_u32()).u32(h.to_u32()).u32(stride.to_u32()).u32(format))
+    d.conn.send(frame, 0, bfazai.wl.args().u32(buffer))
     let ok: bool = false
     let over: bool = false
     while !over {
-        let m: fazai.wl.Msg = d.conn.wait(until)?
+        let m: bfazai.wl.Msg = d.conn.wait(until)?
         if m.obj != frame {
             handle(mut d, mut m)
             continue
@@ -362,12 +362,12 @@ pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { fazai.sys.Sys, std.sy
             _ => {},
         }
     }
-    d.conn.send(buffer, 0, fazai.wl.args())
-    d.conn.send(pool, 1, fazai.wl.args())
-    d.conn.send(frame, 1, fazai.wl.args())
+    d.conn.send(buffer, 0, bfazai.wl.args())
+    d.conn.send(pool, 1, bfazai.wl.args())
+    d.conn.send(frame, 1, bfazai.wl.args())
     d.conn.flush()?
-    if !ok { fail fazai.Fail { msg: failed } }
-    let raw: std.bytes.Bytes = fazai.sys.pread_all(fd, size) catch { e => fail fazai.Fail { msg: e.text() } }
+    if !ok { fail bfazai.Fail { msg: failed } }
+    let raw: std.bytes.Bytes = bfazai.sys.pread_all(fd, size) catch { e => fail bfazai.Fail { msg: e.text() } }
     convert(raw.view_of(), w, h, stride, format == FMT_ARGB || format == FMT_XRGB, flags & 1 != 0, transform)
 }
 
@@ -412,15 +412,15 @@ fn convert_into(mut out: [u8], raw: [u8], w: u64, h: u64, bh: u64, stride: u64, 
 
 /// Prepares the virtual devices, and the input method, which Chromium takes a second or two to
 /// notice, so it is held for a while after each action.
-pub fn Desk.arm(mut d: Desk) needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { fazai.Fail } {
+pub fn Desk.arm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     d.ready()?
     if !d.offers().input {
-        fail fazai.Fail { msg: "wayland: Wayland compositor offers no virtual pointer/keyboard (zwlr_virtual_pointer_manager_v1, zwp_virtual_keyboard_manager_v1)" }
+        fail bfazai.Fail { msg: "wayland: Wayland compositor offers no virtual pointer/keyboard (zwlr_virtual_pointer_manager_v1, zwp_virtual_keyboard_manager_v1)" }
     }
     if d.keyboard == 0 {
         d.keyboard = d.conn.new_id()
-        d.conn.send(d.vk_manager, 0, fazai.wl.args().u32(d.seat).u32(d.keyboard))
-        let base: Vec<fazai.keymap.Keymap> = fazai.keymap.build("")?
+        d.conn.send(d.vk_manager, 0, bfazai.wl.args().u32(d.seat).u32(d.keyboard))
+        let base: Vec<bfazai.keymap.Keymap> = bfazai.keymap.build("")?
         d.set_keymap(base[0].text)?
     }
     if d.im == 0 && d.im_manager != 0 {
@@ -429,54 +429,54 @@ pub fn Desk.arm(mut d: Desk) needs { fazai.sys.Sys, std.sys.Clock, std.sys.Env }
         d.im_active = false
         d.im_dones = 0
         d.im_unavailable = false
-        d.conn.send(d.im_manager, 0, fazai.wl.args().u32(d.seat).u32(d.im))
+        d.conn.send(d.im_manager, 0, bfazai.wl.args().u32(d.seat).u32(d.im))
     }
     d.im_until = std.sys.Clock.now() + IM_HOLD
     roundtrip(mut d, 3000)?
 }
 
 /// Gives the input method back once it was not used for a while, so an IME can start.
-pub fn Desk.idle(mut d: Desk, now: u64) needs { fazai.sys.Sys } {
+pub fn Desk.idle(mut d: Desk, now: u64) needs { bfazai.sys.Sys } {
     if d.im == 0 || now < d.im_until || d.conn.dead != "" { return }
-    d.conn.send(d.im, 6, fazai.wl.args())
+    d.conn.send(d.im, 6, bfazai.wl.args())
     d.im = 0
     d.im_active = false
-    d.conn.flush() catch { fazai.Fail { .. } => {} }
+    d.conn.flush() catch { bfazai.Fail { .. } => {} }
 }
 
-pub fn Desk.set_keymap(mut d: Desk, text: str) needs { fazai.sys.Sys } fails { fazai.Fail } {
+pub fn Desk.set_keymap(mut d: Desk, text: str) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     if d.keymap == text { return }
     let len: u64 = text.len() + 1
-    let fd: i32 = fazai.sys.memfd("fazai-keymap", len) catch { e => fail fazai.Fail { msg: e.text() } }
-    defer fazai.sys.close(fd)
-    fazai.sys.pwrite_all(fd, std.bytes.of_str(text), 0) catch { e => fail fazai.Fail { msg: e.text() } }
-    d.conn.send_fd(d.keyboard, 0, fazai.wl.args().u32(1).u32(len.to_u32()), fd)?
+    let fd: i32 = bfazai.sys.memfd("bfazai-keymap", len) catch { e => fail bfazai.Fail { msg: e.text() } }
+    defer bfazai.sys.close(fd)
+    bfazai.sys.pwrite_all(fd, std.bytes.of_str(text), 0) catch { e => fail bfazai.Fail { msg: e.text() } }
+    d.conn.send_fd(d.keyboard, 0, bfazai.wl.args().u32(1).u32(len.to_u32()), fd)?
     d.keymap = text.clone()
 }
 
-fn stamp() -> u32 needs { std.sys.Clock } { (std.sys.Clock.now() / fazai.MS % 0x1_0000_0000).to_u32() }
+fn stamp() -> u32 needs { std.sys.Clock } { (std.sys.Clock.now() / bfazai.MS % 0x1_0000_0000).to_u32() }
 
-pub fn Desk.on_screen(d: Desk, p: fazai.Point) -> bool { d.outputs.any({ o => o.rect.contains(p) }) }
+pub fn Desk.on_screen(d: Desk, p: bfazai.Point) -> bool { d.outputs.any({ o => o.rect.contains(p) }) }
 
 /// The pointer device for `p` and the rectangle its motion is measured in.
-fn pointer_for(mut d: Desk, p: fazai.Point) -> (u32, fazai.Rect) fails { fazai.Fail } {
-    let .Some(at) = d.outputs.find_index({ o => o.rect.contains(p) }) else { fail fazai.Fail { msg: "desktop: point is outside every output" } }
+fn pointer_for(mut d: Desk, p: bfazai.Point) -> (u32, bfazai.Rect) fails { bfazai.Fail } {
+    let .Some(at) = d.outputs.find_index({ o => o.rect.contains(p) }) else { fail bfazai.Fail { msg: "desktop: point is outside every output" } }
     if d.vp_version >= 2 {
         if d.outputs[at].pointer == 0 {
             let id: u32 = d.conn.new_id()
-            d.conn.send(d.vp_manager, 2, fazai.wl.args().u32(d.seat).u32(d.outputs[at].obj).u32(id))
+            d.conn.send(d.vp_manager, 2, bfazai.wl.args().u32(d.seat).u32(d.outputs[at].obj).u32(id))
             d.outputs[at].pointer = id
         }
         return (d.outputs[at].pointer, d.outputs[at].rect)
     }
     if d.any_pointer == 0 {
         d.any_pointer = d.conn.new_id()
-        d.conn.send(d.vp_manager, 0, fazai.wl.args().u32(d.seat).u32(d.any_pointer))
+        d.conn.send(d.vp_manager, 0, bfazai.wl.args().u32(d.seat).u32(d.any_pointer))
     }
     (d.any_pointer, bounds(d.outputs))
 }
 
-fn bounds(outs: Vec<Output>) -> fazai.Rect {
+fn bounds(outs: Vec<Output>) -> bfazai.Rect {
     let x0: f64 = outs[0].rect.x
     let y0: f64 = outs[0].rect.y
     let x1: f64 = x0
@@ -487,7 +487,7 @@ fn bounds(outs: Vec<Output>) -> fazai.Rect {
         x1 = std.f64.max(x1, o.rect.x + o.rect.w)
         y1 = std.f64.max(y1, o.rect.y + o.rect.h)
     }
-    fazai.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    bfazai.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
 }
 
 /// A position inside `extent` pixels in 1/64 pixel units, and the whole extent.
@@ -497,46 +497,46 @@ fn sub_pixel(at: f64, extent: f64) -> (u32, u32) {
 }
 
 /// Puts the pointer at `p`.
-pub fn Desk.motion(mut d: Desk, p: fazai.Point) needs { std.sys.Clock } fails { fazai.Fail } {
+pub fn Desk.motion(mut d: Desk, p: bfazai.Point) needs { std.sys.Clock } fails { bfazai.Fail } {
     let (ptr, r) = pointer_for(mut d, p)?
     let (x, w) = sub_pixel(p.x - r.x, r.w)
     let (y, h) = sub_pixel(p.y - r.y, r.h)
-    d.conn.send(ptr, 1, fazai.wl.args().u32(stamp()).u32(x).u32(y).u32(w).u32(h))
-    d.conn.send(ptr, 4, fazai.wl.args())
+    d.conn.send(ptr, 1, bfazai.wl.args().u32(stamp()).u32(x).u32(y).u32(w).u32(h))
+    d.conn.send(ptr, 4, bfazai.wl.args())
     d.cursor = .Some(p)
 }
 
 /// The device the pointer was last moved with.
-fn current_pointer(mut d: Desk) -> u32 fails { fazai.Fail } {
-    let .Some(p) = d.cursor else { fail fazai.Fail { msg: "wayland: the pointer has not been placed" } }
+fn current_pointer(mut d: Desk) -> u32 fails { bfazai.Fail } {
+    let .Some(p) = d.cursor else { fail bfazai.Fail { msg: "wayland: the pointer has not been placed" } }
     pointer_for(mut d, p)?.0
 }
 
-pub fn Desk.button(mut d: Desk, code: u32, down: bool) needs { std.sys.Clock } fails { fazai.Fail } {
+pub fn Desk.button(mut d: Desk, code: u32, down: bool) needs { std.sys.Clock } fails { bfazai.Fail } {
     let ptr: u32 = current_pointer(mut d)?
-    d.conn.send(ptr, 2, fazai.wl.args().u32(stamp()).u32(code).u32(if down { 1 } else { 0 }))
-    d.conn.send(ptr, 4, fazai.wl.args())
+    d.conn.send(ptr, 2, bfazai.wl.args().u32(stamp()).u32(code).u32(if down { 1 } else { 0 }))
+    d.conn.send(ptr, 4, bfazai.wl.args())
     if down { d.held_buttons.push(code) } else { d.held_buttons.retain { b => b != code } }
 }
 
-pub fn Desk.wheel(mut d: Desk, dx: i32, dy: i32) needs { std.sys.Clock } fails { fazai.Fail } {
+pub fn Desk.wheel(mut d: Desk, dx: i32, dy: i32) needs { std.sys.Clock } fails { bfazai.Fail } {
     let ptr: u32 = current_pointer(mut d)?
     for (axis, n) in [(0u32, dy), (1u32, dx)] {
         if n != 0 {
-            d.conn.send(ptr, 5, fazai.wl.args().u32(0))
-            d.conn.send(ptr, 7, fazai.wl.args().u32(stamp()).u32(axis).fixed(n.to_f64() * STEP).i32(n))
+            d.conn.send(ptr, 5, bfazai.wl.args().u32(0))
+            d.conn.send(ptr, 7, bfazai.wl.args().u32(stamp()).u32(axis).fixed(n.to_f64() * STEP).i32(n))
         }
     }
-    d.conn.send(ptr, 4, fazai.wl.args())
+    d.conn.send(ptr, 4, bfazai.wl.args())
 }
 
 /// Presses or releases one key, keeping the modifier state in step.
 pub fn Desk.key(mut d: Desk, code: u32, mod: u32, down: bool) needs { std.sys.Clock } {
-    d.conn.send(d.keyboard, 1, fazai.wl.args().u32(stamp()).u32(code).u32(if down { 1 } else { 0 }))
+    d.conn.send(d.keyboard, 1, bfazai.wl.args().u32(stamp()).u32(code).u32(if down { 1 } else { 0 }))
     if down { d.held_keys.push(code) } else { d.held_keys.retain { k => k != code } }
     if mod != 0 {
         d.mods = if down { d.mods | mod } else { d.mods & ~mod }
-        d.conn.send(d.keyboard, 2, fazai.wl.args().u32(d.mods).u32(0).u32(0).u32(0))
+        d.conn.send(d.keyboard, 2, bfazai.wl.args().u32(d.mods).u32(0).u32(0).u32(0))
     }
 }
 
@@ -545,24 +545,24 @@ pub fn Desk.takes_text(d: Desk) -> bool { d.im != 0 && d.im_active && !d.im_unav
 
 /// Sends text to the focused field as an IME would.
 pub fn Desk.commit(mut d: Desk, text: str) {
-    d.conn.send(d.im, 0, fazai.wl.args().text(text))
-    d.conn.send(d.im, 3, fazai.wl.args().u32(d.im_dones))
+    d.conn.send(d.im, 0, bfazai.wl.args().text(text))
+    d.conn.send(d.im, 3, bfazai.wl.args().u32(d.im_dones))
 }
 
-pub fn Desk.flush(mut d: Desk) needs { fazai.sys.Sys } fails { fazai.Fail } { d.conn.flush()? }
+pub fn Desk.flush(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } { d.conn.flush()? }
 
 /// Waits until everything sent took effect, so a refusal surfaces here.
-pub fn Desk.confirm(mut d: Desk) needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } { roundtrip(mut d, 3000)? }
+pub fn Desk.confirm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } { roundtrip(mut d, 3000)? }
 
 /// Releases every key and button that may still be down. Closing the session does the same in the
 /// compositor, so a dead connection holds nothing.
-pub fn Desk.release_all(mut d: Desk) needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
+pub fn Desk.release_all(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     if d.conn.dead != "" || (d.held_keys.is_empty() && d.held_buttons.is_empty() && d.mods == 0) { return }
     let keys: Vec<u32> = d.held_keys.clone()
     keys.reverse()
     for k in keys { d.key(k, 0, false) }
     d.mods = 0
-    d.conn.send(d.keyboard, 2, fazai.wl.args().u32(0).u32(0).u32(0).u32(0))
+    d.conn.send(d.keyboard, 2, bfazai.wl.args().u32(0).u32(0).u32(0).u32(0))
     for b in d.held_buttons.clone() { d.button(b, false)? }
     roundtrip(mut d, 2000)?
 }

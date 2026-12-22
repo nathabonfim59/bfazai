@@ -1,8 +1,8 @@
 /// Watches the user's own keyboard, mouse and touchpad through the kernel's input devices, so that
-/// touching them stops fazai. fazai's input goes through virtual devices inside the compositor and
+/// touching them stops bfazai. bfazai's input goes through virtual devices inside the compositor and
 /// never shows up here. Devices are read and never grabbed, and no key is kept: an event is only
 /// ever "Escape", "a key", "a click", "motion" or "the wheel".
-namespace fazai.takeover
+namespace bfazai.takeover
 
 const EVENT: u64 = 24
 const COALESCE: u64 = 25_000_000
@@ -100,7 +100,7 @@ fn read_small(path: str) -> str needs { std.sys.Host } {
 }
 
 /// Opens devices that appeared. Runs at most every two seconds.
-pub fn Watch.scan(mut w: Watch, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+pub fn Watch.scan(mut w: Watch, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     if now < w.next_scan { return }
     w.next_scan = now + RESCAN
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(INPUT_DIR) catch {
@@ -118,7 +118,7 @@ pub fn Watch.scan(mut w: Watch, now: u64) needs { fazai.sys.Sys, std.sys.Host } 
         let id: str = read_small("$sys/dev").trim()
         let kind: Kind = classify(read_small("/run/udev/data/c$id"), read_small("$caps/key"), read_small("$caps/rel"), read_small("$caps/abs"))
         if !kind.keyboard && !kind.pointer { continue }
-        let fd: i32 = fazai.sys.open_input("$INPUT_DIR/$name")
+        let fd: i32 = bfazai.sys.open_input("$INPUT_DIR/$name")
         if fd < 0 { continue }
         let real: str = std.sys.Fs.resolve("$sys/device") catch { std.sys.IoError { .. } => "/devices/virtual/" }
         w.devices.push(Device { name, fd, kind, made: real.contains("/devices/virtual/"), buf: std.bytes.Bytes.new() })
@@ -136,19 +136,19 @@ pub fn Watch.problem(w: Watch) -> str {
     "Can't read the $what; add yourself to the input group"
 }
 
-pub fn Watch.watch(w: Watch, mut fds: Vec<fazai.sys.PollFd>) {
-    for d in w.devices { fds.push(fazai.sys.PollFd { fd: d.fd, events: fazai.sys.POLLIN, revents: 0 }) }
+pub fn Watch.watch(w: Watch, mut fds: Vec<bfazai.sys.PollFd>) {
+    for d in w.devices { fds.push(bfazai.sys.PollFd { fd: d.fd, events: bfazai.sys.POLLIN, revents: 0 }) }
 }
 
 /// What the user did since the last call.
-pub fn Watch.read(mut w: Watch, now: u64) -> Vec<Touch> needs { fazai.sys.Sys } {
+pub fn Watch.read(mut w: Watch, now: u64) -> Vec<Touch> needs { bfazai.sys.Sys } {
     let out: Vec<Touch> = []
     let gone: Vec<i32> = []
     for i in 0..w.devices.len() {
         let fd: i32 = w.devices[i].fd
         // Only `pretend` has devices without one.
         if fd < 0 { continue }
-        if fazai.sys.read_some(fd, mut w.devices[i].buf, 64 * EVENT) == .Closed { gone.push(fd) }
+        if bfazai.sys.read_some(fd, mut w.devices[i].buf, 64 * EVENT) == .Closed { gone.push(fd) }
         while w.devices[i].buf.len() >= EVENT {
             let kind: u16 = std.bytes.load_u16_le(w.devices[i].buf.view_of(), 16)
             let code: u16 = std.bytes.load_u16_le(w.devices[i].buf.view_of(), 18)
@@ -158,14 +158,14 @@ pub fn Watch.read(mut w: Watch, now: u64) -> Vec<Touch> needs { fazai.sys.Sys } 
         }
     }
     for fd in gone {
-        fazai.sys.close(fd)
+        bfazai.sys.close(fd)
         w.devices.retain { d => d.fd != fd }
     }
     out
 }
 
-pub fn Watch.close(mut w: Watch) needs { fazai.sys.Sys } {
-    for d in w.devices { fazai.sys.close(d.fd) }
+pub fn Watch.close(mut w: Watch) needs { bfazai.sys.Sys } {
+    for d in w.devices { bfazai.sys.close(d.fd) }
     w.devices.clear()
 }
 

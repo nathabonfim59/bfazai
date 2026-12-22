@@ -1,5 +1,5 @@
 /// A small software canvas: rounded boxes, rings, lines and text over premultiplied ARGB.
-namespace fazai.paint
+namespace bfazai.paint
 
 @derive(Copy, Eq)
 pub struct Color {
@@ -21,11 +21,11 @@ pub struct Canvas {
 
 /// Text sizes and their drawn glyphs.
 pub struct Type {
-    font: Option<fazai.font.Font>
-    drawn: Map<u64, fazai.font.Glyph>
+    font: Option<bfazai.font.Font>
+    drawn: Map<u64, bfazai.font.Glyph>
 }
 
-pub fn letters(move font: Option<fazai.font.Font>) -> Type { Type { font, drawn: Map.new() } }
+pub fn letters(move font: Option<bfazai.font.Font>) -> Type { Type { font, drawn: Map.new() } }
 
 pub fn canvas(w: f64, h: f64, scale: f64) -> Canvas {
     let pw: u64 = (w * scale).ceil().to_u64()
@@ -47,7 +47,7 @@ fn Canvas.blend(mut c: Canvas, x: u64, y: u64, color: Color, cover: f64) {
 fn mix(new: u8, a: f64, old: u8, keep: f64) -> u8 { (new.to_f64() * a + old.to_f64() * keep + 0.5).min(255.0).to_u8() }
 
 /// Calls out every pixel in reach of a shape with how much of it `cover` says is inside.
-fn Canvas.shape(mut c: Canvas, area: fazai.Rect, color: Color, cover: |f64, f64| -> f64) {
+fn Canvas.shape(mut c: Canvas, area: bfazai.Rect, color: Color, cover: |f64, f64| -> f64) {
     let s: f64 = c.scale
     let x0: u64 = (area.x * s - 1.0).max(0.0).floor().to_u64()
     let y0: u64 = (area.y * s - 1.0).max(0.0).floor().to_u64()
@@ -62,24 +62,24 @@ fn Canvas.shape(mut c: Canvas, area: fazai.Rect, color: Color, cover: |f64, f64|
 }
 
 /// How far inside a rounded box a point is; negative outside.
-fn inside(r: fazai.Rect, radius: f64, x: f64, y: f64) -> f64 {
+fn inside(r: bfazai.Rect, radius: f64, x: f64, y: f64) -> f64 {
     let qx: f64 = (x - r.x - r.w / 2.0).abs() - r.w / 2.0 + radius
     let qy: f64 = (y - r.y - r.h / 2.0).abs() - r.h / 2.0 + radius
     let out: f64 = std.f64.hypot(qx.max(0.0), qy.max(0.0))
     radius - out - qx.max(qy).min(0.0)
 }
 
-pub fn Canvas.fill(mut c: Canvas, r: fazai.Rect, radius: f64, color: Color) { c.shape(r, color) { x, y => inside(r, radius, x, y) } }
+pub fn Canvas.fill(mut c: Canvas, r: bfazai.Rect, radius: f64, color: Color) { c.shape(r, color) { x, y => inside(r, radius, x, y) } }
 
 /// An outline `width` thick, drawn inside the box.
-pub fn Canvas.outline(mut c: Canvas, r: fazai.Rect, radius: f64, width: f64, color: Color) {
+pub fn Canvas.outline(mut c: Canvas, r: bfazai.Rect, radius: f64, width: f64, color: Color) {
     c.shape(r, color) { x, y =>
         let d: f64 = inside(r, radius, x, y)
         d.min(width - d)
     }
 }
 
-pub fn Canvas.ellipse(mut c: Canvas, r: fazai.Rect, width: f64, color: Color) {
+pub fn Canvas.ellipse(mut c: Canvas, r: bfazai.Rect, width: f64, color: Color) {
     let rx: f64 = r.w / 2.0
     let ry: f64 = r.h / 2.0
     c.shape(r, color) { x, y =>
@@ -92,8 +92,8 @@ pub fn Canvas.ellipse(mut c: Canvas, r: fazai.Rect, width: f64, color: Color) {
     }
 }
 
-pub fn Canvas.line(mut c: Canvas, a: fazai.Point, b: fazai.Point, width: f64, color: Color) {
-    let area: fazai.Rect = fazai.Rect { x: a.x.min(b.x) - width, y: a.y.min(b.y) - width, w: (a.x - b.x).abs() + 2.0 * width, h: (a.y - b.y).abs() + 2.0 * width }
+pub fn Canvas.line(mut c: Canvas, a: bfazai.Point, b: bfazai.Point, width: f64, color: Color) {
+    let area: bfazai.Rect = bfazai.Rect { x: a.x.min(b.x) - width, y: a.y.min(b.y) - width, w: (a.x - b.x).abs() + 2.0 * width, h: (a.y - b.y).abs() + 2.0 * width }
     let dx: f64 = b.x - a.x
     let dy: f64 = b.y - a.y
     let len2: f64 = (dx * dx + dy * dy).max(0.0001)
@@ -153,7 +153,7 @@ pub fn Type.fit(t: Type, s: str, size: f64, width: f64) -> str {
     let n: u64 = std.text.char_count(flat)
     while n > 1 {
         n -= 1
-        let cut: str = fazai.clip(flat, n)
+        let cut: str = bfazai.clip(flat, n)
         if t.width(cut, size) <= width { return cut }
     }
     "…"

@@ -1,4 +1,4 @@
-namespace fazai.sys
+namespace bfazai.sys
 
 const POSIX_SPAWN_SETPGROUP: i16 = 2
 const POSIX_SPAWN_SETSIGDEF: i16 = 4

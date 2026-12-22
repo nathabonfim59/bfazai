@@ -1,40 +1,40 @@
-namespace fazai.brain
+namespace bfazai.brain
 
-const INIT: str = r#"{"type":"system","subtype":"init","session_id":"s","model":"m1","tools":["mcp__fazai__wait"],"mcp_servers":[{"name":"fazai","status":"connected"}],"permissionMode":"default","apiKeySource":"none"}"#
+const INIT: str = r#"{"type":"system","subtype":"init","session_id":"s","model":"m1","tools":["mcp__bfazai__wait"],"mcp_servers":[{"name":"bfazai","status":"connected"}],"permissionMode":"default","apiKeySource":"none"}"#
 
 /// A brain whose keyboard and mouse are watched, talking to a stand-in for Claude that reads a
 /// line, says who it is, then does what `script` says.
-fn brain(script: str, approvals: fazai.config.Approvals) -> Brain needs { fazai.sys.Sys, std.sys.Host } fails { fazai.sys.SysError } {
-    let b: Brain = new(fazai.config.Settings { approvals }, "/x", "/x", fazai.hud.none())
+fn brain(script: str, approvals: bfazai.config.Approvals) -> Brain needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    let b: Brain = new(bfazai.config.Settings { approvals }, "/x", "/x", bfazai.hud.none())
     b.log = true
     b.record = false
-    b.watch = fazai.takeover.pretend()
+    b.watch = bfazai.takeover.pretend()
     b.next_health = std.u64.MAX
-    let child: fazai.sys.Child = fazai.sys.spawn(fazai.sys.Spawn { argv: ["/bin/sh", "-c", "read a; echo '$INIT'; $script"], env: ["PATH=/usr/bin:/bin"], cwd: "/", stdin: true, capture: true })?
-    b.session.push(Session { agent: fazai.agent.over(child, "", [], []), capability: "cap", model: "", effort: "", ids: Map.new() })
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["/bin/sh", "-c", "read a; echo '$INIT'; $script"], env: ["PATH=/usr/bin:/bin"], cwd: "/", stdin: true, capture: true })?
+    b.session.push(Session { agent: bfazai.agent.over(child, "", [], []), capability: "cap", model: "", effort: "", ids: Map.new() })
     b
 }
 
 /// Ticks until `b` is in state `s`; false after five seconds.
-fn until(mut b: Brain, s: fazai.State) -> bool needs { fazai.sys.Sys, std.sys.Host } {
+fn until(mut b: Brain, s: bfazai.State) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
     let end: u64 = std.sys.Clock.now() + 5_000_000_000
     while std.sys.Clock.now() < end {
         b.tick(std.sys.Clock.now())
         if b.state == s { return true }
-        let fds: Vec<fazai.sys.PollFd> = []
+        let fds: Vec<bfazai.sys.PollFd> = []
         b.watch(mut fds)
-        fazai.sys.wait(mut fds, 10)
+        bfazai.sys.wait(mut fds, 10)
     }
     false
 }
 
-fn ready(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+fn ready(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     b.ask("do it")
     let end: u64 = std.sys.Clock.now() + 5_000_000_000
     while !b.session[0].verified && std.sys.Clock.now() < end { b.tick(std.sys.Clock.now()) }
 }
 
-fn use_tool(mut b: Brain, n: u64, name: str, args: str) needs { fazai.sys.Sys, std.sys.Host } fails { std.json.Bad } {
+fn use_tool(mut b: Brain, n: u64, name: str, args: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.json.Bad } {
     b.call(Caller { conn: 1, id: n }, name, std.json.Value.parse(args)?, "cap", "r$n")
 }
 
@@ -56,7 +56,7 @@ fn steps(b: Brain) -> str {
 const RESULT: str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hi","total_cost_usd":0.5}"#
 
 test "a request runs to its answer" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let say: str = r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[{"type":"text","text":"Hi"}]}}"#
         let b: Brain = brain("echo '$say'; echo '$RESULT'; sleep 5", .Consequential)?
         b.ask("  hello ")
@@ -70,7 +70,7 @@ test "a request runs to its answer" {
 }
 
 test "only the live session's calls are let in, each id once" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("sleep 5", .Nothing)?
         use_tool(mut b, 1, "wait", "{\"ms\":1}")?
         assert last(b) == UNAUTHORIZED
@@ -95,7 +95,7 @@ test "only the live session's calls are let in, each id once" {
 }
 
 test "a command asks first, and no means no" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("sleep 5", .Consequential)?
         ready(mut b)
         use_tool(mut b, 1, "run_command", r#"{"command":"echo hi"}"#)?
@@ -120,7 +120,7 @@ test "a command asks first, and no means no" {
 }
 
 test "touching the mouse stops the action and pauses, Escape cancels" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("sleep 5", .Yolo)?
         ready(mut b)
         use_tool(mut b, 1, "run_command", r#"{"command":"sleep 9"}"#)?
@@ -144,8 +144,8 @@ test "touching the mouse stops the action and pauses, Escape cancels" {
 }
 
 test "resuming interrupts Claude and asks again" {
-    provide { fazai.sys.Sys, std.sys.Host } {
-        let stop: str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"fazai-interrupt-1"}}"#
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let stop: str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"bfazai-interrupt-1"}}"#
         let cut: str = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#
         let b: Brain = brain("read b; echo '$stop'; echo '$cut'; read c; case \"$$c\" in *'The user is done; continue'*) echo '$RESULT';; esac; sleep 5", .Yolo)?
         ready(mut b)
@@ -159,17 +159,17 @@ test "resuming interrupts Claude and asks again" {
 }
 
 test "nothing acts while the keyboard isn't watched" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("sleep 5", .Yolo)?
         ready(mut b)
-        b.watch = fazai.takeover.Watch { listed: true, next_scan: std.u64.MAX }
+        b.watch = bfazai.takeover.Watch { listed: true, next_scan: std.u64.MAX }
         use_tool(mut b, 1, "run_command", r#"{"command":"echo hi"}"#)?
         b.tick(std.sys.Clock.now())
         assert last(b) == "!$WATCH_DOWN"
-        b.watch = fazai.takeover.pretend()
+        b.watch = bfazai.takeover.pretend()
         use_tool(mut b, 2, "run_command", r#"{"command":"sleep 9"}"#)?
         b.tick(std.sys.Clock.now())
-        b.watch = fazai.takeover.Watch { listed: true, next_scan: std.u64.MAX }
+        b.watch = bfazai.takeover.Watch { listed: true, next_scan: std.u64.MAX }
         refresh_health(mut b)
         assert last(b) == "!$WATCH_LOST"
         b.close()
@@ -177,7 +177,7 @@ test "nothing acts while the keyboard isn't watched" {
 }
 
 test "the model hanging up cancels its calls, a dead Claude fails the turn" {
-    provide { fazai.sys.Sys, std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("read b; exit 3", .Yolo)?
         ready(mut b)
         use_tool(mut b, 1, "run_command", r#"{"command":"sleep 9"}"#)?

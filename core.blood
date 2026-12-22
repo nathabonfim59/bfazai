@@ -1,6 +1,6 @@
-namespace fazai
+namespace bfazai
 
-/// The one failure most of fazai reports: a sentence for the user or the model.
+/// The one failure most of bfazai reports: a sentence for the user or the model.
 pub struct Fail {
     pub msg: str
 }
@@ -30,7 +30,7 @@ pub const VERSION: str = "0.1.0"
 /// Nanoseconds in a millisecond.
 pub const MS: u64 = 1_000_000
 
-/// `x` the way `%g` prints it for the sizes fazai handles: no trailing zeros.
+/// `x` the way `%g` prints it for the sizes bfazai handles: no trailing zeros.
 pub fn num(x: f64) -> str {
     if x == x.floor() && x > -1.0e15 && x < 1.0e15 { return "${x.to_i64()}" }
     let s: str = std.text.fmt_f64_fixed(x, 4)

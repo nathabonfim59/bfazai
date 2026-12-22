@@ -1,5 +1,5 @@
 /// Raw non-blocking sockets for the event loop: descriptors are plain numbers the loop polls.
-namespace fazai.sys
+namespace bfazai.sys
 
 const AF_UNIX: i32 = 1
 const AF_INET: i32 = 2

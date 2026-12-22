@@ -1,4 +1,4 @@
-namespace fazai.picture
+namespace bfazai.picture
 
 test "screenshots shrink to what the model sees" {
     assert fit(1280, 720) == (1280, 720)
@@ -12,7 +12,7 @@ test "screenshots shrink to what the model sees" {
 test "shrinking averages the area a pixel covers" {
     let px: std.bytes.Bytes = std.bytes.Bytes.new()
     for v in [0u8, 100, 200, 100] { px.push_bytes([v, v, v, 255]) }
-    let img: fazai.desk.Image = fazai.desk.Image { w: 4, h: 1, px }
+    let img: bfazai.desk.Image = bfazai.desk.Image { w: 4, h: 1, px }
     let out: std.bytes.Bytes = shrink(img, Box { x: 0, y: 0, w: 4, h: 1 }, 2, 1)
     assert out.byte(0) == 50 && out.byte(3) == 150
     let cut: std.bytes.Bytes = shrink(img, Box { x: 1, y: 0, w: 2, h: 1 }, 2, 1)

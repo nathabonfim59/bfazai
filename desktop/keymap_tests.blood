@@ -1,4 +1,4 @@
-namespace fazai.keymap
+namespace bfazai.keymap
 
 test "names map to the physical keys" {
     assert named("ctrl") is .Some(p) && p.code == 29 && p.mod == CONTROL
@@ -37,6 +37,6 @@ test "foreign characters go on spare keys, split over keymaps when they do not f
 }
 
 test "control characters are refused" {
-    let msg: str = try { let _ = build("a\u{7}")?; "" } catch { fazai.Fail { msg } => msg }
+    let msg: str = try { let _ = build("a\u{7}")?; "" } catch { bfazai.Fail { msg } => msg }
     assert msg == "wayland: character U+0007 cannot be typed"
 }

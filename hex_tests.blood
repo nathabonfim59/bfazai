@@ -1,4 +1,4 @@
-namespace fazai.hex
+namespace bfazai.hex
 
 fn got(raw: str) -> Call {
     let c: Call = blank_call()
@@ -39,7 +39,7 @@ test "errors name the problem and never the token" {
 test "the discovery file is checked" {
     assert parse_server(std.bytes.of_str(r#"{"port":4100,"token":"t","apiVersion":1}"#))?.port == 4100
     for bad in ["{}", r#"{"port":0,"token":"t"}"#, r#"{"port":1,"token":"a\nb"}"#, "x"] {
-        let ok: bool = try { let _ = parse_server(std.bytes.of_str(bad))?; true } catch { fazai.Fail { .. } => false }
+        let ok: bool = try { let _ = parse_server(std.bytes.of_str(bad))?; true } catch { bfazai.Fail { .. } => false }
         assert !ok
     }
     assert !path_safe("../x") && !path_safe("..") && path_safe("a-1_b:2")

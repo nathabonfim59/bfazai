@@ -1,4 +1,4 @@
-namespace fazai.takeover
+namespace bfazai.takeover
 
 fn device(pointer: bool) -> Device {
     Device { name: "event0", fd: -1, kind: Kind { keyboard: !pointer, pointer }, made: false, buf: std.bytes.Bytes.new() }

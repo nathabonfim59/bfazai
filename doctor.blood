@@ -1,5 +1,5 @@
-/// `fazai doctor`: checks everything fazai needs and says how to fix what is missing.
-namespace fazai.doctor
+/// `bfazai doctor`: checks everything bfazai needs and says how to fix what is missing.
+namespace bfazai.doctor
 
 const CLAUDE_TIME: u64 = 15000
 
@@ -13,14 +13,14 @@ struct Check {
 }
 
 /// Runs a program and gives back what it printed, or `.None` when it can't or takes too long.
-fn output(argv: Vec<str>, env: Vec<str>) -> Option<str> needs { fazai.sys.Sys, std.sys.Host } {
-    let c: fazai.sys.Child = fazai.sys.spawn(fazai.sys.Spawn { argv: argv.clone(), env: env.clone(), cwd: "/", capture: true }) catch { fazai.sys.SysError { .. } => return .None }
+fn output(argv: Vec<str>, env: Vec<str>) -> Option<str> needs { bfazai.sys.Sys, std.sys.Host } {
+    let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: argv.clone(), env: env.clone(), cwd: "/", capture: true }) catch { bfazai.sys.SysError { .. } => return .None }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
-    let end: u64 = std.sys.Clock.now() + CLAUDE_TIME * fazai.MS
+    let end: u64 = std.sys.Clock.now() + CLAUDE_TIME * bfazai.MS
     let whole: bool = false
     while std.sys.Clock.now() < end && out.len() < 1048576 {
-        let _ = fazai.sys.wait_one(c.stdout, fazai.sys.POLLIN, 200)
-        if fazai.sys.read_some(c.stdout, mut out, 65536) == .Closed {
+        let _ = bfazai.sys.wait_one(c.stdout, bfazai.sys.POLLIN, 200)
+        if bfazai.sys.read_some(c.stdout, mut out, 65536) == .Closed {
             whole = true
             break
         }
@@ -47,14 +47,14 @@ fn login_problem(answer: str) -> str {
     ""
 }
 
-fn claude() -> Check needs { fazai.sys.Sys, std.sys.Host } {
+fn claude() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Check = Check { name: "Claude Code", ok: "Logged in with a Claude subscription", fix: "Run claude auth login and choose your Claude subscription." }
     let .Some(exe) = std.sys.which("claude", .AllowScripts) else {
         c.problem = "Claude Code isn't installed"
         c.fix = "Install Claude Code and make sure claude is on your PATH, then log in with claude auth login."
         return c
     }
-    match output([exe, "auth", "status"], fazai.agent.clean_env()) {
+    match output([exe, "auth", "status"], bfazai.agent.clean_env()) {
         .Some(s) => c.problem = login_problem(s),
         .None => {
             c.problem = "Claude Code didn't answer in time"
@@ -64,33 +64,33 @@ fn claude() -> Check needs { fazai.sys.Sys, std.sys.Host } {
     c
 }
 
-fn takeover(needed: bool) -> Check needs { fazai.sys.Sys, std.sys.Host } {
-    let w: fazai.takeover.Watch = fazai.takeover.none()
+fn takeover(needed: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    let w: bfazai.takeover.Watch = bfazai.takeover.none()
     w.scan(std.sys.Clock.now())
-    let c: Check = Check { name: "Takeover", ok: "fazai stops when you touch the keyboard or mouse", problem: w.problem(), required: needed }
+    let c: Check = Check { name: "Takeover", ok: "bfazai stops when you touch the keyboard or mouse", problem: w.problem(), required: needed }
     c.fix = "Run sudo usermod -aG input $$USER, then log out and back in."
     w.close()
     c
 }
 
-fn desktop() -> Vec<Check> needs { fazai.sys.Sys, std.sys.Host } {
-    let d: fazai.desk.Desk = fazai.desk.closed(fazai.niri.available())
-    let why: str = try { d.ready()?; "" } catch { fazai.Fail { msg } => msg }
-    let o: fazai.desk.Offers = d.offers()
+fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
+    let d: bfazai.desk.Desk = bfazai.desk.closed(bfazai.niri.available())
+    let why: str = try { d.ready()?; "" } catch { bfazai.Fail { msg } => msg }
+    let o: bfazai.desk.Offers = d.offers()
     d.close()
     [
-        Check { name: "Screenshots", ok: "The compositor lets fazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "This compositor doesn't let fazai take screenshots" }, fix: "Use a compositor with wlr-screencopy, such as niri or sway." },
-        Check { name: "Input", ok: "The compositor lets fazai click and type", problem: if why != "" { why.clone() } else if o.input { "" } else { "This compositor doesn't let fazai send input" }, fix: "Use a compositor with virtual pointer and keyboard, such as niri or sway." },
-        Check { name: "Windows", ok: "niri lists and focuses windows", problem: if fazai.niri.available() { "" } else { "Window titles and focus need niri" }, fix: "Optional: without it Claude finds windows by looking at the screen.", required: false },
+        Check { name: "Screenshots", ok: "The compositor lets bfazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "This compositor doesn't let bfazai take screenshots" }, fix: "Use a compositor with wlr-screencopy, such as niri or sway." },
+        Check { name: "Input", ok: "The compositor lets bfazai click and type", problem: if why != "" { why.clone() } else if o.input { "" } else { "This compositor doesn't let bfazai send input" }, fix: "Use a compositor with virtual pointer and keyboard, such as niri or sway." },
+        Check { name: "Windows", ok: "niri lists and focuses windows", problem: if bfazai.niri.available() { "" } else { "Window titles and focus need niri" }, fix: "Optional: without it Claude finds windows by looking at the screen.", required: false },
     ]
 }
 
 /// Prints the report; answers how many required things fail.
-pub fn run() -> u64 needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail, std.sys.IoError } {
-    let settings: fazai.config.Settings = fazai.config.load()?
+pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let settings: bfazai.config.Settings = bfazai.config.load()?
     let all: Vec<Check> = [
         claude(),
-        Check { name: "Hex", ok: "Hex is running", problem: fazai.hex.problem(), fix: "Install Hex and run hex start. Without it, use fazai ctl ask." },
+        Check { name: "Hex", ok: "Hex is running", problem: bfazai.hex.problem(), fix: "Install Hex and run hex start. Without it, use bfazai ctl ask." },
         takeover(settings.need_takeover),
     ]
     for c in desktop() { all.push(c.clone()) }
@@ -100,7 +100,7 @@ pub fn run() -> u64 needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail, st
 }
 
 fn report(all: Vec<Check>, failed: u64) -> str {
-    let s: str = "fazai doctor\n\n"
+    let s: str = "bfazai doctor\n\n"
     for c in all {
         let mark: str = if c.problem == "" { "ok  " } else if c.required { "fail" } else { "warn" }
         let pad: str = c.name.clone()
@@ -108,6 +108,6 @@ fn report(all: Vec<Check>, failed: u64) -> str {
         s.push("  $mark  $pad ${if c.problem == "" { c.ok } else { c.problem }}\n")
         if c.problem != "" && c.fix != "" { s.push("        ${"              "} ${c.fix}\n") }
     }
-    s.push(if failed == 0 { "\nEverything fazai needs is working.\n" } else if failed == 1 { "\n1 problem to fix.\n" } else { "\n$failed problems to fix.\n" })
+    s.push(if failed == 0 { "\nEverything bfazai needs is working.\n" } else if failed == 1 { "\n1 problem to fix.\n" } else { "\n$failed problems to fix.\n" })
     s
 }
