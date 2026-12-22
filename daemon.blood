@@ -27,6 +27,7 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
             let t: str = text(r.params, "Text").trim()
             if t == "" { error = "ask: empty text" } else if b.state().busy() { error = "ask: a turn is running (bfazai ctl cancel stops it)" } else { b.ask(t) }
         },
+        "ctl.type" => error = compose(mut b),
         "ctl.cancel" => b.cancel(),
         "ctl.resume" => b.resume(),
         "ctl.new" => b.new_conversation(),
@@ -56,6 +57,11 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
     .Some(Asked { result, error })
 }
 
+fn compose(mut b: bfazai.brain.Brain) -> str {
+    if b.state().busy() { return "type: a turn is running (bfazai ctl cancel stops it)" }
+    if b.hud.compose() { "" } else { "type: there is no capsule or no keyboard to type with; use `bfazai ctl ask <text>`" }
+}
+
 fn talk(mut b: bfazai.brain.Brain, action: str) -> str needs { bfazai.sys.Sys, std.sys.Host } {
     match action {
         "start" => b.listen(),
@@ -83,6 +89,10 @@ fn yolo(mut b: bfazai.brain.Brain, mode: str) -> str needs { bfazai.sys.Sys, std
 fn choose(mut b: bfazai.brain.Brain, a: bfazai.tray.Action) needs { bfazai.sys.Sys, std.sys.Host } {
     match a {
         .Talk => { let _ = talk(mut b, "") },
+        .Type => {
+            let why: str = compose(mut b)
+            if why != "" { b.notice(why) }
+        },
         .New => b.new_conversation(),
         .Show => b.hud.reveal(std.sys.Clock.now()),
         .Yolo => { let _ = yolo(mut b, "toggle") catch { bfazai.Fail { msg } => { b.notice(msg); "" } } },

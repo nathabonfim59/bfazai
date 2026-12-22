@@ -107,3 +107,23 @@ test "a missing program is an error that names it" {
         assert msg == "start /no/such: no such file or directory"
     }
 }
+
+test "a descriptor travels over a socket" {
+    provide { Sys } {
+        let (a, b) = socket_pair() catch { e => { assert e.text() == ""; return } }
+        let into: std.bytes.Bytes = std.bytes.Bytes.new()
+        let fds: Vec<i32> = []
+        assert recv_fds(b, mut into, 4096, mut fds) == .Empty
+        let file: i32 = memfd("x", 0) catch { e => { assert e.text() == ""; return } }
+        pwrite_all(file, std.bytes.of_str("hello"), 0) catch { e => { assert e.text() == ""; return } }
+        let sent: u64 = send_fds(a, std.bytes.of_str("abc"), [file]) catch { e => { assert e.text() == ""; 0 } }
+        assert sent == 3
+        assert recv_fds(b, mut into, 4096, mut fds) == .Data(3)
+        assert into.len() == 3 && fds.len() == 1
+        let back: std.bytes.Bytes = pread_all(fds[0], 5) catch { e => { assert e.text() == ""; return } }
+        assert std.text.from_utf8_lossy(back.view_of()) == "hello"
+        for fd in [a, file, fds[0]] { close(fd) }
+        assert recv_fds(b, mut into, 4096, mut fds) == .Closed
+        close(b)
+    }
+}

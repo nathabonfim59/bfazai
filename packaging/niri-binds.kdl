@@ -10,8 +10,11 @@
 // niri-native way.
 Mod+Alt+Space hotkey-overlay-title="bfazai: talk" { spawn "bfazai" "ctl" "talk"; }
 
+// Type a request into the capsule; Enter sends it, Esc closes.
+Mod+Alt+Return hotkey-overlay-title="bfazai: type" { spawn "bfazai" "ctl" "type"; }
+
 // Show the capsule again after it went away.
-Mod+Alt+Return hotkey-overlay-title="bfazai: show" { spawn "bfazai" "ctl" "show" "hud"; }
+// Mod+Alt+H hotkey-overlay-title="bfazai: show" { spawn "bfazai" "ctl" "show" "hud"; }
 
 // Continue after you took over the mouse or keyboard.
 // Mod+Alt+R hotkey-overlay-title="bfazai: resume" { spawn "bfazai" "ctl" "resume"; }

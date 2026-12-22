@@ -958,6 +958,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
             .Resume => b.resume(),
         }
     }
+    if b.hud.take_typed() is .Some(t) { b.ask(t) }
     hear(mut b, now)
     hear_claude(mut b, now)
     finish_resume(mut b)

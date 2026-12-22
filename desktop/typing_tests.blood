@@ -1,0 +1,99 @@
+namespace bfazai.typing
+
+const MAP: str = """
+xkb_keymap {
+xkb_keycodes "x" {
+ minimum = 8;
+ <AD03> = 26;
+ <AC11> = 48;
+ <AC10> = 47;
+ <AB03> = 54;
+ <KP7> = 79;
+ <SPCE> = 65;
+ <BKSP> = 22;
+ <CYR> = 90;
+ <FK01> = 67;
+ <NUM> = 100;
+ <DED> = 101;
+ <EUR> = 102;
+ <PAD> = 103;
+ <LOW> = 104;
+};
+xkb_symbols "x" {
+ key <AD03> { [ e, E, degree, U20AC ] };
+ key <AC10> { [ ccedilla, Ccedilla ] };
+ key <AC11> { [ dead_acute, dead_diaeresis ] };
+ key <AB03> { [ c, C ] };
+ key <KP7> { [ KP_Home, KP_7 ] };
+ key <SPCE> { [ space ] };
+ key <BKSP> { [ BackSpace ] };
+ key <CYR> { symbols[1]= [ a, A ], symbols[2]= [ Cyrillic_ef, Cyrillic_EF ], actions[1]= [ NoAction(), NoAction() ] };
+ key <DED> { [ 0xfe51, 0xfe57 ] };
+ key <EUR> { [ 0x20ac, 0x6c6, 0xe9 ] };
+ key <PAD> { [ 0xff95, 0xffb7 ] };
+ key <LOW> { [ 0xe9, 0xc9 ] };
+ key <NUM> { [ 0x41, 0x10020ac, 0xff0d ] };
+ key <FK01> {
+  type= "CTRL+ALT",
+  symbols[1]= [ F1, F1 ]
+ };
+};
+};
+"""
+
+fn board() -> Keyboard {
+    let k: Keyboard = keyboard(false)
+    k.load(MAP)
+    k
+}
+
+fn said(mut k: Keyboard, code: u32, mods: u32) -> str {
+    k.modifiers(mods, k.group)
+    if k.press(code) is .Text(t) { t } else { "" }
+}
+
+test "shift, caps lock and AltGr pick the right symbol" {
+    let k: Keyboard = board()
+    assert said(mut k, 18, 0) == "e" && said(mut k, 18, SHIFT) == "E"
+    assert said(mut k, 18, LOCK) == "E" && said(mut k, 18, LOCK | SHIFT) == "e"
+    assert said(mut k, 18, THIRD) == "°" && said(mut k, 18, THIRD | SHIFT) == "€"
+    assert said(mut k, 39, LOCK) == "Ç"
+    assert said(mut k, 71, NUM) == "7" && said(mut k, 71, 0) == ""
+    assert said(mut k, 18, ALT) == "" && said(mut k, 59, 0) == "" && said(mut k, 200, 0) == ""
+}
+
+test "symbols written as numbers" {
+    let k: Keyboard = board()
+    assert said(mut k, 92, 0) == "A" && said(mut k, 92, SHIFT) == "€"
+    assert said(mut k, 93, 0) == "" && said(mut k, 18, 0) == "é"
+    assert said(mut k, 94, 0) == "€" && said(mut k, 94, SHIFT) == "ф"
+    assert said(mut k, 95, 0) == "" && said(mut k, 95, NUM) == "7"
+    assert said(mut k, 96, LOCK) == "É" && said(mut k, 96, LOCK | SHIFT) == "é"
+    k.modifiers(THIRD, 0)
+    assert k.press(92) is .Enter
+}
+
+test "a second layout" {
+    let k: Keyboard = board()
+    k.modifiers(0, 1)
+    assert k.press(82) is .Text(t) && t == "ф"
+}
+
+test "accents combine with the next letter" {
+    let k: Keyboard = board()
+    assert said(mut k, 40, 0) == "" && said(mut k, 18, 0) == "é"
+    assert said(mut k, 40, SHIFT) == "" && said(mut k, 18, SHIFT) == "Ë"
+    assert said(mut k, 40, 0) == "" && said(mut k, 57, 0) == "´"
+    assert said(mut k, 40, 0) == "" && said(mut k, 40, 0) == "´" && said(mut k, 18, 0) == "e"
+    assert said(mut k, 40, 0) == "" && said(mut k, 46, 0) == "ć"
+    k.cedilla = true
+    assert said(mut k, 40, 0) == "" && said(mut k, 46, 0) == "ç"
+}
+
+test "erasing keeps whole characters" {
+    let s: str = "olá mundo é"
+    assert edit(mut s, .Backspace, 100) && s == "olá mundo "
+    assert edit(mut s, .EraseWord, 100) && s == "olá "
+    assert !edit(mut s, .Enter, 100) && edit(mut s, .Text("abc"), 7) && s == "olá "
+    assert edit(mut s, .EraseAll, 100) && s == "" && edit(mut s, .Backspace, 9)
+}

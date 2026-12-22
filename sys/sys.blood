@@ -87,6 +87,7 @@ pub extern service Sys {
     fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
     fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
     fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
+    fn recvmsg(fd: i32, mut msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "recvmsg";
     fn memfd_create(@ptr name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
     fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
     fn pipe2(mut fds: FdPair, flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
@@ -279,6 +280,44 @@ pub fn send_fds(sock: i32, bytes: [u8], fds: Vec<i32>) -> u64 needs { Sys } fail
         .Ok(n) => n.to_u64(),
         .Err(code) => if code == EAGAIN || code == EINTR { 0 } else { fail SysError { code, what: "send" } },
     }
+}
+
+/// Like `read_some` on a unix socket, keeping the descriptors that came along in `fds`.
+pub fn recv_fds(sock: i32, mut into: std.bytes.Bytes, max: u64, mut fds: Vec<i32>) -> Got needs { Sys } {
+    let data: std.bytes.Bytes = std.bytes.Bytes.zeroed(max)
+    let control: std.bytes.Bytes = std.bytes.Bytes.zeroed(256)
+    let iov: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_word(mut iov, Sys.addr_of(mut data.slice_mut(0, max), NUL, 0))
+    push_word(mut iov, max)
+    let msg: MsgHdr = MsgHdr {
+        name: 0, namelen: 0, pad0: 0,
+        iov: Sys.addr_of(mut iov.slice_mut(0, 16), NUL, 0),
+        iovlen: 1,
+        control: Sys.addr_of(mut control.slice_mut(0, 256), NUL, 0),
+        controllen: 256,
+        flags: 0, pad1: 0,
+    }
+    // MSG_CMSG_CLOEXEC, MSG_DONTWAIT.
+    let r: Result<i64, i32> = try { Result.Ok(Sys.recvmsg(sock, mut msg, 0x40000040)?) } catch { std.os.Errno { code } => Result.Err(code) }
+    // The buffers the header points into must outlive the call.
+    if data.len() + iov.len() + control.len() == 0 { return .Empty }
+    let n: u64 = match r {
+        .Ok(got) => got.to_u64(),
+        .Err(code) => return if code == EAGAIN || code == EINTR { .Empty } else { .Closed },
+    }
+    let c: [u8] = control.view_of()
+    let at: u64 = 0
+    while at + 16 <= msg.controllen && at + 16 <= 256 {
+        let len: u64 = std.bytes.load_u64_le(c, at)
+        if len < 16 || at + len > 256 { break }
+        if std.bytes.load_u32_le(c, at + 8) == 1 && std.bytes.load_u32_le(c, at + 12) == 1 {
+            for i in 0..(len - 16) / 4 { fds.push(std.bytes.load_u32_le(c, at + 16 + 4 * i).to_i32()) }
+        }
+        at += (len + 7) / 8 * 8
+    }
+    if n == 0 { return .Closed }
+    into.push_bytes(data.view_range(0, n))
+    .Data(n)
 }
 
 /// Whether `path` is on tmpfs or ramfs.

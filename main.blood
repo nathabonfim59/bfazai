@@ -6,6 +6,7 @@ usage: bfazai [command]
   daemon [--demo] [--headless]  run the daemon (the default); --demo plays a script, --headless prints events
   ctl talk          start listening, or stop and send if listening (bind to a key)
   ctl talk start|stop|cancel
+  ctl type          type a request into the capsule (bind to a key)
   ctl ask <text>    send a typed request
   ctl cancel        stop the current turn
   ctl resume        continue after a pause
@@ -92,7 +93,7 @@ fn ctl(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.
         "yolo" => "{\"Mode\":${std.json.encode(rest)}}",
         _ => "null",
     }
-    if !["talk", "ask", "show", "yolo", "cancel", "resume", "new", "approve", "deny", "status"].any({ k => k == what }) {
+    if !["talk", "type", "ask", "show", "yolo", "cancel", "resume", "new", "approve", "deny", "status"].any({ k => k == what }) {
         fail Fail { msg: "unknown ctl command ${quote(what)}\n\n$USAGE" }
     }
     let got: std.json.Value = bfazai.ipc.call("ctl.$what", params, 5000)?

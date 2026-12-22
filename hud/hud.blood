@@ -7,6 +7,7 @@ const FRAME: u64 = 33_000_000
 /// How long the compositor may take to take the capsule away before a screenshot.
 const SETTLE: u64 = 400_000_000
 const MARGIN: i32 = 12
+const ENTRY_MAX: u64 = 8000
 const RING: f64 = 28.0
 /// Room around an annotation's box for its strokes.
 const ROOM: f64 = 12.0
@@ -52,6 +53,16 @@ pub struct Hud {
     shell: u32 = 0
     seat: u32 = 0
     pointer: u32 = 0
+    keyboard: u32 = 0
+    keys: bfazai.typing.Keyboard
+    /// The capsule has the keyboard.
+    focused: bool = false
+    /// The key held down and when it types again; the wait and pace are the compositor's.
+    held: Option<u32> = .None
+    again: u64 = 0
+    wait: u64 = 600_000_000
+    pace: u64 = 40_000_000
+    typed: Option<str> = .None
     shapes: u32 = 0
     shape: u32 = 0
     xdg: u32 = 0
@@ -78,12 +89,14 @@ pub struct Hud {
     now: u64 = 0
 }
 
-pub fn none() -> Hud { Hud { conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new() } }
+pub fn none() -> Hud { Hud { conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new(), keys: bfazai.typing.keyboard(false) } }
 
 /// Connects to the compositor. Without layer-shell or a font there is no capsule, and stderr says so.
 pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
     let h: Hud = none()
     h.bottom = bottom
+    let lang: str = std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_CTYPE") ?? std.sys.Env.var("LANG") ?? ""
+    h.keys = bfazai.typing.keyboard(lang.starts_with("pt"))
     let why: str = try { h.connect()?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" {
         std.sys.Stdio.eprintln("bfazai: no capsule: $why")
@@ -129,7 +142,7 @@ fn Hud.global(mut h: Hud, name: u32, iface: str, version: u32) {
         "wl_shm" => h.shm = h.bind(name, iface, 1),
         "zwlr_layer_shell_v1" => h.shell = h.bind(name, iface, 1),
         "wp_cursor_shape_manager_v1" => h.shapes = h.bind(name, iface, 1),
-        "wl_seat" => if h.seat == 0 { h.seat = h.bind(name, iface, 1) },
+        "wl_seat" => if h.seat == 0 { h.seat = h.bind(name, iface, std.num.min(version, 4)) },
         "zxdg_output_manager_v1" => h.xdg = h.bind(name, iface, std.num.min(version, 3)),
         "wl_output" => {
             let obj: u32 = h.bind(name, iface, std.num.min(version, 4))
@@ -146,7 +159,7 @@ fn Hud.global(mut h: Hud, name: u32, iface: str, version: u32) {
     }
 }
 
-fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) {
+fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) needs { bfazai.sys.Sys } {
     if m.obj == h.registry {
         if m.op == 0 {
             let name: u32 = m.u32()
@@ -159,7 +172,15 @@ fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) {
         return
     }
     if m.obj == h.seat && m.op == 0 {
-        let has: bool = m.u32() & 1 != 0
+        let caps: u32 = m.u32()
+        let has: bool = caps & 1 != 0
+        if caps & 2 == 0 {
+            h.keyboard = 0
+            h.held = .None
+        } else if h.keyboard == 0 {
+            h.keyboard = h.conn.new_id()
+            h.conn.send(h.seat, 1, bfazai.wl.args().u32(h.keyboard))
+        }
         // A pointer from before the last mouse went away stays silent when another comes.
         if !has {
             h.pointer = 0
@@ -180,6 +201,10 @@ fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) {
         h.pointed(mut m)
         return
     }
+    if m.obj == h.keyboard && h.keyboard != 0 {
+        h.key_event(mut m)
+        return
+    }
     if h.buffers.contains(m.obj) {
         // Released: the compositor has its own copy or is done with it.
         h.conn.send(m.obj, 0, bfazai.wl.args())
@@ -198,6 +223,70 @@ fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) {
     // The output it was on is gone; `pump` puts the capsule on another.
     h.capsule.retain { p => p.layer != 0 }
     h.panes.retain { p => p.layer != 0 }
+}
+
+fn Hud.key_event(mut h: Hud, mut m: bfazai.wl.Msg) needs { bfazai.sys.Sys } {
+    match m.op {
+        0 => {
+            let _ = m.u32()
+            h.keys.read(h.conn.take_fd(), m.u32())
+        },
+        2 => h.held = .None,
+        3 => {
+            let _ = m.u32()
+            let _ = m.u32()
+            let code: u32 = m.u32()
+            if m.u32() == 1 {
+                h.held = .Some(code)
+                h.again = h.now + h.wait
+                h.key(code)
+            } else if h.held == .Some(code) { h.held = .None }
+        },
+        4 => {
+            let _ = m.u32()
+            let mods: u32 = m.u32() | m.u32() | m.u32()
+            h.keys.modifiers(mods, m.u32())
+        },
+        5 => {
+            let rate: i32 = m.i32()
+            h.pace = if rate > 0 { 1_000_000_000 / rate.to_u64() } else { 0 }
+            h.wait = std.num.max(m.i32(), 1).to_u64() * bfazai.MS
+        },
+        _ => {},
+    }
+}
+
+fn Hud.key(mut h: Hud, code: u32) {
+    let k: bfazai.typing.Key = h.keys.press(code)
+    let .Some(e) = h.view.entry.clone() else { return }
+    match k {
+        .Enter => if e.trim() != "" {
+            h.typed = .Some(e.trim())
+            h.view.dismiss()
+        },
+        .Escape => h.view.dismiss(),
+        _ => {
+            let s: str = e
+            if !bfazai.typing.edit(mut s, k, ENTRY_MAX) { return }
+            h.view.entry = .Some(s)
+        },
+    }
+    h.touch()
+}
+
+/// Opens the capsule for a typed request; false when it can't take the keyboard.
+pub fn Hud.compose(mut h: Hud) -> bool {
+    if !h.on || h.keyboard == 0 { return false }
+    if h.view.entry is .None { h.view.entry = .Some("") }
+    h.touch()
+    true
+}
+
+/// The request that was typed, once.
+pub fn Hud.take_typed(mut h: Hud) -> Option<str> {
+    let t: Option<str> = h.typed.clone()
+    h.typed = .None
+    t
 }
 
 fn configured(mut c: bfazai.wl.Conn, mut p: Pane, mut m: bfazai.wl.Msg) {
@@ -417,6 +506,8 @@ fn Hud.drop_capsule(mut h: Hud) {
     h.capsule.clear()
     h.buttons.clear()
     h.over = false
+    h.focused = false
+    h.held = .None
 }
 
 fn Hud.wait_done(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } { h.round() catch { bfazai.Fail { msg } => h.lost(msg) } }
@@ -465,6 +556,7 @@ pub fn Hud.due(h: Hud) -> u64 {
     if !h.on { return 0 }
     if h.queued { return 1 }
     let at: u64 = h.view.due()
+    if h.held is .Some(_) && h.pace != 0 && h.view.entry is .Some(_) && (at == 0 || h.again < at) { at = h.again }
     for p in h.panes {
         let t: u64 = if p.note is .Some(n) { n.until } else if p.born == 0 { 0 } else { h.now + FRAME }
         if t != 0 && (at == 0 || t < at) { at = t }
@@ -492,6 +584,10 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fai
         h.event(mut e)
     }
     h.conn.check()?
+    if h.held is .Some(code) && h.pace != 0 && h.view.entry is .Some(_) && now >= h.again {
+        h.again = now + h.pace
+        h.key(code)
+    }
     if h.view.tick(now) { h.touch() }
     if h.view.visible() && h.capsule.is_empty() && !h.hidden {
         let scale: i32 = 1
@@ -501,6 +597,13 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fai
         h.capsule.push(p)
     }
     if !h.view.visible() && !h.capsule.is_empty() { h.drop_capsule() }
+    let typing: bool = h.view.entry is .Some(_)
+    if !h.capsule.is_empty() && typing != h.focused {
+        // All keys while something is being typed, none otherwise.
+        h.focused = typing
+        h.conn.send(h.capsule[0].layer, 4, bfazai.wl.args().u32(if typing { 1 } else { 0 }))
+        h.conn.send(h.capsule[0].surface, 6, bfazai.wl.args())
+    }
     if !h.capsule.is_empty() && h.capsule[0].ready && h.capsule[0].dirty { h.draw_capsule()? }
     h.draw_panes(now)?
     h.queued = false

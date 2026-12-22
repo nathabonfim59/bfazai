@@ -1,0 +1,282 @@
+/// Turns key presses into text with the keymap the compositor hands out, including AltGr, Caps Lock,
+/// the keypad and accent keys.
+namespace bfazai.typing
+
+const SHIFT: u32 = 1
+const LOCK: u32 = 2
+const CONTROL: u32 = 4
+const ALT: u32 = 8
+const NUM: u32 = 16
+const SUPER: u32 = 64
+/// AltGr: Mod5 in every layout xkeyboard-config ships.
+const THIRD: u32 = 128
+const MAX_KEYMAP: u64 = 4_000_000
+
+pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, Up, Down, PageUp, PageDown, Home, End }
+
+struct Keyboard {
+    /// The symbol names on each key, by evdev code: one list for each layout, one name for each level.
+    keys: Map<u32, Vec<Vec<str>>>
+    symbols: Map<str, u32>
+    numbered: Map<u32, str>
+    mods: u32 = 0
+    group: u32 = 0
+    /// The accent key waiting for its letter.
+    accent: str = ""
+    /// Whether ' and c make ç, as in Portuguese, and not ć.
+    cedilla: bool = false
+}
+
+pub fn keyboard(cedilla: bool) -> Keyboard {
+    let symbols: Map<str, u32> = Map.new()
+    let name: str = ""
+    for w in SYMBOLS.replace("\n", " ").split(" ") {
+        if w == "" { continue }
+        if name == "" { name = w.clone() } else {
+            symbols.insert(name.clone(), (std.num.parse_u64_radix(w, 16) ?? 0).to_u32())
+            name = ""
+        }
+    }
+    let numbered: Map<u32, str> = Map.new()
+    let code: u32 = 0
+    for w in NUMBERED.replace("\n", " ").split(" ") {
+        if w == "" { continue }
+        let v: u32 = (std.num.parse_u64_radix(w, 16) ?? 0).to_u32()
+        if code == 0 { code = v } else {
+            numbered.insert(code, "U${std.text.fmt_hex_u64_upper(v.to_u64(), 4)}")
+            code = 0
+        }
+    }
+    Keyboard { keys: Map.new(), symbols, numbered, cedilla }
+}
+
+fn between(s: str, open: str, close: str) -> str {
+    let a: u64 = s.find(open) catch { NotFound { .. } => return "" }
+    let b: u64 = s.find_from(close, a + open.len()) catch { NotFound { .. } => return "" }
+    s[a + open.len()..b].clone()
+}
+
+/// The part of a keymap from `head` to the end of its block.
+fn section(map: str, head: str) -> str {
+    let a: u64 = map.find(head) catch { NotFound { .. } => return "" }
+    let b: u64 = map.find_from("\n};", a) catch { NotFound { .. } => map.len() }
+    map[a..b].clone()
+}
+
+/// The name of a symbol, which newer versions of libxkbcommon write as a number.
+fn Keyboard.plain(k: Keyboard, n: str) -> str {
+    if !n.starts_with("0x") || n.len() > 9 { return n.clone() }
+    let v: u32 = (std.num.parse_u64_radix(n[2..n.len()], 16) ?? 0).to_u32()
+    match v {
+        0xff08 => "BackSpace",
+        0xff09 => "Tab",
+        0xff0d => "Return",
+        0xff1b => "Escape",
+        0xff50 => "Home",
+        0xff52 => "Up",
+        0xff54 => "Down",
+        0xff55 => "Prior",
+        0xff56 => "Next",
+        0xff57 => "End",
+        0xff8d => "KP_Enter",
+        0xff80 => "space",
+        0xffff => "Delete",
+        // Latin-1 stands for itself, and everything else in Unicode has 0x1000000 added.
+        _ => if v > 32 && v < 127 { std.text.from_scalar(v) } else if v < 0x100 { "U${std.text.fmt_hex_u64_upper(v.to_u64(), 4)}" } else if v > 0x1000000 && v <= 0x110ffff { "U${std.text.fmt_hex_u64_upper((v - 0x1000000).to_u64(), 4)}" } else {
+            for a in ACCENTS { if a.code == v { return "dead_${a.name}" } }
+            if v >= 0xffb0 && v <= 0xffb9 { return "KP_${v - 0xffb0}" }
+            if v >= 0xffaa && v <= 0xffaf { return ["KP_Multiply", "KP_Add", "KP_Separator", "KP_Subtract", "KP_Decimal", "KP_Divide"][(v - 0xffaa).to_u64()].clone() }
+            // The other half of the keypad, which types nothing.
+            if v >= 0xff95 && v <= 0xff9f { return "KP_Home" }
+            k.numbered.lookup(v) ?? n.clone()
+        },
+    }
+}
+
+/// The symbol lists of one `key` statement.
+fn Keyboard.lists(k: Keyboard, body: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let at: u64 = 0
+    let kind: str = ""
+    loop {
+        let a: u64 = body.find_from("[", at) catch { NotFound { .. } => break }
+        let b: u64 = body.find_from("]", a) catch { NotFound { .. } => break }
+        let before: str = body[at..a].trim()
+        at = b + 1
+        // `symbols[1]= [ ... ]`: the first bracket only counts the layouts.
+        for k in ["symbols", "actions", "type"] { if before.ends_with(k) { kind = k.clone() } }
+        if before.ends_with("symbols") || before.ends_with("actions") || before.ends_with("type") { continue }
+        if kind != "actions" {
+            let names: Vec<str> = []
+            let inside: str = body[a + 1..b].clone()
+            for n in inside.split(",") { names.push(k.plain(n.trim())) }
+            out.push(names)
+        }
+        kind = ""
+    }
+    out
+}
+
+/// Reads a keymap in the text format compositors send.
+pub fn Keyboard.load(mut k: Keyboard, map: str) {
+    k.keys = Map.new()
+    k.accent = ""
+    let codes: Map<str, u32> = Map.new()
+    for l in section(map, "xkb_keycodes").lines() {
+        let name: str = between(l, "<", ">")
+        let n: u64 = std.num.parse_u64(between(l, "=", ";").trim()) catch { _ => continue }
+        if name != "" && n >= 8 && n < 1024 { codes.insert(name, n.to_u32() - 8) }
+    }
+    let symbols: str = section(map, "xkb_symbols")
+    let at: u64 = 0
+    loop {
+        let a: u64 = symbols.find_from("key <", at) catch { NotFound { .. } => break }
+        let b: u64 = symbols.find_from("};", a) catch { NotFound { .. } => break }
+        let one: str = symbols[a..b].clone()
+        if codes.lookup(between(one, "<", ">")) is .Some(code) { k.keys.insert(code, k.lists(one)) }
+        at = b
+    }
+}
+
+/// Takes the keymap from the descriptor of a `keymap` event.
+pub fn Keyboard.read(mut k: Keyboard, fd: i32, size: u32) needs { bfazai.sys.Sys } {
+    if fd < 0 { return }
+    if size.to_u64() <= MAX_KEYMAP {
+        let raw: std.bytes.Bytes = bfazai.sys.pread_all(fd, size.to_u64()) catch { _ => std.bytes.Bytes.new() }
+        k.load(std.text.from_utf8_lossy(raw.view_of()))
+    }
+    bfazai.sys.close(fd)
+}
+
+pub fn Keyboard.modifiers(mut k: Keyboard, mods: u32, group: u32) {
+    k.mods = mods
+    k.group = group
+}
+
+/// Whether these are a small letter and its capital.
+fn cased(small: str, big: str) -> bool {
+    let a: u32 = 0
+    let b: u32 = 0
+    for c in small.chars() {
+        let u: u32 = c
+        a = u
+    }
+    for c in big.chars() {
+        let u: u32 = c
+        b = u
+    }
+    if a < 0x80 { return a >= 'a' && a <= 'z' && b + 32 == a }
+    // Latin-1, Greek and Cyrillic lie 32 apart, the other Cyrillic letters 80, the rest of Latin 1.
+    b >= 0x80 && (b + 32 == a || (a >= 0x450 && a < 0x460 && b + 80 == a) || (a > 0x100 && a < 0x250 && b + 1 == a))
+}
+
+/// The name of the symbol a key gives right now.
+fn Keyboard.symbol(k: Keyboard, code: u32) -> str {
+    let groups: Vec<Vec<str>> = k.keys.lookup(code) ?? []
+    if groups.is_empty() { return "" }
+    let names: Vec<str> = groups[k.group.to_u64() % groups.len()].clone()
+    if names.is_empty() { return "" }
+    let shift: bool = k.mods & SHIFT != 0
+    if names.len() >= 2 && names[0].starts_with("KP_") && names[1].starts_with("KP_") {
+        let digit: u64 = if shift != (k.mods & NUM != 0) { 1 } else { 0 }
+        return names[digit].clone()
+    }
+    let level: u64 = if k.mods & THIRD != 0 && names.len() > 2 { 2 } else { 0 }
+    if level + 1 < names.len() {
+        let letter: bool = cased(k.char_of(names[level]), k.char_of(names[level + 1]))
+        if shift != (letter && k.mods & LOCK != 0) { level += 1 }
+    }
+    names[level].clone()
+}
+
+fn Keyboard.char_of(k: Keyboard, name: str) -> str {
+    if name.len() == 1 { return name.clone() }
+    let c: u32 = k.symbols.lookup(name) ?? 0
+    let hex: str = if name.starts_with("U") { name[1..name.len()].clone() } else { "" }
+    if c == 0 && hex != "" { c = (std.num.parse_u64_radix(hex, 16) ?? 0).to_u32() }
+    if c < 32 || c == 127 || c > 0x10ffff || (c >= 0xd800 && c < 0xe000) { "" } else { std.text.from_scalar(c) }
+}
+
+fn accent_of(name: str) -> Option<Accent> {
+    for a in ACCENTS { if name == "dead_${a.name}" { return .Some(a.clone()) } }
+    .None
+}
+
+/// `c` with the waiting accent on it, or the two after each other when they don't combine.
+fn Keyboard.join(k: Keyboard, a: Accent, c: str) -> str {
+    if c == " " || c == a.alone { return a.alone.clone() }
+    if k.cedilla && a.name == "acute" {
+        if c == "c" { return "ç" }
+        if c == "C" { return "Ç" }
+    }
+    let hit: bool = false
+    let odd: bool = false
+    for u in a.pairs.chars() {
+        let one: str = std.text.from_scalar(u)
+        if hit { return one }
+        if !odd && one == c { hit = true }
+        odd = !odd
+    }
+    "${a.alone}$c"
+}
+
+/// What pressing a key means.
+pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
+    let name: str = k.symbol(code)
+    let control: bool = k.mods & CONTROL != 0
+    match name {
+        "Return" => return .Enter,
+        "KP_Enter" => return .Enter,
+        "Escape" => {
+            k.accent = ""
+            return .Escape
+        },
+        "BackSpace" => {
+            let waiting: bool = k.accent != ""
+            k.accent = ""
+            return if waiting { .Nothing } else if control { .EraseWord } else { .Backspace }
+        },
+        "Tab" => return .Tab,
+        "ISO_Left_Tab" => return .Tab,
+        "Up" => return .Up,
+        "Down" => return .Down,
+        "Prior" => return .PageUp,
+        "Next" => return .PageDown,
+        "Home" => return .Home,
+        "End" => return .End,
+        _ => {},
+    }
+    if control || k.mods & (ALT | SUPER) != 0 {
+        if control && name == "w" { return .EraseWord }
+        if control && name == "u" { return .EraseAll }
+        return .Nothing
+    }
+    let waiting: Option<Accent> = accent_of(k.accent)
+    if name.starts_with("dead_") {
+        let same: bool = k.accent == name
+        k.accent = if same { "" } else { name.clone() }
+        if waiting is .Some(a) && a.alone != "" { return .Text(a.alone.clone()) }
+        return .Nothing
+    }
+    let c: str = k.char_of(name)
+    if c == "" { return .Nothing }
+    k.accent = ""
+    .Text(if waiting is .Some(a) { k.join(a, c) } else { c })
+}
+
+/// Applies an editing key to a line of text; false when the key isn't one.
+pub fn edit(mut s: str, k: Key, max: u64) -> bool {
+    match k {
+        .Text(t) => if s.len() + t.len() <= max { s.push(t) },
+        .Backspace => if s.len() > 0 { s = s[0..s.floor_char_boundary(s.len() - 1)].clone() },
+        .EraseAll => s = "",
+        .EraseWord => {
+            let end: u64 = s.len()
+            while end > 0 && s.byte(end - 1) == ' ' { end -= 1 }
+            while end > 0 && s.byte(end - 1) != ' ' { end -= 1 }
+            s = s[0..end].clone()
+        },
+        _ => return false,
+    }
+    true
+}

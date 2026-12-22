@@ -48,6 +48,8 @@ pub struct View {
     bars: Vec<f64> = []
     unwatched: bool = false
     pub yolo: bool = false
+    /// The request being typed.
+    pub entry: Option<str> = .None
     shown: bool = false
     /// When it goes away by itself, 0 for not.
     hide_at: u64 = 0
@@ -160,7 +162,10 @@ pub fn View.due(v: View) -> u64 {
     at
 }
 
-pub fn View.dismiss(mut v: View) { if !v.state.busy() { v.shown = false } }
+pub fn View.dismiss(mut v: View) {
+    v.entry = .None
+    if !v.state.busy() { v.shown = false }
+}
 
 pub fn View.reveal(mut v: View, now: u64) {
     v.shown = true
@@ -168,7 +173,7 @@ pub fn View.reveal(mut v: View, now: u64) {
 }
 
 /// Whether anything is on screen: a marker stays while nothing asks for approval.
-pub fn View.visible(v: View) -> bool { v.shown || v.yolo }
+pub fn View.visible(v: View) -> bool { v.shown || v.yolo || v.entry is .Some(_) }
 
 /// Whether a click may allow the pending approval yet.
 pub fn View.armed(v: View, now: u64) -> bool { v.asked is .Some(_) && now >= v.asked_at + ARM }
@@ -187,6 +192,7 @@ fn accent(s: bfazai.State) -> u32 {
 }
 
 fn label(v: View) -> str {
+    if v.entry is .Some(_) { return "What should I do?" }
     match v.state {
         .Idle => "bfazai",
         .Listening => "Listening",
@@ -227,6 +233,11 @@ fn tail(move all: Vec<str>, max: u64) -> Vec<str> {
 fn rows(v: View, t: bfazai.paint.Type) -> Vec<Row> {
     let w: f64 = WIDTH - 32.0
     let out: Vec<Row> = []
+    if v.entry is .Some(e) {
+        out.push(.Lines { text: tail(t.wrap("$e|", 14.0, w - 24.0), 8), size: 14.0, color: TEXT, card: true })
+        out.push(.Lines { text: ["Enter sends it, Esc closes"], size: 12.0, color: MUTED, card: false })
+        return out
+    }
     if v.asked is .Some(a) {
         out.push(.Lines { text: t.wrap(a.title, 14.0, w), size: 14.0, color: TEXT, card: false })
         let detail: Vec<str> = t.wrap(a.detail, 13.0, w - 24.0)
@@ -255,7 +266,7 @@ pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, 
     let buttons: Vec<Button> = []
     let marker: str = if v.yolo { "Yolo mode" } else { "" }
     let marker_w: f64 = if v.yolo { t.width(marker, 12.0) + 16.0 } else { 0.0 }
-    if !v.shown {
+    if !v.shown && v.entry is .None {
         let w: f64 = t.width(marker, 12.0) + 48.0
         let box: bfazai.Rect = bfazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - 32.0 } else { 0.0 }, w, h: 32.0 }
         plate(mut c, box)

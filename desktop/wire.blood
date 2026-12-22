@@ -70,10 +70,12 @@ pub struct Conn {
     inbuf: std.bytes.Bytes
     out: std.bytes.Bytes
     pub dead: str
+    /// Descriptors that came with events, oldest first.
+    fds: Vec<i32>
 }
 
 pub fn over(fd: i32) -> Conn {
-    Conn { fd, next: 2, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), dead: "" }
+    Conn { fd, next: 2, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), dead: "", fds: [] }
 }
 
 /// Connects to `$WAYLAND_DISPLAY`.
@@ -94,7 +96,12 @@ pub fn Conn.new_id(mut c: Conn) -> u32 {
     id
 }
 
+/// The descriptor of the event at hand, -1 for none.
+pub fn Conn.take_fd(mut c: Conn) -> i32 { if c.fds.is_empty() { -1 } else { c.fds.remove(0) catch { NotFound { .. } => -1 } } }
+
 pub fn Conn.close(mut c: Conn) needs { bfazai.sys.Sys } {
+    for fd in c.fds { bfazai.sys.close(fd) }
+    c.fds.clear()
     bfazai.sys.close(c.fd)
     c.fd = -1
     if c.dead == "" { c.dead = "closed" }
@@ -170,7 +177,7 @@ pub fn Conn.check(c: Conn) fails { bfazai.Fail } {
 /// Reads what the compositor sent, waiting up to `timeout_ms`. Answers whether anything came.
 pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { bfazai.sys.Sys } {
     if c.fd < 0 || !bfazai.sys.wait_one(c.fd, bfazai.sys.POLLIN, timeout_ms) { return false }
-    match bfazai.sys.read_some(c.fd, mut c.inbuf, 65536) {
+    match bfazai.sys.recv_fds(c.fd, mut c.inbuf, 65536, mut c.fds) {
         .Data(_) => true,
         .Empty => false,
         .Closed => {
