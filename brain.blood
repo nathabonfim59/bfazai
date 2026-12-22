@@ -902,6 +902,16 @@ pub fn Brain.status(b: Brain) -> str {
 
 pub fn Brain.state(b: Brain) -> bfazai.State { b.state }
 
+/// Takes and keeps new settings. A running turn keeps the agent it has.
+pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if s.approvals == .Yolo && b.settings.approvals != .Yolo && b.turn.phase != .None { fail bfazai.Fail { msg: "Wait for the current turn to finish before turning on Yolo" } }
+    bfazai.config.save(s)?
+    b.settings = s.clone()
+    b.tools.overlay = s.show_overlay
+    b.hud.set_bottom(s.hud_edge == "bottom")
+    tell(mut b, .Yolo(s.approvals == .Yolo))
+}
+
 /// Changes the approval mode and keeps it.
 pub fn Brain.set_approvals(mut b: Brain, a: bfazai.config.Approvals) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if a == b.settings.approvals { return }

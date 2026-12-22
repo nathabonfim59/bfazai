@@ -54,7 +54,7 @@ pub fn load() -> Settings needs { std.sys.Host } fails { bfazai.Fail } {
 
 fn wrong(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }
 
-fn parse(raw: str) -> Settings fails { bfazai.Fail } {
+pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     let v: std.json.Value = std.json.Value.parse(raw) catch { std.json.Bad { .. } => fail wrong("not valid JSON") }
     if !(v is .Object { .. }) { fail wrong("settings must be a JSON object") }
     let s: Settings = Settings {}
@@ -103,7 +103,7 @@ fn junk(s: str, space: bool) -> bool {
     false
 }
 
-fn show(s: Settings) -> str {
+pub fn show(s: Settings) -> str {
     let o: bfazai.Obj = bfazai.obj()
     o.text("agent", s.agent)
     o.text("model", s.model)
@@ -176,4 +176,67 @@ fn conversation_json(c: bfazai.Conversation) -> str {
 pub fn archive(c: bfazai.Conversation) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if c.messages.is_empty() { return }
     write_private("${history_dir()}/${c.id}.json", conversation_json(c), HISTORY_MAX)?
+}
+
+/// A saved conversation, to read.
+pub struct Old {
+    pub id: str
+    pub title: str
+    pub updated: i64
+    /// Who (`user`, `assistant` or `step`) and what.
+    pub lines: Vec<(str, str)>
+}
+
+fn good_id(id: str) -> bool {
+    if id == "" || id.len() > 100 { return false }
+    for i in 0..id.len() {
+        let b: u8 = id.byte(i)
+        if !(std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '-') { return false }
+    }
+    true
+}
+
+fn old(raw: str) -> Option<Old> {
+    let v: std.json.Value = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    let when: str = text(v, "updated", "") catch { bfazai.Fail { .. } => "" }
+    let o: Old = Old {
+        id: text(v, "id", "") catch { bfazai.Fail { .. } => "" },
+        title: text(v, "title", "") catch { bfazai.Fail { .. } => "" },
+        updated: try { std.time.parse_rfc3339(when)?.ns } catch { std.Malformed { .. } => 0 },
+        lines: [],
+    }
+    if v.get_view("messages") is .Some(all) {
+        for i in 0..all.len() {
+            let .Some(m) = all.at_view(i) else { continue }
+            let role: str = if m.get_view("role") is .Some(r) { r.as_str() ?? "" } else { "" }
+            let said: str = if m.get_view("text") is .Some(t) { t.as_str() ?? "" } else { "" }
+            if role == "step" && m.get_view("step") is .Some(s) {
+                let status: str = if s.get_view("status") is .Some(x) { x.as_str() ?? "" } else { "" }
+                said = if s.get_view("title") is .Some(x) { x.as_str() ?? "" } else { "" }
+                if status == "failed" || status == "denied" { said = "$said ($status)" }
+            }
+            o.lines.push((role, said))
+        }
+    }
+    .Some(o)
+}
+
+/// The saved conversations, newest first.
+pub fn history(max: u64) -> Vec<Old> needs { std.sys.Host } {
+    let out: Vec<Old> = []
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(history_dir()) catch { std.sys.IoError { .. } => return out }
+    for f in files {
+        if !f.name.ends_with(".json") || f.kind != .File { continue }
+        let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow("${history_dir()}/${f.name}", HISTORY_MAX) catch { _ => continue }
+        if old(std.text.from_utf8_lossy(raw.view_of())) is .Some(o) && f.name == "${o.id}.json" { out.push(o.clone()) }
+    }
+    out.sort_by { a, b => b.updated.cmp(a.updated) }
+    out.truncate(max)
+    out
+}
+
+/// Deletes a saved conversation.
+pub fn forget(id: str) needs { std.sys.Host } fails { bfazai.Fail } {
+    if !good_id(id) { fail wrong("not a conversation: ${bfazai.quote(id)}") }
+    std.sys.Fs.remove("${history_dir()}/$id.json") catch { std.sys.IoError { .. } => fail wrong("can't delete the conversation") }
 }

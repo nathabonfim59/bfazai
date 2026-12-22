@@ -13,6 +13,7 @@ usage: bfazai [command]
   ctl approve|deny  answer the pending approval
   ctl new           start a new conversation
   ctl show hud      show the capsule again
+  window            open the window: conversations, settings and setup
   ctl yolo on|off|toggle  toggle approvals between yolo (ask for nothing) and the default
   ctl status        print the current state as JSON
   mcp               MCP stdio server for Claude (bfazai starts it)
@@ -41,6 +42,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, 
         "ctl" => ctl(rest)?,
         "mcp" => bfazai.mcp.serve()?,
         "browser" => browser(rest)?,
+        "window" => bfazai.window.run()?,
         "a11y-helper" => bfazai.a11y.serve()?,
         "doctor" => {
             let n: u64 = bfazai.doctor.run()?
@@ -85,6 +87,10 @@ fn daemon_options(args: Vec<str>) -> bfazai.daemon.Options fails { Fail } {
 fn ctl(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.sys.IoError } {
     if args.is_empty() { fail Fail { msg: "ctl needs a command\n\n$USAGE" } }
     let what: str = args[0].clone()
+    if what == "show" && args.len() == 2 && args[1] == "window" {
+        bfazai.window.run()?
+        return
+    }
     let rest: str = std.text.join(args.slice(1, args.len()), " ")
     let params: str = match what {
         "talk" => "{\"Action\":${std.json.encode(rest)}}",

@@ -1,0 +1,349 @@
+/// `bfazai window`: an ordinary window for past conversations, settings and setup, in a process of
+/// its own so the daemon never waits for it.
+namespace bfazai.window
+
+const START_W: f64 = 960.0
+const START_H: f64 = 680.0
+const HISTORY: u64 = 500
+
+struct Window {
+    conn: bfazai.wl.Conn
+    registry: u32 = 0
+    compositor: u32 = 0
+    shm: u32 = 0
+    base: u32 = 0
+    decor: u32 = 0
+    seat: u32 = 0
+    pointer: u32 = 0
+    keyboard: u32 = 0
+    shapes: u32 = 0
+    shape: u32 = 0
+    outputs: Map<u32, i32>
+    surface: u32 = 0
+    frame: u32 = 0
+    top: u32 = 0
+    buffers: Set<u32>
+    keys: bfazai.typing.Keyboard
+    held: Option<u32> = .None
+    again: u64 = 0
+    at: bfazai.Point = bfazai.Point { x: 0.0, y: 0.0 }
+    w: f64 = START_W
+    h: f64 = START_H
+    asked_w: i32 = 0
+    asked_h: i32 = 0
+    ready: bool = false
+    dirty: bool = true
+    open: bool = true
+    pages: bfazai.pages.Pages = bfazai.pages.Pages {}
+    letters: bfazai.paint.Type
+    jobs: Vec<bfazai.pages.Job> = []
+    doctor: Vec<bfazai.sys.Child> = []
+    heard: std.bytes.Bytes
+}
+
+fn Window.bind(mut w: Window, name: u32, iface: str, version: u32) -> u32 {
+    let id: u32 = w.conn.new_id()
+    w.conn.send(w.registry, 0, bfazai.wl.args().u32(name).text(iface).u32(version).u32(id))
+    id
+}
+
+fn Window.global(mut w: Window, name: u32, iface: str, version: u32) {
+    match iface {
+        "wl_compositor" => w.compositor = w.bind(name, iface, std.num.min(version, 4)),
+        "wl_shm" => w.shm = w.bind(name, iface, 1),
+        "xdg_wm_base" => w.base = w.bind(name, iface, 1),
+        "zxdg_decoration_manager_v1" => w.decor = w.bind(name, iface, 1),
+        "wp_cursor_shape_manager_v1" => w.shapes = w.bind(name, iface, 1),
+        "wl_seat" => if w.seat == 0 { w.seat = w.bind(name, iface, std.num.min(version, 4)) },
+        "wl_output" => {
+            let o: u32 = w.bind(name, iface, std.num.min(version, 2))
+            w.outputs.insert(o, 1)
+        },
+        _ => {},
+    }
+}
+
+fn Window.scale(w: Window) -> i32 {
+    let s: i32 = 1
+    for o in w.outputs.keys_view() { s = std.num.max(s, w.outputs.lookup(o) ?? 1) }
+    std.num.clamp(s, 1, 4)
+}
+
+fn Window.do(mut w: Window, j: bfazai.pages.Job) {
+    w.dirty = true
+    if j is .Nothing { return }
+    w.jobs.push(j.clone())
+}
+
+fn Window.event(mut w: Window, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sys.Sys } {
+    if w.buffers.contains(m.obj) {
+        w.conn.send(m.obj, 0, bfazai.wl.args())
+        let _ = w.buffers.remove(m.obj)
+        return
+    }
+    if m.obj == w.registry {
+        if m.op == 0 {
+            let name: u32 = m.u32()
+            let iface: str = m.text()
+            w.global(name, iface, m.u32())
+        }
+        return
+    }
+    if m.obj == w.base {
+        if m.op == 0 { w.conn.send(w.base, 3, bfazai.wl.args().u32(m.u32())) }
+        return
+    }
+    if m.obj == w.frame {
+        if m.op == 0 {
+            w.conn.send(w.frame, 4, bfazai.wl.args().u32(m.u32()))
+            if w.asked_w > 0 { w.w = std.num.clamp(w.asked_w, 480, 8000).to_f64() }
+            if w.asked_h > 0 { w.h = std.num.clamp(w.asked_h, 320, 8000).to_f64() }
+            w.ready = true
+            w.dirty = true
+        }
+        return
+    }
+    if m.obj == w.top {
+        if m.op == 0 {
+            w.asked_w = m.i32()
+            w.asked_h = m.i32()
+        }
+        if m.op == 1 { w.open = false }
+        return
+    }
+    if m.obj == w.seat {
+        if m.op == 0 { w.devices(m.u32()) }
+        return
+    }
+    if w.outputs.contains(m.obj) {
+        if m.op == 3 {
+            w.outputs.insert(m.obj, m.i32())
+            w.dirty = true
+        }
+        return
+    }
+    if m.obj == w.pointer { w.pointed(mut m) }
+    if m.obj == w.keyboard { w.typed(mut m, now) }
+}
+
+fn Window.devices(mut w: Window, caps: u32) {
+    if caps & 1 == 0 { w.pointer = 0 } else if w.pointer == 0 {
+        w.pointer = w.conn.new_id()
+        w.conn.send(w.seat, 0, bfazai.wl.args().u32(w.pointer))
+        if w.shapes != 0 {
+            w.shape = w.conn.new_id()
+            w.conn.send(w.shapes, 1, bfazai.wl.args().u32(w.shape).u32(w.pointer))
+        }
+    }
+    if caps & 2 == 0 {
+        w.keyboard = 0
+        w.held = .None
+    } else if w.keyboard == 0 {
+        w.keyboard = w.conn.new_id()
+        w.conn.send(w.seat, 1, bfazai.wl.args().u32(w.keyboard))
+    }
+}
+
+fn Window.pointed(mut w: Window, mut m: bfazai.wl.Msg) {
+    match m.op {
+        0 => {
+            let serial: u32 = m.u32()
+            let _ = m.u32()
+            w.at = bfazai.Point { x: m.fixed(), y: m.fixed() }
+            if w.shape != 0 { w.conn.send(w.shape, 1, bfazai.wl.args().u32(serial).u32(1)) }
+        },
+        2 => {
+            let _ = m.u32()
+            w.at = bfazai.Point { x: m.fixed(), y: m.fixed() }
+        },
+        3 => {
+            let _ = m.u32()
+            let _ = m.u32()
+            let left: bool = m.u32() == bfazai.desk.LEFT
+            if left && m.u32() == 1 { w.do(w.pages.click(w.at)) }
+        },
+        4 => {
+            let _ = m.u32()
+            if m.u32() == 0 {
+                w.pages.wheel(w.at, m.fixed() * 3.0)
+                w.dirty = true
+            }
+        },
+        _ => {},
+    }
+}
+
+fn Window.typed(mut w: Window, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sys.Sys } {
+    match m.op {
+        0 => {
+            let _ = m.u32()
+            w.keys.read(w.conn.take_fd(), m.u32())
+        },
+        2 => w.held = .None,
+        3 => {
+            let _ = m.u32()
+            let _ = m.u32()
+            let code: u32 = m.u32()
+            if m.u32() == 1 {
+                w.held = .Some(code)
+                w.again = now + 500 * bfazai.MS
+                w.press(code)
+            } else if w.held == .Some(code) { w.held = .None }
+        },
+        4 => {
+            let _ = m.u32()
+            let mods: u32 = m.u32() | m.u32() | m.u32()
+            w.keys.modifiers(mods, m.u32())
+        },
+        _ => {},
+    }
+}
+
+fn Window.press(mut w: Window, code: u32) {
+    let k: bfazai.typing.Key = w.keys.press(code)
+    w.do(w.pages.key(k))
+}
+
+fn Window.round(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let id: u32 = w.conn.sync()
+    let end: u64 = std.sys.Clock.now() + 2000 * bfazai.MS
+    loop {
+        let m: bfazai.wl.Msg = w.conn.wait(end)?
+        if m.obj == id { return }
+        w.event(mut m, std.sys.Clock.now())
+    }
+}
+
+fn Window.show(mut w: Window) {
+    w.surface = w.conn.new_id()
+    w.conn.send(w.compositor, 0, bfazai.wl.args().u32(w.surface))
+    w.frame = w.conn.new_id()
+    w.conn.send(w.base, 2, bfazai.wl.args().u32(w.frame).u32(w.surface))
+    w.top = w.conn.new_id()
+    w.conn.send(w.frame, 1, bfazai.wl.args().u32(w.top))
+    w.conn.send(w.top, 2, bfazai.wl.args().text("bfazai"))
+    w.conn.send(w.top, 3, bfazai.wl.args().text("bfazai"))
+    w.conn.send(w.top, 8, bfazai.wl.args().i32(640).i32(400))
+    if w.decor != 0 {
+        // The compositor draws the title bar where it has one.
+        let d: u32 = w.conn.new_id()
+        w.conn.send(w.decor, 1, bfazai.wl.args().u32(d).u32(w.top))
+        w.conn.send(d, 1, bfazai.wl.args().u32(2))
+    }
+    w.conn.send(w.surface, 6, bfazai.wl.args())
+}
+
+fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let s: i32 = w.scale()
+    let c: bfazai.paint.Canvas = w.pages.draw(w.w, w.h, s.to_f64(), mut w.letters, std.sys.Clock.wall().ns)
+    w.conn.send(w.surface, 8, bfazai.wl.args().i32(s))
+    let b: u32 = bfazai.hud.show_picture(mut w.conn, w.shm, w.surface, c)?
+    w.buffers.insert(b)
+    w.dirty = false
+}
+
+// ---- what a click asks for ----
+
+/// Hands the settings to the daemon, or saves them when none runs.
+fn save(s: bfazai.config.Settings) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let up: bool = try { let _ = bfazai.ipc.call("ctl.status", "null", 2000)?; true } catch { bfazai.Fail { .. } => false }
+    try {
+        if up { let _ = bfazai.ipc.call("ctl.settings", "{\"Settings\":${std.json.encode(bfazai.config.show(s))}}", 3000)? } else { bfazai.config.save(s)? }
+        ""
+    } catch { bfazai.Fail { msg } => msg }
+}
+
+fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    w.dirty = true
+    match j {
+        .Nothing => {},
+        .Save => {
+            let why: str = save(w.pages.settings)
+            w.pages.bad = why != ""
+            w.pages.note = if why == "" { "Saved" } else { why.clone() }
+            // What was refused must not look chosen.
+            if why != "" { w.pages.settings = bfazai.config.load() catch { bfazai.Fail { .. } => bfazai.config.Settings {} } }
+        },
+        .Forget(id) => {
+            let why: str = try { bfazai.config.forget(id)?; "" } catch { bfazai.Fail { msg } => msg }
+            w.pages.bad = why != ""
+            w.pages.note = why.clone()
+            if why == "" { w.pages.gone(id) }
+        },
+        .Check => {
+            if !w.doctor.is_empty() { return }
+            let env: Vec<str> = []
+            for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+            w.heard.clear()
+            w.pages.report = []
+            let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe.clone(), "doctor"], env, cwd: "/" }) catch {
+                e => {
+                    w.pages.report = ["Can't run bfazai doctor: ${e.text()}"]
+                    return
+                }
+            }
+            w.pages.checking = true
+            w.doctor.push(c)
+        },
+    }
+}
+
+/// Collects the report of a running `bfazai doctor`.
+fn Window.listen(mut w: Window) needs { bfazai.sys.Sys } {
+    if w.doctor.is_empty() { return }
+    if bfazai.sys.read_some(w.doctor[0].stdout, mut w.heard, 65536) != .Closed { return }
+    let _ = w.doctor[0].try_wait()
+    let _ = w.doctor[0].kill_group()
+    w.doctor[0].close_pipes()
+    let _ = w.doctor[0].try_wait()
+    w.doctor.clear()
+    w.pages.checking = false
+    w.pages.report = std.text.from_utf8_lossy(w.heard.view_of()).lines()
+    w.dirty = true
+}
+
+pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    bfazai.sys.ignore_sigpipe()
+    let exe: str = std.sys.Process.self_path() catch { _ => fail bfazai.Fail { msg: "can't find my own program file" } }
+    let font: Option<bfazai.font.Font> = bfazai.font.load()
+    if font is .None { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
+    let w: Window = Window {
+        conn: bfazai.wl.dial()?, outputs: Map.new(), buffers: Set.new(), heard: std.bytes.Bytes.new(),
+        keys: bfazai.typing.keyboard((std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_CTYPE") ?? std.sys.Env.var("LANG") ?? "").starts_with("pt")),
+        letters: bfazai.paint.letters(move font),
+    }
+    w.registry = w.conn.new_id()
+    w.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(w.registry))
+    w.round()?
+    w.round()?
+    if w.compositor == 0 || w.shm == 0 || w.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
+    w.pages.settings = bfazai.config.load()?
+    w.pages.olds = bfazai.config.history(HISTORY)
+    w.pages.current = try {
+        let s: std.json.Value = bfazai.ipc.call("ctl.status", "null", 1000)?
+        if s.get_view("conversation") is .Some(c) { c.as_str() ?? "" } else { "" }
+    } catch { bfazai.Fail { .. } => "" }
+    w.show()
+    while w.open {
+        w.conn.flush()?
+        let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: w.conn.fd, events: bfazai.sys.POLLIN, revents: 0 }]
+        if !w.doctor.is_empty() { fds.push(bfazai.sys.PollFd { fd: w.doctor[0].stdout, events: bfazai.sys.POLLIN, revents: 0 }) }
+        let _ = bfazai.sys.wait(mut fds, if w.held is .Some(_) { 40 } else { 60000 })
+        let now: u64 = std.sys.Clock.now()
+        let _ = w.conn.fill(0)
+        while w.conn.next() is .Some(m) {
+            let e: bfazai.wl.Msg = m.clone()
+            w.event(mut e, now)
+        }
+        w.conn.check()?
+        if w.held is .Some(code) && now >= w.again {
+            w.again = now + 40 * bfazai.MS
+            w.press(code)
+        }
+        for j in std.mem.take(mut w.jobs) { w.carry_out(j, exe) }
+        w.listen()
+        if w.ready && w.dirty { w.draw()? }
+    }
+    if !w.doctor.is_empty() { let _ = w.doctor[0].kill_group() }
+    w.conn.close()
+}

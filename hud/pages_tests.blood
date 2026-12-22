@@ -1,0 +1,72 @@
+namespace bfazai.pages
+
+fn drawn(mut p: Pages) {
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let _ = p.draw(960.0, 680.0, 1.0, mut t, 0)
+}
+
+fn press(mut p: Pages, what: Do) -> Job {
+    drawn(mut p)
+    for h in p.hits { if h.1 == what { return p.click(bfazai.Point { x: h.0.x + h.0.w / 2.0, y: h.0.y + h.0.h / 2.0 }) } }
+    assert false
+    .Nothing
+}
+
+fn two() -> Pages {
+    let a: bfazai.config.Old = bfazai.config.Old { id: "a", title: "One", updated: 0, lines: [("user", "One"), ("step", "Clicking"), ("assistant", "Done")] }
+    let b: bfazai.config.Old = a.clone()
+    b.id = "b"
+    Pages { olds: [a, b], current: "b" }
+}
+
+test "deleting asks first, and never offers the conversation in use" {
+    let p: Pages = two()
+    assert press(mut p, .Delete) is .Nothing
+    assert press(mut p, .Keep) is .Nothing && !p.sure
+    let _ = press(mut p, .Delete)
+    assert press(mut p, .Sure) is .Forget(id) && id == "a"
+    p.gone("a")
+    assert p.olds.len() == 1 && p.picked == 0
+    drawn(mut p)
+    assert !p.hits.any({ h => h.1 == .Delete })
+    p.gone("b")
+    drawn(mut p)
+}
+
+test "a setting is saved as it is chosen" {
+    let p: Pages = Pages {}
+    let _ = press(mut p, .Tab(1))
+    assert press(mut p, .Set(3, 3)) is .Save && p.settings.approvals == .Yolo
+    assert press(mut p, .Set(5, 0)) is .Save && p.settings.continue_within == 0
+    assert press(mut p, .Set(1, 2)) is .Save && p.settings.model == "sonnet"
+    assert press(mut p, .Edit) is .Nothing
+    assert p.key(.EraseAll) is .Nothing && p.key(.Text("claude-x")) is .Nothing && p.settings.model == "sonnet"
+    assert p.key(.Enter) is .Save && p.settings.model == "claude-x"
+    let _ = press(mut p, .Edit)
+    assert p.key(.Escape) is .Nothing && p.edit is .None && p.settings.model == "claude-x"
+}
+
+test "setup runs its checks when it is first opened" {
+    let p: Pages = Pages {}
+    assert press(mut p, .Tab(2)) is .Check
+    p.report = ["bfazai doctor", "", "  ok    Claude Code    Logged in", "  fail  Hex            Hex isn't running", "                       Install Hex.", "", "1 problem to fix.", "  é"]
+    drawn(mut p)
+    assert press(mut p, .Check) is .Check
+}
+
+test "scrolling stops at the ends" {
+    let p: Pages = two()
+    for _ in 0..60 { p.olds[0].lines.push(("assistant", "word")) }
+    drawn(mut p)
+    p.scroll(-50.0, false)
+    assert p.body_at == 0.0
+    let _ = p.key(.End)
+    assert p.body_at == p.body_end && p.body_end > 0.0
+    p.wheel(bfazai.Point { x: 200.0, y: 100.0 }, 50.0)
+    assert p.list_at == 0.0
+}
+
+test "times in words" {
+    let m: i64 = 60_000_000_000
+    assert ago(-5) == "just now" && ago(m) == "1 minute ago" && ago(119 * m) == "1 hour ago" && ago(3000 * m) == "2 days ago"
+}

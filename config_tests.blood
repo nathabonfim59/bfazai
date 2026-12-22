@@ -43,3 +43,21 @@ test "files are private and whole" {
         assert !big
     }
 }
+
+test "only plain conversation names can be deleted" {
+    for id in ["", "../settings", "a/b", "a.json", "A"] { assert !good_id(id) }
+    assert good_id("conv-51844183c1128bd37855f3efa9dba10a")
+}
+
+test "a saved conversation reads back" {
+    let c: bfazai.Conversation = bfazai.Conversation { id: "conv-1", started: 5, updated: 7, messages: [] }
+    c.messages.push(bfazai.Message { role: .User, text: "Olá", at: 6 })
+    c.messages.push(bfazai.Message { role: .Step, text: "", at: 6, step: .Some(bfazai.Step { id: "s", tool: "click", title: "Clicking", status: .Denied }) })
+    let .Some(o) = old(conversation_json(c)) else {
+        assert false
+        return
+    }
+    assert o.id == "conv-1" && o.title == "Olá" && o.updated == 7
+    assert o.lines == [("user", "Olá"), ("step", "Clicking (denied)")]
+    assert old("[") is .None
+}

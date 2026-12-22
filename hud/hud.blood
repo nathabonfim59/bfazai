@@ -392,19 +392,25 @@ fn take_clicks(mut c: bfazai.wl.Conn, compositor: u32, surface: u32, box: Option
 }
 
 fn Hud.present(mut h: Hud, surface: u32, c: bfazai.paint.Canvas) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    let b: u32 = show_picture(mut h.conn, h.shm, surface, c)?
+    let _ = h.buffers.insert(b)
+}
+
+/// Shows a picture on a surface; answers its buffer, which is to be destroyed once released.
+pub fn show_picture(mut conn: bfazai.wl.Conn, shm: u32, surface: u32, c: bfazai.paint.Canvas) -> u32 needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     let size: u64 = c.px.len()
     let fd: i32 = bfazai.sys.memfd("bfazai-hud", size) catch { e => fail bfazai.Fail { msg: e.text() } }
     defer bfazai.sys.close(fd)
     bfazai.sys.pwrite_all(fd, c.px, 0) catch { e => fail bfazai.Fail { msg: e.text() } }
-    let pool: u32 = h.conn.new_id()
-    h.conn.send_fd(h.shm, 0, bfazai.wl.args().u32(pool).i32(size.to_i32()), fd)?
-    let buffer: u32 = h.conn.new_id()
-    h.conn.send(pool, 0, bfazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
-    h.conn.send(pool, 1, bfazai.wl.args())
-    h.buffers.insert(buffer)
-    h.conn.send(surface, 1, bfazai.wl.args().u32(buffer).i32(0).i32(0))
-    h.conn.send(surface, 9, bfazai.wl.args().i32(0).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()))
-    h.conn.send(surface, 6, bfazai.wl.args())
+    let pool: u32 = conn.new_id()
+    conn.send_fd(shm, 0, bfazai.wl.args().u32(pool).i32(size.to_i32()), fd)?
+    let buffer: u32 = conn.new_id()
+    conn.send(pool, 0, bfazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
+    conn.send(pool, 1, bfazai.wl.args())
+    conn.send(surface, 1, bfazai.wl.args().u32(buffer).i32(0).i32(0))
+    conn.send(surface, 9, bfazai.wl.args().i32(0).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()))
+    conn.send(surface, 6, bfazai.wl.args())
+    buffer
 }
 
 fn whole_scale(s: f64) -> i32 { std.num.clamp(s.ceil().to_i32(), 1, 4) }
@@ -538,6 +544,14 @@ pub fn Hud.news(mut h: Hud, n: bfazai.News, now: u64) {
 pub fn Hud.set_yolo(mut h: Hud, on: bool) {
     h.view.yolo = on
     h.touch()
+}
+
+/// Moves the capsule to the other edge of the screen.
+pub fn Hud.set_bottom(mut h: Hud, on: bool) {
+    if h.bottom == on { return }
+    h.bottom = on
+    h.drop_capsule()
+    h.queued = true
 }
 
 /// Shows the last thing again.

@@ -33,11 +33,12 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
         "ctl.new" => b.new_conversation(),
         "ctl.approve" => if !b.decide(true) { error = "nothing is waiting for approval" },
         "ctl.deny" => if !b.decide(false) { error = "nothing is waiting for approval" },
-        "ctl.show" => if text(r.params, "What") == "hud" { b.hud.reveal(std.sys.Clock.now()) } else { error = "show: this version has no window; use `bfazai ctl show hud` or `bfazai ctl status`" },
+        "ctl.show" => if text(r.params, "What") == "hud" { b.hud.reveal(std.sys.Clock.now()) } else { error = "show: unknown window ${bfazai.quote(text(r.params, "What"))}; use hud or window" },
         "ctl.yolo" => match try { yolo(mut b, text(r.params, "Mode"))? } {
             .Ok(s) => result = "{\"approvals\":\"$s\"}",
             .Err(e) => error = e.msg.clone(),
         },
+        "ctl.settings" => error = try { b.set_settings(bfazai.config.parse(text(r.params, "Settings"))?)?; "" } catch { bfazai.Fail { msg } => msg },
         "ctl.status" => result = b.status(),
         "tools.list" => result = b.tool_list(),
         "tools.call" => {
@@ -98,8 +99,16 @@ fn choose(mut b: bfazai.brain.Brain, a: bfazai.tray.Action) needs { bfazai.sys.S
         .Yolo => { let _ = yolo(mut b, "toggle") catch { bfazai.Fail { msg } => { b.notice(msg); "" } } },
         .Pause => b.hold(),
         .Resume => b.resume(),
+        .Open => {},
         .Quit => {},
     }
+}
+
+/// Opens the window in a process of its own.
+fn window(exe: str) -> Option<bfazai.sys.Child> needs { bfazai.sys.Sys, std.sys.Host } {
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+    try { .Some(bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe.clone(), "window"], env, cwd: "/", capture: false })?) } catch { bfazai.sys.SysError { .. } => .None }
 }
 
 /// Milliseconds until `due`, at most a second.
@@ -131,9 +140,11 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     b.check_desktop()
     let icons: Vec<bfazai.tray.Tray> = []
     if !o.headless && bfazai.tray.open(b.state(), b.settings.approvals == .Yolo) is .Some(t) { icons.push(move t) }
+    let windows: Vec<bfazai.sys.Child> = []
     loop {
         let now: u64 = std.sys.Clock.now()
         b.tick(now)
+        windows.retain { w => w.try_wait() == .Running }
         serve(mut b, mut server)
         let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: sig, events: bfazai.sys.POLLIN, revents: 0 }]
         server.watch(mut fds)
@@ -146,7 +157,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         }
         if picked.contains(.Quit) { break }
         if !picked.is_empty() {
-            for a in picked { choose(mut b, a) }
+            for a in picked { if a != .Open { choose(mut b, a) } else if windows.is_empty() && window(exe) is .Some(c) { windows.push(c.clone()) } }
             continue
         }
         let _ = bfazai.sys.wait(mut fds, pause_for(b.due(), std.sys.Clock.now()))
