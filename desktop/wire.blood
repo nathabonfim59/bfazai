@@ -1,0 +1,235 @@
+/// The Wayland wire format and one client connection.
+namespace fazai.wl
+
+pub const DISPLAY: u32 = 1
+const MAX_MESSAGE: u64 = 4096
+
+/// Arguments of a request.
+pub struct Args {
+    b: std.bytes.Bytes
+}
+
+pub fn args() -> Args { Args { b: std.bytes.Bytes.new() } }
+
+pub fn Args.u32(move a: Args, x: u32) -> Args {
+    a.b.push_u32_le(x)
+    a
+}
+
+pub fn Args.i32(move a: Args, x: i32) -> Args {
+    a.b.push_u32_le(if x < 0 { (x.to_i64() + 0x1_0000_0000).to_u32() } else { x.to_u32() })
+    a
+}
+
+/// A signed 24.8 fixed-point number.
+pub fn Args.fixed(move a: Args, x: f64) -> Args { Args.i32(move a, (x * 256.0).round().to_i32()) }
+
+pub fn Args.text(move a: Args, s: str) -> Args {
+    a.b.push_u32_le(s.len().to_u32() + 1)
+    a.b.push_str(s)
+    a.b.push_byte(0)
+    while a.b.len() % 4 != 0 { a.b.push_byte(0) }
+    a
+}
+
+/// One event.
+pub struct Msg {
+    pub obj: u32
+    pub op: u16
+    body: std.bytes.Bytes
+    at: u64
+}
+
+/// The next argument; reading past the end gives zero, which no caller treats as valid.
+pub fn Msg.u32(mut m: Msg) -> u32 {
+    if m.at + 4 > m.body.len() { return 0 }
+    let x: u32 = std.bytes.load_u32_le(m.body.view_of(), m.at)
+    m.at += 4
+    x
+}
+
+pub fn Msg.i32(mut m: Msg) -> i32 {
+    let x: u32 = m.u32()
+    if x < 0x8000_0000 { x.to_i32() } else { (x.to_i64() - 0x1_0000_0000).to_i32() }
+}
+
+pub fn Msg.fixed(mut m: Msg) -> f64 { m.i32().to_f64() / 256.0 }
+
+pub fn Msg.text(mut m: Msg) -> str {
+    let len: u64 = m.u32().to_u64()
+    if len == 0 || m.at + len > m.body.len() { return "" }
+    let s: str = std.text.from_utf8_lossy(m.body.view_range(m.at, m.at + len - 1))
+    m.at += (len + 3) / 4 * 4
+    s
+}
+
+/// A connection. `dead` holds why it can no longer be used.
+pub struct Conn {
+    pub fd: i32
+    next: u32
+    inbuf: std.bytes.Bytes
+    out: std.bytes.Bytes
+    pub dead: str
+}
+
+pub fn over(fd: i32) -> Conn {
+    Conn { fd, next: 2, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), dead: "" }
+}
+
+/// Connects to `$WAYLAND_DISPLAY`.
+pub fn dial() -> Conn needs { fazai.sys.Sys, std.sys.Env } fails { fazai.Fail } {
+    let name: str = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+    let dir: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if name == "" || (!name.starts_with("/") && dir == "") {
+        fail fazai.Fail { msg: "wayland: no Wayland session (WAYLAND_DISPLAY or XDG_RUNTIME_DIR is not set)" }
+    }
+    let path: str = if name.starts_with("/") { name.clone() } else { "$dir/$name" }
+    let fd: i32 = fazai.sys.unix_connect(path) catch { e => fail fazai.Fail { msg: "wayland: ${e.text()}" } }
+    over(fd)
+}
+
+pub fn Conn.new_id(mut c: Conn) -> u32 {
+    let id: u32 = c.next
+    c.next += 1
+    id
+}
+
+pub fn Conn.close(mut c: Conn) needs { fazai.sys.Sys } {
+    fazai.sys.close(c.fd)
+    c.fd = -1
+    if c.dead == "" { c.dead = "closed" }
+}
+
+fn put_header(mut out: std.bytes.Bytes, obj: u32, op: u16, len: u64) {
+    out.push_u32_le(obj)
+    out.push_u16_le(op)
+    out.push_u16_le(len.to_u16())
+}
+
+/// Queues a request; `flush` or any wait sends it.
+pub fn Conn.send(mut c: Conn, obj: u32, op: u16, a: Args) {
+    let len: u64 = 8 + a.b.len()
+    if len > MAX_MESSAGE {
+        c.dead = "wayland: request too long"
+        return
+    }
+    put_header(mut c.out, obj, op, len)
+    c.out.push_bytes(a.b.view_of())
+}
+
+/// Sends what is queued, waiting up to two seconds for a slow compositor.
+pub fn Conn.flush(mut c: Conn) needs { fazai.sys.Sys } fails { fazai.Fail } {
+    c.check()?
+    while c.out.len() > 0 {
+        let sent: u64 = match fazai.sys.write_some(c.fd, c.out.view_of()) {
+            .Some(n) => n,
+            .None => {
+                // The compositor closes after an error event; read it to report why.
+                let _ = c.fill(0)
+                if c.dead == "" { c.dead = "wayland: the compositor closed the connection" }
+                fail fazai.Fail { msg: c.dead.clone() }
+            },
+        }
+        c.out.consume(sent)
+        if sent == 0 && !fazai.sys.wait_one(c.fd, fazai.sys.POLLOUT, 2000) {
+            c.dead = "wayland: the compositor stopped reading"
+        }
+        c.check()?
+    }
+}
+
+/// Sends a request that carries a descriptor. The caller still owns `fd`.
+pub fn Conn.send_fd(mut c: Conn, obj: u32, op: u16, a: Args, fd: i32) needs { fazai.sys.Sys } fails { fazai.Fail } {
+    c.flush()?
+    let m: std.bytes.Bytes = std.bytes.Bytes.new()
+    put_header(mut m, obj, op, 8 + a.b.len())
+    m.push_bytes(a.b.view_of())
+    for _ in 0..50 {
+        let n: u64 = fazai.sys.send_fds(c.fd, m.view_of(), [fd]) catch {
+            e => {
+                c.dead = "wayland: ${e.text()}"
+                fail fazai.Fail { msg: c.dead.clone() }
+            }
+        }
+        if n > 0 {
+            // The descriptor went with the first byte; the rest is ordinary data.
+            c.out.push_bytes(m.view_range(n, m.len()))
+            c.flush()?
+            return
+        }
+        let _ = fazai.sys.wait_one(c.fd, fazai.sys.POLLOUT, 100)
+    }
+    c.dead = "wayland: the compositor stopped reading"
+    fail fazai.Fail { msg: c.dead.clone() }
+}
+
+pub fn Conn.check(c: Conn) fails { fazai.Fail } {
+    if c.dead != "" { fail fazai.Fail { msg: c.dead.clone() } }
+}
+
+/// Reads what the compositor sent, waiting up to `timeout_ms`. Answers whether anything came.
+pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { fazai.sys.Sys } {
+    if c.fd < 0 || !fazai.sys.wait_one(c.fd, fazai.sys.POLLIN, timeout_ms) { return false }
+    match fazai.sys.read_some(c.fd, mut c.inbuf, 65536) {
+        .Data(_) => true,
+        .Empty => false,
+        .Closed => {
+            if c.dead == "" { c.dead = "wayland: the compositor closed the connection" }
+            false
+        },
+    }
+}
+
+/// The next whole event already read. Protocol errors mark the connection dead.
+pub fn Conn.next(mut c: Conn) -> Option<Msg> {
+    loop {
+        if c.inbuf.len() < 8 { return .None }
+        let head: [u8] = c.inbuf.view_of()
+        let obj: u32 = std.bytes.load_u32_le(head, 0)
+        let word: u32 = std.bytes.load_u32_le(head, 4)
+        let len: u64 = (word >> 16).to_u64()
+        if len < 8 || len % 4 != 0 {
+            c.dead = "wayland: malformed event"
+            return .None
+        }
+        if c.inbuf.len() < len { return .None }
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        body.push_bytes(c.inbuf.view_range(8, len))
+        c.inbuf.consume(len)
+        let m: Msg = Msg { obj, op: (word & 0xffff).to_u16(), body, at: 0 }
+        if obj != DISPLAY { return .Some(m) }
+        if m.op == 0 {
+            let on: u32 = m.u32()
+            let code: u32 = m.u32()
+            c.dead = "wayland: protocol error $code on object $on: ${m.text()}"
+            return .None
+        }
+    }
+}
+
+/// Asks for a `done` once everything before it was handled; answers the callback to wait for.
+pub fn Conn.sync(mut c: Conn) -> u32 {
+    let id: u32 = c.new_id()
+    c.send(DISPLAY, 0, args().u32(id))
+    id
+}
+
+/// Waits for the next event until `deadline` (a monotonic time).
+pub fn Conn.wait(mut c: Conn, deadline: u64) -> Msg needs { fazai.sys.Sys, std.sys.Clock } fails { fazai.Fail } {
+    c.flush()?
+    loop {
+        if c.next() is .Some(m) { return m }
+        c.check()?
+        let now: u64 = std.sys.Clock.now()
+        if now >= deadline {
+            c.dead = "wayland: the compositor did not answer in time"
+            fail fazai.Fail { msg: c.dead.clone() }
+        }
+        let _ = c.fill(((deadline - now) / fazai.MS + 1).to_i32())
+        c.check_unless_buffered()?
+    }
+}
+
+fn Conn.check_unless_buffered(c: Conn) fails { fazai.Fail } {
+    if c.inbuf.len() == 0 { c.check()? }
+}

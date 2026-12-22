@@ -1,0 +1,56 @@
+namespace fazai.mcp
+
+fn say(mut m: Mcp, line: str) -> str {
+    m.take(std.bytes.of_str(line), "rnd")
+    let s: str = std.text.join(m.out, "\n")
+    m.out.clear()
+    s
+}
+
+fn open() -> Mcp {
+    let m: Mcp = Mcp { session: "cap" }
+    let _ = say(mut m, r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#)
+    let _ = say(mut m, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+    m
+}
+
+test "the handshake comes first" {
+    let m: Mcp = Mcp { session: "" }
+    assert say(mut m, r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#).contains("-32002")
+    assert say(mut m, r#"{"jsonrpc":"2.0","id":"a","method":"initialize","params":{"protocolVersion":"1999"}}"#).starts_with(r#"{"jsonrpc":"2.0","id":"a","result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}}"#)
+    assert say(mut m, r#"{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"1999"}}"#).contains("already initialized")
+    assert say(mut m, r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#) == r#"{"jsonrpc":"2.0","id":3,"result":{}}"#
+}
+
+test "malformed requests get JSON-RPC errors" {
+    let m: Mcp = open()
+    for (line, code) in [
+        ("{", "-32700"),
+        ("[1]", "-32600"),
+        (r#"{"id":1,"method":"ping"}"#, "-32600"),
+        (r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#, "-32600"),
+        (r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#, "-32600"),
+        (r#"{"jsonrpc":"2.0","id":1,"method":"nope"}"#, "-32601"),
+        (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{}}"#, "-32602"),
+        (r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x","arguments":[]}}"#, "-32602"),
+    ] { assert say(mut m, line).contains("\"code\":$code") }
+}
+
+test "a call carries the session and its own id, and a cancel follows it" {
+    let m: Mcp = open()
+    assert say(mut m, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"wait","arguments":{"ms":5},"session":"evil"}}"#) == ""
+    assert m.down == [r#"{"id":1,"method":"tools.call","params":{"name":"wait","arguments":{"ms":5},"session":"cap","requestId":"rnd"}}"#]
+    assert say(mut m, r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#).contains("duplicate request id")
+    assert say(mut m, r#"{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":7}}"#) == ""
+    assert m.down[1] == r#"{"id":2,"method":"tools.cancel","params":{"session":"cap","requestId":"rnd"}}"#
+    m.answered(std.bytes.of_str(r#"{"id":1,"error":"nope"}"#))
+    assert m.out == [r#"{"jsonrpc":"2.0","id":7,"result":{"content":[{"type":"text","text":"nope"}],"isError":true}}"#]
+    assert m.pending.is_empty()
+}
+
+test "a daemon that is gone fails what waits for it" {
+    let m: Mcp = open()
+    let _ = say(mut m, r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#)
+    m.lost()
+    assert m.out.len() == 1 && m.out[0].contains("-32603") && m.out[0].contains("not running")
+}

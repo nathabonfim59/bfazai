@@ -1,0 +1,362 @@
+/// Reads a TrueType font and turns its outlines into coverage. Enough for the capsule's labels:
+/// no hinting, no kerning, no shaping.
+namespace fazai.font
+
+const FONT_MAX: u64 = 33554432
+/// Straight pieces a curve is cut into.
+const CURVE: u64 = 6
+
+pub struct Font {
+    raw: std.bytes.Bytes
+    units: f64
+    long_loca: bool
+    loca: u64
+    glyf: u64
+    hmtx: u64
+    metrics: u64
+    glyphs: u64
+    /// The character table and its format, 4 or 12.
+    cmap: u64
+    format: u64
+    pub ascent: f64
+    pub descent: f64
+}
+
+@derive(Copy)
+struct Spot {
+    x: f64
+    y: f64
+    on: bool
+}
+
+/// One glyph's coverage, 0 to 255 per pixel, placed relative to the pen on the baseline.
+pub struct Glyph {
+    pub w: u64
+    pub h: u64
+    pub left: i64
+    pub top: i64
+    pub cover: Vec<u8>
+}
+
+fn Font.u16(f: Font, at: u64) -> u64 { if at + 2 <= f.raw.len() { std.bytes.load_u16_be(f.raw.view_of(), at).to_u64() } else { 0 } }
+
+fn Font.i16(f: Font, at: u64) -> f64 {
+    let v: i64 = f.u16(at).to_i64()
+    (if v >= 32768 { v - 65536 } else { v }).to_f64()
+}
+
+fn Font.u32(f: Font, at: u64) -> u64 { (f.u16(at) << 16) | f.u16(at + 2) }
+
+fn Font.table(f: Font, tag: str) -> u64 {
+    for i in 0..f.u16(4) {
+        let at: u64 = 12 + i * 16
+        if at + 16 <= f.raw.len() && f.raw.view_range(at, at + 4) == std.bytes.of_str(tag).view_of() { return f.u32(at + 8) }
+    }
+    0
+}
+
+/// `.None` when these bytes are not a font with outlines fazai can read.
+pub fn parse(move raw: std.bytes.Bytes) -> Option<Font> {
+    let f: Font = Font { raw, units: 0.0, long_loca: false, loca: 0, glyf: 0, hmtx: 0, metrics: 0, glyphs: 0, cmap: 0, format: 0, ascent: 0.0, descent: 0.0 }
+    let head: u64 = f.table("head")
+    let hhea: u64 = f.table("hhea")
+    f.loca = f.table("loca")
+    f.glyf = f.table("glyf")
+    f.hmtx = f.table("hmtx")
+    if head == 0 || hhea == 0 || f.loca == 0 || f.glyf == 0 || f.hmtx == 0 { return .None }
+    f.units = f.i16(head + 18)
+    f.long_loca = f.u16(head + 50) == 1
+    f.ascent = f.i16(hhea + 4)
+    f.descent = f.i16(hhea + 6)
+    f.metrics = f.u16(hhea + 34)
+    f.glyphs = f.u16(f.table("maxp") + 4)
+    let cmap: u64 = f.table("cmap")
+    for i in 0..f.u16(cmap + 2) {
+        let rec: u64 = cmap + 4 + i * 8
+        let platform: u64 = f.u16(rec)
+        let at: u64 = cmap + f.u32(rec + 4)
+        let format: u64 = f.u16(at)
+        if (platform == 0 || platform == 3) && (format == 12 || (format == 4 && f.format == 0)) {
+            f.cmap = at
+            f.format = format
+        }
+    }
+    if f.units <= 0.0 || f.format == 0 || f.metrics == 0 { return .None }
+    .Some(f)
+}
+
+pub fn Font.glyph_of(f: Font, c: u32) -> u64 {
+    let want: u64 = c.to_u64()
+    if f.format == 12 {
+        for i in 0..std.num.min(f.u32(f.cmap + 12), 100000) {
+            let g: u64 = f.cmap + 16 + i * 12
+            if want >= f.u32(g) && want <= f.u32(g + 4) { return f.u32(g + 8) + want - f.u32(g) }
+        }
+        return 0
+    }
+    if want > 0xffff { return 0 }
+    let twice: u64 = f.u16(f.cmap + 6)
+    for i in 0..twice / 2 {
+        let end: u64 = f.cmap + 14 + i * 2
+        if want > f.u16(end) { continue }
+        let start: u64 = f.u16(end + twice + 2)
+        if want < start { return 0 }
+        let delta: u64 = f.u16(end + 2 * twice + 2)
+        let slot: u64 = end + 3 * twice + 2
+        let range: u64 = f.u16(slot)
+        if range == 0 { return (want + delta) & 0xffff }
+        let g: u64 = f.u16(slot + range + (want - start) * 2)
+        return if g == 0 { 0 } else { (g + delta) & 0xffff }
+    }
+    0
+}
+
+/// How far the pen moves after a glyph, in pixels at `size`.
+pub fn Font.advance(f: Font, glyph: u64, size: f64) -> f64 {
+    f.u16(f.hmtx + std.num.min(glyph, f.metrics - 1) * 4).to_f64() * size / f.units
+}
+
+/// Where a glyph's outline starts and ends in the file; equal when it is blank.
+fn Font.span(f: Font, glyph: u64) -> (u64, u64) {
+    if glyph >= f.glyphs { return (0, 0) }
+    if f.long_loca { (f.glyf + f.u32(f.loca + glyph * 4), f.glyf + f.u32(f.loca + glyph * 4 + 4)) } else { (f.glyf + f.u16(f.loca + glyph * 2) * 2, f.glyf + f.u16(f.loca + glyph * 2 + 2) * 2) }
+}
+
+/// Adds a glyph's contours, moved and scaled by `m` = [xx, xy, yx, yy, dx, dy].
+fn Font.contours(f: Font, glyph: u64, m: [f64; 6], depth: u64, mut out: Vec<Vec<Spot>>) {
+    let (at, end) = f.span(glyph)
+    if end <= at + 10 || end > f.raw.len() || depth > 4 { return }
+    let n: f64 = f.i16(at)
+    if n < 0.0 {
+        f.parts(at + 10, m, depth, mut out)
+        return
+    }
+    let count: u64 = n.to_u64()
+    if count == 0 { return }
+    let points: u64 = f.u16(at + 10 + (count - 1) * 2) + 1
+    let pos: u64 = at + 10 + count * 2
+    pos += 2 + f.u16(pos)
+    let flags: Vec<u8> = []
+    while flags.len() < points && pos < end {
+        let b: u8 = f.raw.byte(pos)
+        pos += 1
+        flags.push(b)
+        if b & 8 != 0 && pos < end {
+            for _ in 0..f.raw.byte(pos).to_u64() { flags.push(b) }
+            pos += 1
+        }
+    }
+    if flags.len() < points { return }
+    let xs: Vec<f64> = f.coords(flags, points, 2, 16, mut pos)
+    let ys: Vec<f64> = f.coords(flags, points, 4, 32, mut pos)
+    let start: u64 = 0
+    for c in 0..count {
+        let last: u64 = f.u16(at + 10 + c * 2)
+        if last >= points || last < start { return }
+        let line: Vec<Spot> = []
+        for i in start..last + 1 { line.push(Spot { x: xs[i] * m[0] + ys[i] * m[2] + m[4], y: xs[i] * m[1] + ys[i] * m[3] + m[5], on: flags[i] & 1 != 0 }) }
+        out.push(line)
+        start = last + 1
+    }
+}
+
+fn Font.coords(f: Font, flags: Vec<u8>, points: u64, short: u8, same: u8, mut pos: u64) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let v: f64 = 0.0
+    for i in 0..points {
+        if flags[i] & short != 0 {
+            let d: f64 = if pos < f.raw.len() { f.raw.byte(pos).to_f64() } else { 0.0 }
+            pos += 1
+            v += if flags[i] & same != 0 { d } else { -d }
+        } else if flags[i] & same == 0 {
+            v += f.i16(pos)
+            pos += 2
+        }
+        out.push(v)
+    }
+    out
+}
+
+/// A glyph made of others, like é.
+fn Font.parts(f: Font, at: u64, m: [f64; 6], depth: u64, mut out: Vec<Vec<Spot>>) {
+    let pos: u64 = at
+    for _ in 0..16 {
+        let flags: u64 = f.u16(pos)
+        let glyph: u64 = f.u16(pos + 2)
+        pos += 4
+        let dx: f64 = 0.0
+        let dy: f64 = 0.0
+        if flags & 1 != 0 {
+            dx = f.i16(pos)
+            dy = f.i16(pos + 2)
+            pos += 4
+        } else {
+            dx = signed(f.u16(pos) >> 8)
+            dy = signed(f.u16(pos) & 255)
+            pos += 2
+        }
+        let xx: f64 = 1.0
+        let xy: f64 = 0.0
+        let yx: f64 = 0.0
+        let yy: f64 = 1.0
+        if flags & 8 != 0 {
+            xx = f.i16(pos) / 16384.0
+            yy = xx
+            pos += 2
+        } else if flags & 64 != 0 {
+            xx = f.i16(pos) / 16384.0
+            yy = f.i16(pos + 2) / 16384.0
+            pos += 4
+        } else if flags & 128 != 0 {
+            xx = f.i16(pos) / 16384.0
+            xy = f.i16(pos + 2) / 16384.0
+            yx = f.i16(pos + 4) / 16384.0
+            yy = f.i16(pos + 6) / 16384.0
+            pos += 8
+        }
+        // Offsets that name points to line up (flag 2 unset) are rare; those parts stay where they are.
+        if flags & 2 == 0 {
+            dx = 0.0
+            dy = 0.0
+        }
+        f.contours(glyph, [
+            xx * m[0] + xy * m[2], xx * m[1] + xy * m[3],
+            yx * m[0] + yy * m[2], yx * m[1] + yy * m[3],
+            dx * m[0] + dy * m[2] + m[4], dx * m[1] + dy * m[3] + m[5],
+        ], depth + 1, mut out)
+        if flags & 32 == 0 { return }
+    }
+}
+
+fn signed(b: u64) -> f64 { if b >= 128 { b.to_f64() - 256.0 } else { b.to_f64() } }
+
+/// Draws a glyph at `size` pixels per em.
+pub fn Font.draw(f: Font, glyph: u64, size: f64) -> Glyph {
+    let k: f64 = size / f.units
+    let lines: Vec<Vec<Spot>> = []
+    f.contours(glyph, [k, 0.0, 0.0, -k, 0.0, 0.0], 0, mut lines)
+    let x0: f64 = 1.0e9
+    let y0: f64 = 1.0e9
+    let x1: f64 = -1.0e9
+    let y1: f64 = -1.0e9
+    for l in lines {
+        for p in l {
+            x0 = x0.min(p.x)
+            y0 = y0.min(p.y)
+            x1 = x1.max(p.x)
+            y1 = y1.max(p.y)
+        }
+    }
+    if x1 <= x0 || y1 <= y0 || x1 - x0 > 2000.0 || y1 - y0 > 2000.0 { return Glyph { w: 0, h: 0, left: 0, top: 0, cover: [] } }
+    let left: f64 = x0.floor()
+    let top: f64 = y0.floor()
+    let w: u64 = (x1.ceil() - left).to_u64() + 1
+    let h: u64 = (y1.ceil() - top).to_u64() + 1
+    let acc: Vec<f64> = std.Vec.filled(w * h + 2, 0.0)
+    for l in lines { trace(l, left, top, mut acc, w) }
+    let cover: Vec<u8> = Vec.with_capacity(w * h)
+    let sum: f64 = 0.0
+    for i in 0..w * h {
+        sum += acc[i]
+        cover.push((std.f64.clamp(sum.abs(), 0.0, 1.0) * 255.0 + 0.5).to_u8())
+    }
+    Glyph { w, h, left: left.to_i64(), top: top.to_i64(), cover }
+}
+
+fn middle(a: Spot, b: Spot) -> Spot { Spot { x: (a.x + b.x) / 2.0, y: (a.y + b.y) / 2.0, on: true } }
+
+/// Walks one closed contour of lines and quadratic curves.
+fn trace(l: Vec<Spot>, left: f64, top: f64, mut acc: Vec<f64>, w: u64) {
+    let n: u64 = l.len()
+    if n < 2 { return }
+    let first: Spot = if l[0].on { l[0] } else if l[n - 1].on { l[n - 1] } else { middle(l[0], l[n - 1]) }
+    let at: Spot = first
+    let pull: Option<Spot> = .None
+    for i in 0..n + 1 {
+        let p: Spot = if i == n { first } else { l[i] }
+        if pull is .Some(c) {
+            let to: Spot = if p.on { p } else { middle(c, p) }
+            curve(at, c, to, left, top, mut acc, w)
+            at = to
+            pull = if p.on { .None } else { .Some(p) }
+        } else if p.on {
+            edge(at.x - left, at.y - top, p.x - left, p.y - top, mut acc, w)
+            at = p
+        } else { pull = .Some(p) }
+    }
+}
+
+fn curve(a: Spot, c: Spot, b: Spot, left: f64, top: f64, mut acc: Vec<f64>, w: u64) {
+    let x: f64 = a.x
+    let y: f64 = a.y
+    for i in 1..CURVE + 1 {
+        let t: f64 = i.to_f64() / CURVE.to_f64()
+        let u: f64 = 1.0 - t
+        let nx: f64 = u * u * a.x + 2.0 * u * t * c.x + t * t * b.x
+        let ny: f64 = u * u * a.y + 2.0 * u * t * c.y + t * t * b.y
+        edge(x - left, y - top, nx - left, ny - top, mut acc, w)
+        x = nx
+        y = ny
+    }
+}
+
+/// Adds an edge's signed area to each pixel it passes; a running sum over a row gives coverage.
+fn edge(ax: f64, ay: f64, bx: f64, by: f64, mut acc: Vec<f64>, w: u64) {
+    if ay == by { return }
+    let dir: f64 = if ay < by { 1.0 } else { -1.0 }
+    let x: f64 = if ay < by { ax } else { bx }
+    let y0: f64 = ay.min(by)
+    let y1: f64 = ay.max(by)
+    let slope: f64 = (bx - ax) / (by - ay)
+    let row: u64 = y0.floor().to_u64()
+    while row.to_f64() < y1 {
+        let hi: f64 = y0.max(row.to_f64())
+        let lo: f64 = y1.min(row.to_f64() + 1.0)
+        let dy: f64 = lo - hi
+        let next: f64 = x + slope * dy
+        let d: f64 = dy * dir
+        let l: f64 = x.min(next).max(0.0)
+        let r: f64 = x.max(next).max(0.0)
+        let c0: u64 = l.floor().to_u64()
+        let c1: u64 = r.ceil().to_u64()
+        let base: u64 = row * w
+        if c1 <= c0 + 1 {
+            let mid: f64 = (l + r) / 2.0 - c0.to_f64()
+            add(mut acc, base + c0, d * (1.0 - mid))
+            add(mut acc, base + c0 + 1, d * mid)
+        } else {
+            let s: f64 = 1.0 / (r - l)
+            let f0: f64 = l - c0.to_f64()
+            let a0: f64 = 0.5 * s * (1.0 - f0) * (1.0 - f0)
+            let f1: f64 = r - c1.to_f64() + 1.0
+            let am: f64 = 0.5 * s * f1 * f1
+            add(mut acc, base + c0, d * a0)
+            if c1 == c0 + 2 { add(mut acc, base + c0 + 1, d * (1.0 - a0 - am)) } else {
+                let a1: f64 = s * (1.5 - f0)
+                add(mut acc, base + c0 + 1, d * (a1 - a0))
+                for c in c0 + 2..c1 - 1 { add(mut acc, base + c, d * s) }
+                let a2: f64 = a1 + (c1 - c0 - 3).to_f64() * s
+                add(mut acc, base + c1 - 1, d * (1.0 - a2 - am))
+            }
+            add(mut acc, base + c1, d * am)
+        }
+        x = next
+        row += 1
+    }
+}
+
+fn add(mut acc: Vec<f64>, at: u64, v: f64) { if at < acc.len() { acc[at] = acc[at] + v } }
+
+/// The user's sans-serif font, as fontconfig knows it, else one from the usual places.
+pub fn load() -> Option<Font> needs { fazai.sys.Sys, std.sys.Host } {
+    let paths: Vec<str> = []
+    let asked: Option<str> = fazai.doctor.output(["fc-match", "-f", "%{file}", "sans:fontformat=TrueType"], fazai.tools.clean_env())
+    if asked is .Some(p) { paths.push(p.trim()) }
+    for p in ["noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Regular.ttf", "TTF/DejaVuSans.ttf", "truetype/dejavu/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "liberation/LiberationSans-Regular.ttf"] { paths.push("/usr/share/fonts/$p") }
+    for p in paths {
+        if p == "" { continue }
+        let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(p, FONT_MAX) catch { _ => continue }
+        if parse(move raw) is .Some(f) { return .Some(f.clone()) }
+    }
+    .None
+}

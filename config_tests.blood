@@ -1,0 +1,45 @@
+namespace fazai.config
+
+test "present fields replace the defaults, unknown ones are ignored" {
+    let s: Settings = parse(r#"{"approvals":"yolo","need_takeover":false,"continue_within":0,"new":1}"#)?
+    assert s.approvals == .Yolo && !s.need_takeover && s.continue_within == 0
+    assert s.show_overlay && s.hud_edge == "top"
+    assert show(parse(show(s))?) == show(s)
+}
+
+test "bad settings are refused with the reason" {
+    for (raw, why) in [
+        ("[]", "settings must be a JSON object"),
+        (r#"{"approvals":"never"}"#, "approvals \"never\" is not one of consequential, everything, nothing, yolo"),
+        (r#"{"agent":"codex"}"#, "agent \"codex\" is not supported here; only claude is"),
+        (r#"{"continue_within":-1}"#, "continue_within must be a number of nanoseconds, 0 or more"),
+        (r#"{"model":"-x"}"#, "model \"-x\" is not a model name"),
+        (r#"{"model":"a b"}"#, "model \"a b\" is not a model name"),
+        (r#"{"show_overlay":1}"#, "show_overlay must be true or false"),
+    ] {
+        let got: str = try { show(parse(raw)?) } catch { fazai.Fail { msg } => msg }
+        assert got == why
+    }
+}
+
+test "a conversation is stored as text and step summaries" {
+    let c: fazai.Conversation = fazai.Conversation { id: "conv-A", started: 0, updated: 1_000_000_000 }
+    assert title(c) == ""
+    c.messages.push(fazai.Message { role: .User, text: "open \"mail\"", at: 0 })
+    c.messages.push(fazai.Message { role: .Step, at: 0, step: .Some(fazai.Step { id: "step-1-1", tool: "click", title: "Clicking", status: .Ok, target: .Some(fazai.Point { x: 1.5, y: 2.0 }) }) })
+    assert conversation_json(c) == r#"{"format":1,"id":"conv-A","title":"open \"mail\"","started":"1970-01-01T00:00:00Z","updated":"1970-01-01T00:00:01Z","messages":[{"role":"user","text":"open \"mail\"","at":"1970-01-01T00:00:00Z"},{"role":"step","text":"","step":{"id":"step-1-1","tool":"click","title":"Clicking","status":"ok","start":"1970-01-01T00:00:00Z","target":{"x":1.5,"y":2}},"at":"1970-01-01T00:00:00Z"}]}"#
+}
+
+test "files are private and whole" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("fazai-config")?
+        let path: str = "${dir.path()}/a/b/x.json"
+        defer std.r#test.TempDir.close_quiet(move dir)
+        write_private(path, "{\"a\":1}", 100)?
+        assert std.sys.Fs.read_text(path)? == "{\n  \"a\": 1\n}\n"
+        assert std.sys.Fs.lstat(path)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.lstat(std.path.parent(path)?)?.mode & 0o777 == 0o700
+        let big: bool = try { write_private(path, "{\"a\":1}", 3)?; true } catch { fazai.Fail { .. } => false }
+        assert !big
+    }
+}

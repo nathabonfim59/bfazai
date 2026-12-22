@@ -1,0 +1,145 @@
+namespace fazai.sys
+
+const POSIX_SPAWN_SETPGROUP: i16 = 2
+const POSIX_SPAWN_SETSIGDEF: i16 = 4
+const POSIX_SPAWN_SETSIGMASK: i16 = 8
+const SIGPIPE: i32 = 13
+const SIGKILL: i32 = 9
+const ESRCH: i32 = 3
+const WNOHANG: i32 = 1
+
+/// What to start. Nothing is inherited: `env` is the whole environment.
+pub struct Spawn {
+    pub argv: Vec<str>
+    pub env: Vec<str>
+    pub cwd: str
+    /// Whether stdin is a pipe; otherwise it is `/dev/null`.
+    pub stdin: bool = false
+    /// Whether stdout and stderr are pipes; otherwise they are `/dev/null`, so a helper that leaves
+    /// a long-lived process behind never keeps a pipe of ours open.
+    pub capture: bool = true
+}
+
+/// A child in its own process group. The descriptors are ours, non-blocking, -1 when absent.
+@derive(Copy)
+pub struct Child {
+    pub pid: i32 = -1
+    pub stdin: i32 = -1
+    pub stdout: i32 = -1
+    pub stderr: i32 = -1
+}
+
+@derive(Copy, Eq)
+pub enum Exit {
+    Running
+    Code(i32)
+    Signal(i32)
+}
+
+fn pipe_pair() -> FdPair needs { Sys } fails { SysError } {
+    let p: FdPair = FdPair { a: -1, b: -1 }
+    let _ = Sys.pipe2(mut p, O_CLOEXEC) catch { std.os.Errno { code } => fail SysError { code, what: "create a pipe" } }
+    p
+}
+
+/// A NULL-terminated array of C strings inside one buffer.
+struct CArray {
+    text: std.bytes.Bytes
+    words: Vec<u64>
+}
+
+fn c_array(items: Vec<str>) -> CArray needs { Sys } {
+    let text: std.bytes.Bytes = std.bytes.Bytes.new()
+    let offsets: Vec<u64> = []
+    for s in items {
+        offsets.push(text.len())
+        text.push_str(s)
+        text.push_byte(0)
+    }
+    text.push_byte(0)
+    let len: u64 = text.len()
+    let base: u64 = Sys.addr_of(mut text.slice_mut(0, len), NUL, 0)
+    let words: Vec<u64> = []
+    for o in offsets { words.push(base + o) }
+    words.push(0)
+    CArray { text, words }
+}
+
+/// Starts a process in its own group with default signals.
+pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
+    let none: FdPair = FdPair { a: -1, b: -1 }
+    let inp: FdPair = if s.stdin { pipe_pair()? } else { none }
+    let out: FdPair = if s.capture { pipe_pair()? } else { none }
+    let err: FdPair = if s.capture { pipe_pair()? } else { none }
+    let actions: Actions = Actions { words: [0; 12] }
+    let attrs: Attrs = Attrs { words: [0; 48] }
+    let _ = Sys.actions_init(mut actions)
+    let _ = Sys.attrs_init(mut attrs)
+    let null: Vec<u8> = cstr("/dev/null")
+    let _ = if s.stdin { Sys.actions_dup2(mut actions, inp.a, 0) } else { Sys.actions_open(mut actions, 0, null, 0, 0) }
+    if s.capture {
+        let _ = Sys.actions_dup2(mut actions, out.b, 1)
+        let _ = Sys.actions_dup2(mut actions, err.b, 2)
+    } else {
+        let _ = Sys.actions_open(mut actions, 1, null, 1, 0)
+        let _ = Sys.actions_open(mut actions, 2, null, 1, 0)
+    }
+    if s.cwd != "" { let _ = Sys.actions_chdir(mut actions, cstr(s.cwd)) }
+    let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
+    let _ = Sys.attrs_pgroup(mut attrs, 0)
+    let empty: Mask = Mask { words: [0; 16] }
+    let _ = Sys.attrs_sigmask(mut attrs, empty)
+    let defaults: Mask = Mask { words: [0; 16] }
+    defaults.words[0] = 0x7fff_ffff & ~(1 << 8) & ~(1 << 18)
+    let _ = Sys.attrs_sigdefault(mut attrs, defaults)
+    let argv: CArray = c_array(s.argv)
+    let envp: CArray = c_array(s.env)
+    let pid: IntOut = IntOut { value: -1 }
+    let rc: i32 = Sys.spawn(mut pid, cstr(s.argv[0]), actions, attrs, argv.words, envp.words)
+    let _ = Sys.actions_destroy(mut actions)
+    let _ = Sys.attrs_destroy(mut attrs)
+    close(inp.a)
+    close(out.b)
+    close(err.b)
+    // The arrays point into these buffers, so they live until the child has started.
+    let kept: u64 = argv.text.len() + envp.text.len()
+    if rc != 0 || kept == 0 {
+        close(inp.b)
+        close(out.a)
+        close(err.a)
+        fail SysError { code: rc, what: "start ${s.argv[0]}" }
+    }
+    for fd in [inp.b, out.a, err.a] { if fd >= 0 { set_nonblocking(fd) } }
+    Child { pid: pid.value, stdin: inp.b, stdout: out.a, stderr: err.a }
+}
+
+/// Reaps the child if it ended.
+pub fn Child.try_wait(c: Child) -> Exit needs { Sys } {
+    let st: IntOut = IntOut { value: 0 }
+    let r: i32 = Sys.waitpid(c.pid, mut st, WNOHANG) catch { std.os.Errno { .. } => return .Signal(0) }
+    if r == 0 { return .Running }
+    let sig: i32 = st.value & 0x7f
+    if sig == 0 { .Code((st.value >> 8) & 0xff) } else { .Signal(sig) }
+}
+
+/// Kills the child's whole process group. A group that is already gone counts as killed.
+pub fn Child.kill_group(c: Child) -> bool needs { Sys } {
+    if c.pid <= 1 { return true }
+    try {
+        let _ = Sys.kill(-c.pid, SIGKILL)?
+        true
+    } catch { std.os.Errno { code } => code == ESRCH }
+}
+
+/// Closes our ends of the pipes.
+pub fn Child.close_pipes(mut c: Child) needs { Sys } {
+    close(c.stdin)
+    close(c.stdout)
+    close(c.stderr)
+    c.stdin = -1
+    c.stdout = -1
+    c.stderr = -1
+}
+
+/// Broken pipes are reported by `write`, never by a signal.
+pub fn ignore_sigpipe() needs { Sys } { let _ = Sys.signal(SIGPIPE, 1) }

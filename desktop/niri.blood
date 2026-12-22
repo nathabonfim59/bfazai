@@ -1,0 +1,119 @@
+/// niri's IPC socket: one JSON request per connection, one JSON line back.
+namespace fazai.niri
+
+pub struct Window {
+    pub id: str
+    pub app: str
+    pub title: str
+    pub output: str = ""
+    pub workspace: str = ""
+    pub focused: bool = false
+    pub bounds: Option<fazai.Rect> = .None
+}
+
+const UNAVAILABLE: str = "niri: IPC unavailable (NIRI_SOCKET unset or unreachable)"
+
+pub fn available() -> bool needs { std.sys.Env } { (std.sys.Env.var("NIRI_SOCKET") ?? "").trim() != "" }
+
+fn call(request: str) -> std.json.Value needs { fazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { fazai.Fail } {
+    let path: str = (std.sys.Env.var("NIRI_SOCKET") ?? "").trim()
+    if path == "" { fail fazai.Fail { msg: UNAVAILABLE.clone() } }
+    let fd: i32 = fazai.sys.unix_connect(path) catch { e => fail fazai.Fail { msg: "$UNAVAILABLE: ${e.text()}" } }
+    defer fazai.sys.close(fd)
+    if fazai.sys.write_some(fd, std.bytes.of_str("$request\n")) is .None { fail fazai.Fail { msg: UNAVAILABLE.clone() } }
+    let until: u64 = std.sys.Clock.now() + 2000 * fazai.MS
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let open: bool = true
+    while open && (b.len() == 0 || b.byte(b.len() - 1) != '\n') {
+        let now: u64 = std.sys.Clock.now()
+        if now >= until { fail fazai.Fail { msg: "niri: no answer in time" } }
+        if fazai.sys.wait_one(fd, fazai.sys.POLLIN, ((until - now) / fazai.MS + 1).to_i32()) {
+            if fazai.sys.read_some(fd, mut b, 65536) is .Closed { open = false }
+        }
+    }
+    let v: std.json.Value = std.json.Value.parse_bytes(b.view_of()) catch { std.json.Bad { .. } => fail fazai.Fail { msg: "niri: unreadable reply" } }
+    if v.get_view("Err") is .Some(e) { fail fazai.Fail { msg: "niri: ${e.as_str() ?? "refused"}" } }
+    v
+}
+
+fn ask(what: str) -> std.json.Value needs { fazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { fazai.Fail } {
+    let v: std.json.Value = call("\"$what\"")?
+    let ok: std.json.Value = v.get("Ok") catch { NotFound { .. } => fail fazai.Fail { msg: "niri: reply lacks $what" } }
+    ok.get(what) catch { NotFound { .. } => fail fazai.Fail { msg: "niri: reply lacks $what" } }
+}
+
+fn text_at(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn flag_at(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+fn id_at(v: std.json.Value, key: str) -> Option<u64> { if v.get_view(key) is .Some(x) { x.as_u64() } else { .None } }
+
+fn num_at(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn pair_at(v: std.json.Value, key: str) -> Option<(f64, f64)> {
+    let .Some(p) = v.get_view(key) else { return .None }
+    if p.len() != 2 { return .None }
+    let .Some(a) = p.at_view(0) else { return .None }
+    let .Some(b) = p.at_view(1) else { return .None }
+    let .Some(x) = a.as_f64() else { return .None }
+    let .Some(y) = b.as_f64() else { return .None }
+    .Some((x, y))
+}
+
+/// Every window. Bounds are known only where niri reports a position on an active workspace.
+pub fn windows() -> Vec<Window> needs { fazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { fazai.Fail } {
+    let ws: std.json.Value = ask("Windows")?
+    let spaces: std.json.Value = ask("Workspaces")?
+    let outs: std.json.Value = ask("Outputs") catch { fazai.Fail { .. } => std.json.Value.Null }
+    describe(ws, spaces, outs)
+}
+
+fn describe(ws: std.json.Value, spaces: std.json.Value, outs: std.json.Value) -> Vec<Window> {
+    let out: Vec<Window> = []
+    for i in 0..ws.len() {
+        let .Some(w) = ws.at_view(i) else { continue }
+        let win: Window = Window {
+            id: "niri:${id_at(w, "id") ?? 0}",
+            app: text_at(w, "app_id"),
+            title: text_at(w, "title"),
+            focused: flag_at(w, "is_focused"),
+        }
+        let home: Option<u64> = id_at(w, "workspace_id")
+        for j in 0..spaces.len() {
+            let .Some(s) = spaces.at_view(j) else { continue }
+            if home is .None || id_at(s, "id") != home { continue }
+            let name: str = text_at(s, "name")
+            win.workspace = if name != "" { name } else { "${id_at(s, "idx") ?? 0}" }
+            win.output = text_at(s, "output")
+            if flag_at(s, "is_active") { win.bounds = place(w, outs, win.output) }
+        }
+        out.push(move win)
+    }
+    out
+}
+
+fn place(w: std.json.Value, outs: std.json.Value, output: str) -> Option<fazai.Rect> {
+    let .Some(layout) = w.get_view("layout") else { return .None }
+    let .Some(at) = pair_at(layout, "tile_pos_in_workspace_view") else { return .None }
+    let .Some(size) = pair_at(layout, "tile_size") else { return .None }
+    let .Some(o) = outs.get_view(output) else { return .None }
+    let .Some(l) = o.get_view("logical") else { return .None }
+    if !l.is_object() { return .None }
+    .Some(fazai.Rect { x: num_at(l, "x") + at.0, y: num_at(l, "y") + at.1, w: size.0, h: size.1 })
+}
+
+/// The output with keyboard focus, or "".
+pub fn focused_output() -> str needs { fazai.sys.Sys, std.sys.Env, std.sys.Clock } {
+    try { text_at(ask("FocusedOutput")?, "name") } catch { fazai.Fail { .. } => "" }
+}
+
+/// Asks niri to focus a window; `is_focused` tells when it happened.
+pub fn focus(id: str) needs { fazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { fazai.Fail } {
+    if !id.starts_with("niri:") { fail fazai.Fail { msg: "niri: not a niri window id: ${fazai.quote(id)}" } }
+    let n: u64 = std.num.parse_u64(id[5..id.len()]) catch { _ => fail fazai.Fail { msg: "niri: not a niri window id: ${fazai.quote(id)}" } }
+    let _ = call("{\"Action\":{\"FocusWindow\":{\"id\":$n}}}")?
+}
+
+pub fn is_focused(id: str) -> bool needs { fazai.sys.Sys, std.sys.Env, std.sys.Clock } {
+    try { "niri:${id_at(ask("FocusedWindow")?, "id") ?? 0}" == id } catch { fazai.Fail { .. } => false }
+}

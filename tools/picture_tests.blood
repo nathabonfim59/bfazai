@@ -1,0 +1,31 @@
+namespace fazai.picture
+
+test "screenshots shrink to what the model sees" {
+    assert fit(1280, 720) == (1280, 720)
+    assert fit(2880, 1800) == (1280, 800)
+    assert fit(1000, 1000) == (1000, 1000)
+    assert fit(2000, 2000) == (1092, 1092)
+    let (w, h) = fit(1440, 2560)
+    assert h == 1280 && w == 720
+}
+
+test "shrinking averages the area a pixel covers" {
+    let px: std.bytes.Bytes = std.bytes.Bytes.new()
+    for v in [0u8, 100, 200, 100] { px.push_bytes([v, v, v, 255]) }
+    let img: fazai.desk.Image = fazai.desk.Image { w: 4, h: 1, px }
+    let out: std.bytes.Bytes = shrink(img, Box { x: 0, y: 0, w: 4, h: 1 }, 2, 1)
+    assert out.byte(0) == 50 && out.byte(3) == 150
+    let cut: std.bytes.Bytes = shrink(img, Box { x: 1, y: 0, w: 2, h: 1 }, 2, 1)
+    assert cut.byte(0) == 100 && cut.byte(3) == 200
+}
+
+test "the png holds the rows it was given" {
+    let rgb: std.bytes.Bytes = std.bytes.Bytes.new()
+    rgb.push_bytes([1, 2, 3, 4, 5, 6, 1, 2, 3, 9, 9, 9])
+    let p: std.bytes.Bytes = png(rgb, 2, 2)
+    assert p.byte(1) == 'P'
+    assert std.bytes.load_u32_be(p.view_of(), 16) == 2
+    let n: u64 = std.bytes.load_u32_be(p.view_of(), 33).to_u64()
+    let rows: Vec<u8> = std.compress.deflate.inflate_zlib(p.view_range(41, 41 + n), std.compress.deflate.Options { max_out: 100 })?
+    assert rows == [1, 1, 2, 3, 3, 3, 3, 2, 0, 0, 0, 5, 4, 3]
+}

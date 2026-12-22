@@ -1,0 +1,362 @@
+/// What the capsule says: follows the news of a turn and lays it out.
+namespace fazai.view
+
+pub const WIDTH: f64 = 420.0
+pub const HEIGHT: f64 = 480.0
+const HOLD: u64 = 8_000_000_000
+const HOLD_REPLY: u64 = 4_000_000_000
+const HOLD_WORD: u64 = 250_000_000
+const HOLD_MAX: u64 = 20_000_000_000
+/// An approval can't be allowed by a click that was already on its way.
+const ARM: u64 = 500_000_000
+const BARS: u64 = 14
+const DETAIL_LINES: u64 = 12
+const REPLY_LINES: u64 = 10
+
+const PLATE: u32 = 0x0a0a0a
+const CARD: u32 = 0x161616
+const HAIR: u32 = 0x282828
+const TEXT: u32 = 0xfafafa
+const LABEL: u32 = 0xebebf0
+const MUTED: u32 = 0xaeaeae
+const ERROR: u32 = 0xff453a
+
+@derive(Copy, Eq)
+pub enum Press { Allow, Deny, Cancel, Resume, Close }
+
+@derive(Copy)
+pub struct Button {
+    pub at: fazai.Rect
+    pub press: Press
+}
+
+pub struct View {
+    state: fazai.State = .Idle
+    reason: str = ""
+    stable: str = ""
+    tentative: str = ""
+    reply: str = ""
+    /// The next words start a new message.
+    whole: bool = false
+    step: str = ""
+    steps: u64 = 0
+    asked: Option<fazai.Approval> = .None
+    asked_at: u64 = 0
+    notice: str = ""
+    notice_until: u64 = 0
+    error: str = ""
+    bars: Vec<f64> = []
+    unwatched: bool = false
+    pub yolo: bool = false
+    shown: bool = false
+    /// When it goes away by itself, 0 for not.
+    hide_at: u64 = 0
+}
+
+pub fn view() -> View { View {} }
+
+fn fresh(mut v: View) {
+    let old: View = std.mem.replace(mut v, View {})
+    v.yolo = old.yolo
+    v.unwatched = old.unwatched
+    v.state = old.state
+}
+
+fn words(s: str) -> u64 {
+    let n: u64 = 0
+    for w in s.split(" ") { if w != "" { n += 1 } }
+    n
+}
+
+pub fn View.news(mut v: View, n: fazai.News, now: u64) {
+    match n {
+        .State { state, reason } => v.enter(state, reason, now),
+        .Level(x) => {
+            if v.bars.len() >= BARS { v.bars.remove(0) catch { NotFound { .. } => 0.0 } }
+            v.bars.push(x)
+        },
+        .Partial { stable, tentative } => {
+            v.stable = stable.clone()
+            v.tentative = tentative.clone()
+        },
+        .User(_) => {
+            fresh(mut v)
+            v.shown = true
+        },
+        .Delta(t) => {
+            if v.whole { v.reply = "" }
+            v.whole = false
+            v.reply.push(t)
+        },
+        .Assistant(t) => {
+            v.reply = t.clone()
+            v.whole = true
+        },
+        .Started(s) => {
+            v.steps += 1
+            v.step = s.title.clone()
+        },
+        .Finished(s) => if s.status == .Denied { v.step = "Not allowed: ${s.title}" },
+        .Asked(a) => {
+            v.asked = .Some(a.clone())
+            v.asked_at = now
+        },
+        .Answered { .. } => v.asked = .None,
+        .Notice(t) => {
+            v.notice = t.clone()
+            v.notice_until = now + HOLD
+            v.shown = true
+            if !v.state.busy() { v.hide_at = std.num.max(v.hide_at, now + HOLD) }
+        },
+        .Failed(t) => v.error = t.clone(),
+        .TurnDone { .. } => v.asked = .None,
+        .Reset => {
+            fresh(mut v)
+            v.state = .Idle
+        },
+        .Health(h) => v.unwatched = h.takeover != "",
+        .Yolo(on) => v.yolo = on,
+    }
+}
+
+fn View.enter(mut v: View, s: fazai.State, reason: str, now: u64) {
+    if s == .Listening { fresh(mut v) }
+    v.state = s
+    v.reason = reason.clone()
+    v.shown = true
+    v.hide_at = 0
+    match s {
+        .Idle => {
+            if reason == "Nothing was heard" {
+                v.notice = reason.clone()
+                v.notice_until = now + HOLD / 2
+            }
+            v.shown = v.notice != "" && now < v.notice_until
+            v.hide_at = v.notice_until
+        },
+        .Done => v.hide_at = now + std.num.min(HOLD_REPLY + words(v.reply) * HOLD_WORD, HOLD_MAX),
+        .Error => v.hide_at = now + HOLD,
+        _ => {},
+    }
+}
+
+/// Lets time pass; true when that changed what shows.
+pub fn View.tick(mut v: View, now: u64) -> bool {
+    let changed: bool = false
+    if v.notice != "" && now >= v.notice_until {
+        v.notice = ""
+        changed = true
+    }
+    if v.shown && v.hide_at != 0 && now >= v.hide_at {
+        v.shown = false
+        changed = true
+    }
+    changed
+}
+
+pub fn View.due(v: View) -> u64 {
+    let at: u64 = if v.shown { v.hide_at } else { 0 }
+    if v.notice != "" && (at == 0 || v.notice_until < at) { at = v.notice_until }
+    at
+}
+
+pub fn View.dismiss(mut v: View) { if !v.state.busy() { v.shown = false } }
+
+pub fn View.reveal(mut v: View, now: u64) {
+    v.shown = true
+    if !v.state.busy() { v.hide_at = now + HOLD }
+}
+
+/// Whether anything is on screen: a marker stays while nothing asks for approval.
+pub fn View.visible(v: View) -> bool { v.shown || v.yolo }
+
+/// Whether a click may allow the pending approval yet.
+pub fn View.armed(v: View, now: u64) -> bool { v.asked is .Some(_) && now >= v.asked_at + ARM }
+
+fn accent(s: fazai.State) -> u32 {
+    match s {
+        .Listening => 0xff0609,
+        .Transcribing => 0x3b6cff,
+        .Thinking => 0x3b6cff,
+        .Acting => 0x8b5cf6,
+        .Waiting => 0xf5a524,
+        .Done => 0x30d158,
+        .Error => ERROR,
+        _ => MUTED,
+    }
+}
+
+fn label(v: View) -> str {
+    match v.state {
+        .Idle => "fazai",
+        .Listening => "Listening",
+        .Transcribing => "Transcribing",
+        .Thinking => "Thinking",
+        .Acting => if v.step == "" { "Working" } else { v.step.clone() },
+        .Waiting => "Waiting for you",
+        .Paused => "Paused",
+        .Done => "Done",
+        .Error => "Something went wrong",
+    }
+}
+
+/// One row of the panel.
+enum Row {
+    Lines { text: Vec<str>, size: f64, color: u32, card: bool }
+    Buttons(Vec<(str, Press)>)
+}
+
+fn Row.height(r: Row) -> f64 {
+    match r {
+        .Lines { text, size, card, .. } => text.len().to_f64() * line(size) + if card { 24.0 } else { 8.0 },
+        .Buttons(_) => 48.0,
+    }
+}
+
+fn line(size: f64) -> f64 { (size * 1.45).ceil() }
+
+/// Long text keeps its end, where the news is.
+fn tail(move all: Vec<str>, max: u64) -> Vec<str> {
+    if all.len() <= max { return all }
+    let out: Vec<str> = all.slice(all.len() - max + 1, all.len())
+    let cut: Vec<str> = ["…"]
+    for l in out { cut.push(l.clone()) }
+    cut
+}
+
+fn rows(v: View, t: fazai.paint.Type) -> Vec<Row> {
+    let w: f64 = WIDTH - 32.0
+    let out: Vec<Row> = []
+    if v.asked is .Some(a) {
+        out.push(.Lines { text: t.wrap(a.title, 14.0, w), size: 14.0, color: TEXT, card: false })
+        let detail: Vec<str> = t.wrap(a.detail, 13.0, w - 24.0)
+        let fits: bool = detail.len() <= DETAIL_LINES
+        if fits { out.push(.Lines { text: detail, size: 13.0, color: LABEL, card: true }) } else {
+            // Nobody should allow what they can't read.
+            out.push(.Lines { text: t.wrap("Too long to show here. Read it with “fazai ctl status”, then use “fazai ctl approve”.", 13.0, w - 24.0), size: 13.0, color: LABEL, card: true })
+        }
+        out.push(.Lines { text: t.wrap(a.risk, 12.0, w), size: 12.0, color: MUTED, card: false })
+        out.push(.Buttons(if fits { [("Don't allow", .Deny), ("Allow", .Allow)] } else { [("Don't allow", .Deny)] }))
+        return out
+    }
+    if v.error != "" && v.state == .Error { out.push(.Lines { text: tail(t.wrap(v.error, 13.0, w), 6), size: 13.0, color: TEXT, card: false }) } else if v.reply != "" {
+        out.push(.Lines { text: tail(t.wrap(v.reply, 13.0, w), REPLY_LINES), size: 13.0, color: TEXT, card: false })
+    }
+    if v.state == .Paused {
+        if v.reason != "" { out.push(.Lines { text: t.wrap(v.reason, 13.0, w), size: 13.0, color: MUTED, card: false }) }
+        out.push(.Buttons([("Cancel", .Cancel), ("Continue", .Resume)]))
+    }
+    if v.notice != "" { out.push(.Lines { text: t.wrap(v.notice, 12.0, w), size: 12.0, color: MUTED, card: false }) }
+    out
+}
+
+/// Draws the capsule at the top of a canvas (or its bottom) and answers its box and buttons.
+pub fn View.draw(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, bottom: bool) -> (fazai.Rect, Vec<Button>) {
+    let buttons: Vec<Button> = []
+    let marker: str = if v.yolo { "Yolo mode" } else { "" }
+    let marker_w: f64 = if v.yolo { t.width(marker, 12.0) + 16.0 } else { 0.0 }
+    if !v.shown {
+        let w: f64 = t.width(marker, 12.0) + 48.0
+        let box: fazai.Rect = fazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - 32.0 } else { 0.0 }, w, h: 32.0 }
+        plate(mut c, box)
+        dot(mut c, box.x + 16.0, box.y + 12.0, MUTED)
+        c.write(mut t, marker, box.x + 32.0, box.y + 20.5, 12.0, fazai.paint.rgb(MUTED))
+        return (box, buttons)
+    }
+    let body: Vec<Row> = rows(v, t)
+    let said: bool = v.stable != "" || v.tentative != ""
+    let live: bool = said && (v.state == .Listening || v.state == .Transcribing)
+    let meter: f64 = if v.state == .Listening { BARS.to_f64() * 5.0 + 8.0 } else { 0.0 }
+    let count: str = if v.steps > 0 && v.state.busy() { "Step ${v.steps}" } else if v.steps == 1 && v.state == .Done { "1 step" } else if v.steps > 1 && v.state == .Done { "${v.steps} steps" } else { "" }
+    let count_w: f64 = if count == "" { 0.0 } else { t.width(count, 12.0) + 12.0 }
+    let close: f64 = 36.0
+    let head: str = if live { "" } else { label(v) }
+    let wide: bool = !body.is_empty() || live
+    let w: f64 = if wide { WIDTH } else { (t.width(head, 13.0) + 40.0 + meter + count_w + marker_w + close).min(WIDTH).ceil() }
+    let h: f64 = 40.0
+    for r in body { h += r.height() }
+    if !body.is_empty() { h += 6.0 }
+    h = h.min(HEIGHT)
+    let box: fazai.Rect = fazai.Rect { x: ((WIDTH - w) / 2.0).floor(), y: if bottom { HEIGHT - h } else { 0.0 }, w, h }
+    plate(mut c, box)
+    dot(mut c, box.x + 16.0, box.y + 16.0, accent(v.state))
+    let x: f64 = box.x + 34.0
+    let right: f64 = box.x + box.w - close
+    cross(mut c, right + 18.0, box.y + 20.0)
+    buttons.push(Button { at: fazai.Rect { x: right + 4.0, y: box.y + 6.0, w: 28.0, h: 28.0 }, press: if v.state.busy() { .Cancel } else { .Close } })
+    if v.yolo {
+        right -= marker_w
+        c.write(mut t, marker, right + 8.0, box.y + 24.5, 12.0, fazai.paint.rgb(MUTED))
+    }
+    if count != "" {
+        right -= count_w
+        c.write(mut t, count, right + 4.0, box.y + 24.5, 12.0, fazai.paint.rgb(MUTED))
+    }
+    if meter > 0.0 {
+        right -= meter
+        for i in 0..BARS {
+            let at: u64 = i + v.bars.len()
+            let level: f64 = if at >= BARS { v.bars[at - BARS] } else { 0.0 }
+            let bh: f64 = 3.0 + 17.0 * level
+            c.fill(fazai.Rect { x: right + 4.0 + i.to_f64() * 5.0, y: box.y + 20.0 - bh / 2.0, w: 3.0, h: bh }, 1.5, fazai.paint.rgb(accent(.Listening)))
+        }
+    }
+    if live { live_words(v, mut c, mut t, x, box.y + 24.5, right - x - 6.0) } else { c.write(mut t, t.fit(head, 13.0, right - x - 4.0), x, box.y + 24.5, 13.0, fazai.paint.rgb(LABEL)) }
+    if !body.is_empty() { c.fill(fazai.Rect { x: box.x + 1.0, y: box.y + 39.0, w: box.w - 2.0, h: 1.0 }, 0.0, fazai.paint.rgb(HAIR)) }
+    let y: f64 = box.y + 44.0
+    for r in body {
+        match r {
+            .Lines { text, size, color, card } => {
+                let pad: f64 = if card { 12.0 } else { 0.0 }
+                if card { c.fill(fazai.Rect { x: box.x + 16.0, y: y + 4.0, w: box.w - 32.0, h: r.height() - 8.0 }, 8.0, fazai.paint.rgb(CARD)) }
+                let base: f64 = y + size * 1.1 + if card { 11.0 } else { 3.0 }
+                for l in text {
+                    c.write(mut t, l, box.x + 16.0 + pad, base, size, fazai.paint.rgb(color))
+                    base += line(size)
+                }
+            },
+            .Buttons(all) => {
+                let bw: f64 = (box.w - 32.0 - 8.0 * (all.len() - 1).to_f64()) / all.len().to_f64()
+                for i in 0..all.len() {
+                    let at: fazai.Rect = fazai.Rect { x: box.x + 16.0 + i.to_f64() * (bw + 8.0), y: y + 6.0, w: bw, h: 34.0 }
+                    let main: bool = all[i].1 == .Allow || all[i].1 == .Resume
+                    c.fill(at, 6.0, fazai.paint.rgb(if main { TEXT } else { 0x242424 }))
+                    c.write(mut t, all[i].0, at.x + (bw - t.width(all[i].0, 13.0)) / 2.0, at.y + 21.5, 13.0, fazai.paint.rgb(if main { 0x111111 } else { TEXT }))
+                    buttons.push(Button { at, press: all[i].1 })
+                }
+            },
+        }
+        y += r.height()
+    }
+    (box, buttons)
+}
+
+fn plate(mut c: fazai.paint.Canvas, box: fazai.Rect) {
+    let r: f64 = std.f64.min(14.0, box.h / 2.0)
+    c.fill(box, r, fazai.paint.rgb(PLATE))
+    c.outline(box, r, 1.0, fazai.paint.rgb(HAIR))
+}
+
+fn dot(mut c: fazai.paint.Canvas, x: f64, y: f64, color: u32) { c.fill(fazai.Rect { x, y, w: 8.0, h: 8.0 }, 4.0, fazai.paint.rgb(color)) }
+
+fn cross(mut c: fazai.paint.Canvas, x: f64, y: f64) {
+    c.line(fazai.Point { x: x - 4.0, y: y - 4.0 }, fazai.Point { x: x + 4.0, y: y + 4.0 }, 1.4, fazai.paint.rgb(MUTED))
+    c.line(fazai.Point { x: x - 4.0, y: y + 4.0 }, fazai.Point { x: x + 4.0, y: y - 4.0 }, 1.4, fazai.paint.rgb(MUTED))
+}
+
+/// The newest words that fit: settled ones bright, the ones that may still change muted.
+fn live_words(v: View, mut c: fazai.paint.Canvas, mut t: fazai.paint.Type, x: f64, y: f64, w: f64) {
+    let sure: str = if v.stable != "" && v.tentative != "" { "${v.stable.trim()} " } else { v.stable.trim() }
+    let maybe: str = v.tentative.trim()
+    while t.width("$sure$maybe", 13.0) > w && (sure != "" || maybe != "") {
+        if sure != "" { sure = rest(sure) } else { maybe = rest(maybe) }
+    }
+    c.write(mut t, sure, x, y, 13.0, fazai.paint.rgb(TEXT))
+    c.write(mut t, maybe, x + t.width(sure, 13.0), y, 13.0, fazai.paint.rgb(MUTED))
+}
+
+/// Everything after the first word.
+fn rest(s: str) -> str {
+    let at: u64 = s.find(" ") catch { NotFound { .. } => return "" }
+    s[at + 1..s.len()].clone()
+}

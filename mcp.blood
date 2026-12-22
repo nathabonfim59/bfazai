@@ -1,0 +1,211 @@
+/// `fazai mcp`: the MCP server Claude Code starts. It speaks JSON-RPC on stdin and stdout and hands
+/// every tool call to the daemon, with the session's capability and an id the model never sees.
+namespace fazai.mcp
+
+const MAX_LINE: u64 = 8388608
+const MAX_PENDING: u64 = 32
+const VERSIONS: [str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]
+
+struct Pending {
+    /// The client's request id, as JSON.
+    id: str
+    ipc: u64
+    request: str
+    call: bool
+}
+
+struct Mcp {
+    out: Vec<str> = []
+    /// Requests for the daemon.
+    down: Vec<str> = []
+    pending: Vec<Pending> = []
+    session: str
+    seq: u64 = 0
+    greeted: bool = false
+    ready: bool = false
+}
+
+fn Mcp.result(mut m: Mcp, id: str, json: str) { m.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":$json}") }
+
+fn Mcp.error(mut m: Mcp, id: str, code: i64, msg: str) {
+    m.out.push("{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{\"code\":$code,\"message\":${std.json.encode(msg)}}}")
+}
+
+/// A request id as it is echoed: a string or an integer.
+fn id_json(v: std.json.Value) -> Option<str> {
+    if v.as_str() is .Some(s) { return .Some(std.json.encode(s)) }
+    if v.as_i64() is .Some(n) { return .Some("$n") }
+    .None
+}
+
+fn sub(v: std.json.Value, key: str) -> std.json.Value { if v.get_view(key) is .Some(x) { x.to_owned() } else { .Null } }
+
+fn text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// Takes one line from the client. `request` is a fresh unpredictable id for a tool call.
+fn Mcp.take(mut m: Mcp, line: [u8], request: str) {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch {
+        std.json.Bad { .. } => {
+            m.error("null", -32700, "invalid JSON")
+            return
+        }
+    }
+    if !(v is .Object { .. }) {
+        m.error("null", -32600, "request must be a JSON object")
+        return
+    }
+    let method: str = text(v, "method")
+    if text(v, "jsonrpc") != "2.0" || method == "" {
+        m.error("null", -32600, "not a JSON-RPC 2.0 request")
+        return
+    }
+    let params: std.json.Value = sub(v, "params")
+    let .Some(raw) = v.get_view("id") else {
+        m.notified(method, params)
+        return
+    }
+    let .Some(id) = id_json(raw) else {
+        m.error("null", -32600, "id must be a string or integer")
+        return
+    }
+    if method.starts_with("notifications/") {
+        m.error(id, -32600, "notification methods take no id")
+        return
+    }
+    if m.pending.len() >= MAX_PENDING {
+        m.error(id, -32000, "too many requests in flight")
+        return
+    }
+    if m.pending.any({ p => p.id == id }) {
+        m.error(id, -32600, "duplicate request id")
+        return
+    }
+    match method {
+        "initialize" => m.initialize(id, text(params, "protocolVersion")),
+        "ping" => m.result(id, "{}"),
+        "tools/list" => if m.may(id) { m.forward(id, "tools.list", "null", "") },
+        "tools/call" => if m.may(id) { m.call(id, params, request) },
+        _ => m.error(id, -32601, "unknown method $method"),
+    }
+}
+
+fn Mcp.may(mut m: Mcp, id: str) -> bool {
+    if !m.ready { m.error(id, -32002, "client is not initialized") }
+    m.ready
+}
+
+fn Mcp.initialize(mut m: Mcp, id: str, want: str) {
+    if want == "" {
+        m.error(id, -32602, "initialize needs params.protocolVersion")
+        return
+    }
+    if m.greeted {
+        m.error(id, -32600, "already initialized")
+        return
+    }
+    m.greeted = true
+    let v: str = if VERSIONS.any({ x => x == want }) { want } else { VERSIONS[0] }
+    m.result(id, "{\"protocolVersion\":\"$v\",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"fazai\",\"version\":\"${fazai.VERSION}\"}}")
+}
+
+fn Mcp.notified(mut m: Mcp, method: str, params: std.json.Value) {
+    if method == "notifications/initialized" && m.greeted { m.ready = true }
+    if method != "notifications/cancelled" { return }
+    let .Some(id) = id_json(sub(params, "requestId")) else { return }
+    for p in m.pending {
+        if p.id == id && p.call {
+            m.seq += 1
+            m.down.push("{\"id\":${m.seq},\"method\":\"tools.cancel\",\"params\":{\"session\":${std.json.encode(m.session)},\"requestId\":\"${p.request}\"}}")
+        }
+    }
+}
+
+fn Mcp.call(mut m: Mcp, id: str, params: std.json.Value, request: str) {
+    let name: str = text(params, "name")
+    if name == "" {
+        m.error(id, -32602, "tools/call needs params {name, arguments}")
+        return
+    }
+    let args: std.json.Value = sub(params, "arguments")
+    if !(args is .Null || args is .Object { .. }) {
+        m.error(id, -32602, "tools/call arguments must be an object")
+        return
+    }
+    let o: fazai.Obj = fazai.obj()
+    o.text("name", name)
+    o.raw("arguments", if args is .Null { "{}" } else { std.json.encode(args) })
+    o.text("session", m.session)
+    o.text("requestId", request)
+    m.forward(id, "tools.call", o.end(), request)
+}
+
+fn Mcp.forward(mut m: Mcp, id: str, method: str, params: str, request: str) {
+    m.seq += 1
+    m.pending.push(Pending { id: id.clone(), ipc: m.seq, request: request.clone(), call: request != "" })
+    m.down.push("{\"id\":${m.seq},\"method\":\"$method\",\"params\":$params}")
+}
+
+/// Takes one answer from the daemon.
+fn Mcp.answered(mut m: Mcp, line: [u8]) {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return }
+    let ipc: u64 = sub(v, "id").as_u64() ?? 0
+    for p in m.pending.clone() { if p.ipc == ipc { m.finish(p, text(v, "error"), std.json.encode(sub(v, "result"))) } }
+    m.pending.retain { p => p.ipc != ipc }
+}
+
+fn Mcp.finish(mut m: Mcp, p: Pending, error: str, result: str) {
+    if error == "" { m.result(p.id, result) } else if p.call { m.result(p.id, "{\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(error)}}],\"isError\":true}") } else { m.error(p.id, -32603, error) }
+}
+
+/// The daemon is gone: everything waiting on it fails.
+fn Mcp.lost(mut m: Mcp) {
+    m.down.clear()
+    let all: Vec<Pending> = m.pending.clone()
+    m.pending.clear()
+    for p in all { m.finish(p, fazai.ipc.NOT_RUNNING, "") }
+}
+
+/// Serves until stdin ends.
+pub fn serve() needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    fazai.sys.set_nonblocking(0)
+    fazai.sys.set_nonblocking(1)
+    let up: fazai.sys.Lines = fazai.sys.lines(MAX_LINE)
+    let down: fazai.sys.Lines = fazai.sys.lines(16777216)
+    let m: Mcp = Mcp { session: std.sys.Env.var("FAZAI_MCP_SESSION") ?? "" }
+    let sock: i32 = -1
+    defer if sock >= 0 { fazai.sys.close(sock) }
+    loop {
+        up.fill(0)
+        if up.too_long {
+            m.error("null", -32600, "message is too long")
+            up.skip_line()
+        }
+        while up.next() is .Some(line) {
+            let raw: Vec<u8> = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail fazai.Fail { msg: "mcp: no random numbers" } }
+            m.take(line, std.enc.hex_str(raw))
+        }
+        if !m.down.is_empty() && sock < 0 { sock = fazai.sys.unix_connect(fazai.ipc.socket_path()) catch { fazai.sys.SysError { .. } => -1 } }
+        if sock < 0 { m.lost() } else {
+            for l in m.down { down.put(l) }
+            m.down.clear()
+            let alive: bool = down.flush(sock)
+            down.fill(sock)
+            while down.next() is .Some(line) { m.answered(line) }
+            if !alive || down.ended || down.too_long {
+                fazai.sys.close(sock)
+                sock = -1
+                down = fazai.sys.lines(16777216)
+                m.lost()
+            }
+        }
+        for l in m.out { up.put(l) }
+        m.out.clear()
+        if !up.flush(1) { return }
+        // Nobody is left to read an answer once the client closed its end.
+        if up.ended { return }
+        let fds: Vec<fazai.sys.PollFd> = [fazai.sys.PollFd { fd: 0, events: fazai.sys.POLLIN, revents: 0 }]
+        if up.pending() { fds.push(fazai.sys.PollFd { fd: 1, events: fazai.sys.POLLOUT, revents: 0 }) }
+        if sock >= 0 { fds.push(fazai.sys.PollFd { fd: sock, events: if down.pending() { fazai.sys.POLLIN | fazai.sys.POLLOUT } else { fazai.sys.POLLIN }, revents: 0 }) }
+        let _ = fazai.sys.wait(mut fds, 60000)
+    }
+}

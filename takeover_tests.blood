@@ -1,0 +1,42 @@
+namespace fazai.takeover
+
+fn device(pointer: bool) -> Device {
+    Device { name: "event0", fd: -1, kind: Kind { keyboard: !pointer, pointer }, made: false, buf: std.bytes.Bytes.new() }
+}
+
+test "presses signal once, releases and repeats do not" {
+    let k: Device = device(false)
+    assert translate(mut k, 1, 1, 30, 1) == .Some(.Key)
+    assert translate(mut k, 1, 1, 30, 2) is .None
+    assert translate(mut k, 1, 1, 30, 0) is .None
+    assert translate(mut k, 1, 1, 1, 1) == .Some(.Escape)
+    assert translate(mut k, 1, 1, 0x110, 1) == .Some(.Click)
+    assert translate(mut k, 1, 3, 0, 5) is .None
+}
+
+test "motion and the wheel are thinned out" {
+    let m: Device = device(true)
+    assert translate(mut m, 100, 2, 0, 5) == .Some(.Motion)
+    assert translate(mut m, 200, 2, 1, 5) is .None
+    assert translate(mut m, 100 + COALESCE, 3, 53, 5) == .Some(.Motion)
+    assert translate(mut m, 100, 2, 8, 1) == .Some(.Wheel)
+    assert translate(mut m, 200, 2, 11, 120) is .None
+}
+
+test "devices are told apart by udev, else by what they can do" {
+    assert classify("E:ID_INPUT=1\nE:ID_INPUT_KEYBOARD=1\n", "", "", "") == Kind { keyboard: true, pointer: false }
+    assert classify("E:ID_INPUT=1\nE:ID_INPUT_TOUCHPAD=1\nE:ID_INPUT_MOUSE=1\n", "", "", "") == Kind { keyboard: false, pointer: true }
+    assert classify("E:ID_INPUT=1\nE:ID_INPUT_SWITCH=1\nE:ID_INPUT_KEYBOARD=1\n", "", "", "") == Kind { keyboard: false, pointer: false }
+    assert classify("", "40000002 100000000000 40000002", "", "") == Kind { keyboard: false, pointer: false }
+    assert classify("", "fffffffffffffffe\n", "3\n", "0\n") == Kind { keyboard: true, pointer: true }
+}
+
+test "no devices is a reason not to act" {
+    assert none().problem() == "Takeover detection hasn't started yet"
+    let w: Watch = Watch { listed: true, next_scan: 1 }
+    assert w.problem() == "Can't read the keyboard or mouse; add yourself to the input group"
+    w.devices.push(device(false))
+    assert w.problem() == "Can't read the mouse; add yourself to the input group"
+    w.devices.push(device(true))
+    assert w.problem() == ""
+}

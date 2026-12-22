@@ -1,0 +1,523 @@
+/// Dictation through Hex's local API: plain HTTP to 127.0.0.1, two event streams while the user
+/// speaks and a transcript at the end. The access token goes to that port only and never into an
+/// error text.
+namespace fazai.hex
+
+const REQUEST_TIME: u64 = 5_000_000_000
+const FINISH_TIME: u64 = 125_000_000_000
+const CANCEL_TIME: u64 = 2_000_000_000
+const BEAT: u64 = 3_000_000_000
+const START_TIME: u64 = 5_000_000_000
+const START_POLL: u64 = 150_000_000
+const MAX_BODY: u64 = 1048576
+/// The `chunk` of a body whose closing chunk was seen.
+const LAST: u64 = 18446744073709551615
+const NOT_RUNNING: str = "Hex isn't running"
+const BUSY: str = "Hex is already recording"
+
+struct Server {
+    port: u16
+    token: str
+}
+
+/// One request over its own connection.
+struct Call {
+    fd: i32 = -1
+    out: std.bytes.Bytes
+    raw: std.bytes.Bytes
+    body: std.bytes.Bytes
+    status: u64 = 0
+    chunked: bool = false
+    /// Bytes still to come, when the header says how many.
+    length: Option<u64> = .None
+    /// Bytes left of the current chunk, its line break included.
+    chunk: u64 = 0
+    done: bool = false
+    error: str = ""
+    due: u64 = 0
+}
+
+fn server() -> Server needs { std.sys.Host } fails { fazai.Fail } {
+    let base: str = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    if !base.starts_with("/") { base = "${std.sys.Env.var("HOME") ?? ""}/.local/share" }
+    let path: str = "$base/hex/local-api.json"
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 65536) catch { _ => fail fazai.Fail { msg: NOT_RUNNING.clone() } }
+    parse_server(raw.view_of())?
+}
+
+fn parse_server(raw: [u8]) -> Server fails { fazai.Fail } {
+    let bad: str = "Hex's local-api.json is invalid"
+    let v: std.json.Value = std.json.Value.parse_bytes(raw) catch { std.json.Bad { .. } => fail fazai.Fail { msg: bad } }
+    let port: u64 = if v.get_view("port") is .Some(p) { p.as_u64() ?? 0 } else { 0 }
+    let token: str = if v.get_view("token") is .Some(t) { t.as_str() ?? "" } else { "" }
+    if port < 1 || port > 65535 || !header_safe(token) { fail fazai.Fail { msg: bad } }
+    Server { port: port.to_u16(), token }
+}
+
+fn header_safe(s: str) -> bool { s.trim() != "" && !s.contains("\r") && !s.contains("\n") }
+
+/// Part of a URL path, so nothing Hex sends can lead elsewhere.
+fn path_safe(s: str) -> bool {
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' && b != '.' && b != ':' { return false }
+    }
+    s != "" && s != "." && s != ".."
+}
+
+fn request(s: Server, method: str, path: str, owner: str, body: str, stream: bool) -> str {
+    let r: str = "$method $path HTTP/1.1\r\nHost: 127.0.0.1:${s.port}\r\nConnection: close\r\nAuthorization: Bearer ${s.token}\r\n"
+    if owner != "" { r.push("X-Hex-Dictation-Token: $owner\r\n") }
+    r.push(if stream { "Accept: text/event-stream\r\nCache-Control: no-cache\r\n" } else { "Accept: application/json\r\n" })
+    if body != "" { r.push("Content-Type: application/json\r\n") }
+    if method == "POST" { r.push("Content-Length: ${body.len()}\r\n") }
+    r.push("\r\n$body")
+    r
+}
+
+fn open_call(s: Server, method: str, path: str, owner: str, body: str, stream: bool, due: u64) -> Call needs { fazai.sys.Sys } {
+    let c: Call = blank_call()
+    c.due = due
+    c.out.push_str(request(s, method, path, owner, body, stream))
+    c.fd = fazai.sys.loopback_connect(s.port) catch {
+        _ => {
+            c.done = true
+            c.error = NOT_RUNNING.clone()
+            -1
+        }
+    }
+    c
+}
+
+fn blank_call() -> Call { Call { out: std.bytes.Bytes.new(), raw: std.bytes.Bytes.new(), body: std.bytes.Bytes.new() } }
+
+fn Call.finish(mut c: Call, error: str) needs { fazai.sys.Sys } {
+    if c.done { return }
+    c.done = true
+    c.error = error.clone()
+    fazai.sys.close(c.fd)
+    c.fd = -1
+}
+
+fn Call.watch(c: Call, mut fds: Vec<fazai.sys.PollFd>) {
+    if c.done || c.fd < 0 { return }
+    fds.push(fazai.sys.PollFd { fd: c.fd, events: if c.out.is_empty() { fazai.sys.POLLIN } else { fazai.sys.POLLOUT }, revents: 0 })
+}
+
+fn Call.pump(mut c: Call, now: u64) needs { fazai.sys.Sys } {
+    if c.done { return }
+    if c.due != 0 && now >= c.due {
+        c.finish("Hex did not answer in time")
+        return
+    }
+    if !c.out.is_empty() {
+        if !fazai.sys.wait_one(c.fd, fazai.sys.POLLOUT, 0) { return }
+        if fazai.sys.connect_error(c.fd) != 0 {
+            c.finish(NOT_RUNNING)
+            return
+        }
+        match fazai.sys.write_some(c.fd, c.out.view_of()) {
+            .Some(n) => c.out.consume(n),
+            .None => c.finish("Hex closed the connection"),
+        }
+        return
+    }
+    let ended: bool = false
+    for _ in 0..16 {
+        match fazai.sys.read_some(c.fd, mut c.raw, 65536) {
+            .Data(_) => {},
+            .Empty => break,
+            .Closed => {
+                ended = true
+                break
+            },
+        }
+    }
+    let bad: str = c.decode()
+    if bad != "" {
+        c.finish(bad)
+        return
+    }
+    if c.complete() { c.finish("") } else if ended {
+        c.finish(if c.status == 0 || c.chunked || c.length is .Some(_) { "Hex closed the connection early" } else { "" })
+    }
+}
+
+fn Call.complete(c: Call) -> bool {
+    if c.status == 0 { return false }
+    if c.length is .Some(left) { return left == 0 }
+    c.chunked && c.chunk == LAST
+}
+
+/// Moves what arrived from `raw` to `body`; answers what is wrong with it, or "".
+fn Call.decode(mut c: Call) -> str {
+    if c.status == 0 {
+        let text: str = std.text.from_utf8_lossy(c.raw.view_of())
+        if !text.contains("\r\n\r\n") { return if c.raw.len() > 65536 { "Hex sent an oversized header" } else { "" } }
+        let head: str = text.split("\r\n\r\n")[0].clone()
+        c.raw.consume(head.len() + 4)
+        let lines: Vec<str> = head.split("\r\n")
+        let first: Vec<str> = lines[0].split(" ")
+        if first.len() < 2 || !first[0].starts_with("HTTP/1.") { return "Hex sent an unreadable answer" }
+        c.status = std.num.parse_u64(first[1]) catch { _ => return "Hex sent an unreadable answer" }
+        for l in lines {
+            let low: str = std.text.ascii_lower_str(l)
+            if low.starts_with("transfer-encoding:") && low.contains("chunked") { c.chunked = true }
+            if low.starts_with("content-length:") {
+                c.length = .Some(std.num.parse_u64(low[15..low.len()].trim()) catch { _ => return "Hex sent an unreadable answer" })
+            }
+        }
+        if c.chunked { c.length = .None }
+    }
+    if !c.chunked {
+        let n: u64 = std.num.min(c.raw.len(), c.length ?? c.raw.len())
+        c.body.push_bytes(c.raw.view_range(0, n))
+        c.raw.consume(n)
+        if c.length is .Some(left) { c.length = .Some(left - n) }
+    }
+    while c.chunked && c.chunk != LAST {
+        if c.chunk > 0 {
+            // The chunk's data and its line break.
+            let n: u64 = std.num.min(c.raw.len(), c.chunk)
+            if n == 0 { break }
+            let data: u64 = if c.chunk > 2 { std.num.min(n, c.chunk - 2) } else { 0 }
+            c.body.push_bytes(c.raw.view_range(0, data))
+            c.raw.consume(n)
+            c.chunk -= n
+            continue
+        }
+        let end: u64 = 0
+        while end < c.raw.len() && c.raw.byte(end) != '\n' { end += 1 }
+        if end == c.raw.len() { return if end > 1024 { "Hex sent an unreadable answer" } else { "" } }
+        let size: u64 = 0
+        let i: u64 = 0
+        while i < end && std.enc.hex_nibble(c.raw.byte(i)) is .Some(d) {
+            if size > MAX_BODY { return "Hex sent an oversized answer" }
+            size = size * 16 + d.to_u64()
+            i += 1
+        }
+        if i == 0 { return "Hex sent an unreadable answer" }
+        c.raw.consume(end + 1)
+        c.chunk = if size == 0 { LAST } else { size + 2 }
+    }
+    if c.body.len() > MAX_BODY { "Hex sent an oversized answer" } else { "" }
+}
+
+/// Why an answered call failed, or "".
+fn Call.failure(c: Call, what: str, secrets: Vec<str>) -> str {
+    if c.error != "" { return if c.error == NOT_RUNNING { NOT_RUNNING.clone() } else { "$what: ${c.error}" } }
+    if c.status >= 200 && c.status < 300 { return "" }
+    let raw: str = std.text.from_utf8_lossy(c.body.view_of())
+    if raw.contains("dictation-busy") { return BUSY.clone() }
+    if c.status == 401 || c.status == 403 { return "$what: Hex rejected authentication (HTTP ${c.status})" }
+    let detail: str = error_text(raw)
+    for s in secrets { if s != "" { detail = detail.replace(s, "[redacted]") } }
+    if detail == "" { "$what: Hex returned HTTP ${c.status}" } else { "$what: Hex returned HTTP ${c.status}: ${fazai.clip(detail, 200)}" }
+}
+
+fn str_of(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn error_text(raw: str) -> str {
+    let v: std.json.Value = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return raw.trim() }
+    let msg: str = str_of(v, "message")
+    if v.get_view("error") is .Some(e) {
+        if e.as_str() is .Some(s) { return if msg != "" { msg } else { s } }
+        if str_of(e, "message") != "" { return str_of(e, "message") }
+        if msg == "" { return str_of(e, "code") }
+    }
+    if msg != "" { msg } else { str_of(v, "code") }
+}
+
+/// The complete events in a stream's body; the rest stays for later.
+fn take_events(mut body: std.bytes.Bytes) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let at: u64 = 0
+    let used: u64 = 0
+    let kind: str = ""
+    let data: str = ""
+    let has: bool = false
+    loop {
+        let end: u64 = at
+        while end < body.len() && body.byte(end) != '\n' && body.byte(end) != '\r' { end += 1 }
+        // A lone \r at the end may still become \r\n.
+        if end >= body.len() || (body.byte(end) == '\r' && end + 1 == body.len()) { break }
+        let line: str = std.text.from_utf8_lossy(body.view_range(at, end))
+        at = if body.byte(end) == '\r' && body.byte(end + 1) == '\n' { end + 2 } else { end + 1 }
+        if line == "" {
+            if has { out.push((kind.clone(), data.clone())) }
+            kind = ""
+            data = ""
+            has = false
+            used = at
+            continue
+        }
+        if line.starts_with("event:") { kind = std.text.ascii_lower_str(line[6..line.len()].trim()) }
+        if line.starts_with("data:") {
+            if has { data.push("\n") }
+            data.push(line[5..line.len()].trim())
+            has = true
+        }
+    }
+    body.consume(used)
+    out
+}
+
+@derive(Copy, Eq)
+enum Stage { Asking, Starting, Live, Finishing, Over }
+
+pub enum Event {
+    Partial { stable: str, tentative: str }
+    /// Loudness from 0 to 1.
+    Level(f64)
+    Notice(str)
+    Transcript(str)
+    Failed(str)
+}
+
+/// One recording, from asking Hex to start until its transcript.
+pub struct Dictation {
+    stage: Stage = .Asking
+    /// The start or finish request under way.
+    main: Call
+    partials: Call
+    levels: Call
+    beat: Call
+    beating: bool = false
+    next_beat: u64 = 0
+    server: Server
+    id: str = ""
+    owner: str = ""
+    starter: Option<fazai.sys.Child> = .None
+    started: bool = false
+    give_up: u64 = 0
+    retry: u64 = 0
+    /// The user is done speaking, or gave up, before Hex answered.
+    finish_soon: bool = false
+    dropped: bool = false
+    /// The cancel request on its way out.
+    farewell: Call
+}
+
+pub fn listen(now: u64) -> Dictation needs { fazai.sys.Sys, std.sys.Host } {
+    let d: Dictation = Dictation {
+        main: blank_call(),
+        partials: blank_call(),
+        levels: blank_call(),
+        beat: blank_call(),
+        farewell: blank_call(),
+        server: Server { port: 0, token: "" },
+    }
+    d.farewell.done = true
+    ask(mut d, now)
+    d
+}
+
+fn ask(mut d: Dictation, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+    d.stage = .Asking
+    d.server = server() catch {
+        fazai.Fail { msg } => {
+            d.main = blank_call()
+            d.main.finish(msg)
+            return
+        }
+    }
+    d.main = open_call(d.server, "POST", "/dictations", "", "{\"source\":\"fazai\",\"partials\":true}", false, now + REQUEST_TIME)
+}
+
+pub fn Dictation.watch(d: Dictation, mut fds: Vec<fazai.sys.PollFd>) {
+    d.main.watch(mut fds)
+    if d.stage == .Live {
+        d.partials.watch(mut fds)
+        d.levels.watch(mut fds)
+        if d.beating { d.beat.watch(mut fds) }
+    }
+    d.farewell.watch(mut fds)
+}
+
+/// When to look again without input.
+pub fn Dictation.due(d: Dictation) -> u64 {
+    match d.stage {
+        .Starting => d.retry,
+        .Live => if d.beating { d.beat.due } else { d.next_beat },
+        .Over => d.farewell.due,
+        _ => d.main.due,
+    }
+}
+
+/// Whether nothing is left to send.
+pub fn Dictation.over(d: Dictation) -> bool { d.stage == .Over && d.farewell.done }
+
+/// Stops recording and asks for the transcript.
+pub fn Dictation.finish(mut d: Dictation, now: u64) needs { fazai.sys.Sys } {
+    if d.stage != .Live {
+        d.finish_soon = true
+        return
+    }
+    quiet(mut d)
+    d.stage = .Finishing
+    d.main = open_call(d.server, "POST", "/dictations/${d.id}/finish", d.owner, "", false, now + FINISH_TIME)
+}
+
+/// Discards the recording. Keep pumping until `over`.
+pub fn Dictation.cancel(mut d: Dictation, now: u64) needs { fazai.sys.Sys } {
+    if d.dropped || d.stage == .Over { return }
+    d.dropped = true
+    // Hex may still answer a start request with a recording; it is discarded when it does.
+    if d.stage == .Asking && !d.main.done { return }
+    end(mut d, now)
+}
+
+fn quiet(mut d: Dictation) needs { fazai.sys.Sys } {
+    d.partials.finish("")
+    d.levels.finish("")
+    d.beat.finish("")
+    d.beating = false
+}
+
+fn end(mut d: Dictation, now: u64) needs { fazai.sys.Sys } {
+    quiet(mut d)
+    d.main.finish("")
+    if d.id != "" { d.farewell = open_call(d.server, "POST", "/dictations/${d.id}/cancel", d.owner, "", false, now + CANCEL_TIME) }
+    d.stage = .Over
+}
+
+fn give(mut d: Dictation, mut out: Vec<Event>, msg: str, now: u64) needs { fazai.sys.Sys } {
+    end(mut d, now)
+    if !d.dropped { out.push(.Failed(msg.clone())) }
+}
+
+pub fn Dictation.pump(mut d: Dictation, now: u64) -> Vec<Event> needs { fazai.sys.Sys, std.sys.Host } {
+    let out: Vec<Event> = []
+    d.farewell.pump(now)
+    if d.starter is .Some(c) { if c.try_wait() != .Running { d.starter = .None } }
+    match d.stage {
+        .Over => {},
+        .Starting => if now >= d.retry { ask(mut d, now) },
+        .Asking => {
+            d.main.pump(now)
+            if d.main.done { answered(mut d, mut out, now) }
+        },
+        .Finishing => {
+            d.main.pump(now)
+            if d.main.done { finished(mut d, mut out, now) }
+        },
+        .Live => live(mut d, mut out, now),
+    }
+    out
+}
+
+fn answered(mut d: Dictation, mut out: Vec<Event>, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+    let why: str = d.main.failure("start dictation", [d.server.token.clone()])
+    if why == NOT_RUNNING && !d.dropped {
+        if !d.started {
+            d.started = true
+            d.give_up = now + START_TIME
+            d.starter = try { .Some(fazai.sys.spawn(fazai.sys.Spawn { argv: ["hex", "start"], env: fazai.tools.clean_env(), cwd: "/", capture: false })?) } catch { fazai.sys.SysError { .. } => .None }
+            if d.starter is .None { d.give_up = now }
+        }
+        if now < d.give_up {
+            d.stage = .Starting
+            d.retry = now + START_POLL
+            return
+        }
+    }
+    if why != "" {
+        give(mut d, mut out, why, now)
+        return
+    }
+    let v: std.json.Value = std.json.Value.parse_bytes(d.main.body.view_of()) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let id: str = str_of(v, "id")
+    if v.get_view("id") is .Some(x) && x.as_u64() is .Some(n) { id = "$n" }
+    let owner: str = str_of(v, "ownerToken")
+    if !path_safe(id) || !header_safe(owner) {
+        give(mut d, mut out, "start dictation: Hex returned incomplete dictation metadata", now)
+        return
+    }
+    d.id = id
+    d.owner = owner
+    if d.dropped {
+        end(mut d, now)
+        return
+    }
+    d.stage = .Live
+    d.next_beat = now + BEAT
+    d.partials = open_call(d.server, "GET", "/dictations/${d.id}/partials", d.owner, "", true, 0)
+    d.levels = open_call(d.server, "GET", "/dictations/${d.id}/levels", d.owner, "", true, 0)
+    if d.finish_soon { d.finish(now) }
+}
+
+fn finished(mut d: Dictation, mut out: Vec<Event>, now: u64) needs { fazai.sys.Sys } {
+    let why: str = d.main.failure("finish dictation", [d.server.token.clone(), d.owner.clone()])
+    if why != "" {
+        give(mut d, mut out, why, now)
+        return
+    }
+    let v: std.json.Value = std.json.Value.parse_bytes(d.main.body.view_of()) catch { std.json.Bad { .. } => std.json.Value.Null }
+    let said: Option<str> = if v.get_view("transcript") is .Some(t) { t.as_str() } else { .None }
+    match said {
+        .Some(t) => {
+            d.stage = .Over
+            out.push(.Transcript(t))
+        },
+        .None => give(mut d, mut out, "finish dictation: Hex returned incomplete finish response", now),
+    }
+}
+
+/// Takes the events of a display stream. Losing one costs live words, not the recording.
+fn stream_events(mut c: Call, now: u64, mut lost: bool) -> Vec<std.json.Value> needs { fazai.sys.Sys } {
+    let was: bool = c.done
+    c.pump(now)
+    let got: Vec<std.json.Value> = []
+    if c.status < 200 || c.status >= 300 {
+        lost = c.done && !was
+        return got
+    }
+    for (kind, data) in take_events(mut c.body) {
+        match kind {
+            "end" => c.finish(""),
+            "done" => c.finish(""),
+            "closed" => c.finish(""),
+            "complete" => c.finish(""),
+            "error" => {
+                c.finish("")
+                lost = true
+            },
+            _ => got.push(std.json.Value.parse(data) catch { std.json.Bad { .. } => continue }),
+        }
+    }
+    if c.done && !was && c.error != "" { lost = true }
+    got
+}
+
+fn live(mut d: Dictation, mut out: Vec<Event>, now: u64) needs { fazai.sys.Sys } {
+    let lost: bool = false
+    for v in stream_events(mut d.partials, now, mut lost) { out.push(.Partial { stable: str_of(v, "stable"), tentative: str_of(v, "tentative") }) }
+    if lost { out.push(.Notice("Live words stopped updating; fazai is still listening")) }
+    lost = false
+    for v in stream_events(mut d.levels, now, mut lost) {
+        if v.get_view("rmsDb") is .Some(db) { out.push(.Level(loudness(db.as_f64() ?? -60.0))) }
+    }
+    if lost { out.push(.Notice("The microphone level stopped updating; fazai is still listening")) }
+    if !d.beating && now >= d.next_beat {
+        d.beating = true
+        d.beat = open_call(d.server, "POST", "/dictations/${d.id}/heartbeat", d.owner, "", false, now + REQUEST_TIME)
+    }
+    if d.beating {
+        d.beat.pump(now)
+        if d.beat.done {
+            d.beating = false
+            d.next_beat = now + BEAT
+            let why: str = d.beat.failure("dictation heartbeat", [d.server.token.clone(), d.owner.clone()])
+            if why != "" { give(mut d, mut out, "Hex stopped recording: $why", now) }
+        }
+    }
+}
+
+/// Silence at -60 dB maps to 0, full scale to 1.
+fn loudness(db: f64) -> f64 { std.f64.clamp((db + 60.0) / 60.0, 0.0, 1.0) }
+
+/// Why dictation can't work right now, or "".
+pub fn problem() -> str needs { std.sys.Host } {
+    let why: str = try { let _ = server()?; "" } catch { fazai.Fail { msg } => msg }
+    if why == NOT_RUNNING && std.sys.which("hex", .BinaryOnly) is .None { "Hex isn't installed" } else { why }
+}

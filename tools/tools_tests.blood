@@ -1,0 +1,118 @@
+namespace fazai.tools
+
+fn refusal(t: Tools, name: str, json: str) -> str {
+    let a: std.json.Value = std.json.Value.parse(json) catch { std.json.Bad { .. } => return "bad json" }
+    let .Some(at) = t.list.find_index({ x => x.name == name }) else { return "no tool" }
+    problem(t.list[at], a)
+}
+
+fn aimed() -> Tools {
+    let t: Tools = Tools { list: load(), desk: fazai.desk.closed(false), shots: Map.new() }
+    let out: fazai.Rect = fazai.Rect { x: 1920.0, y: 0.0, w: 1920.0, h: 1200.0 }
+    t.shots.insert("DP-1", Shot {
+        view: out,
+        out,
+        scale: 1.5,
+        part: fazai.picture.Box { x: 0, y: 0, w: 2880, h: 1800 },
+        full_w: 2880,
+        full_h: 1800,
+        w: 1280,
+        h: 800,
+        rev: 1,
+    })
+    t.last = "DP-1"
+    t
+}
+
+test "every descriptor loads" {
+    let t: Tools = aimed()
+    assert t.list.len() == 19
+    assert t.list[0].name == "screenshot"
+    assert t.list[18].name == "run_command"
+}
+
+test "arguments are checked against the schema" {
+    let t: Tools = aimed()
+    assert refusal(t, "click", r#"{"x":1,"y":2}"#) == ""
+    assert refusal(t, "click", r#"{"x":1}"#) == "tools: click: missing argument \"y\""
+    assert refusal(t, "click", r#"{"x":1,"y":2,"z":3}"#) == "tools: click: unknown argument \"z\""
+    assert refusal(t, "click", r#"{"x":1,"y":null}"#) == "tools: click: argument \"y\" must not be null"
+    assert refusal(t, "click", r#"{"x":"1","y":2}"#) == "tools: click: argument \"x\" must be number"
+    assert refusal(t, "scroll", r#"{"x":1,"y":2,"dy":1.5}"#) == "tools: scroll: argument \"dy\" must be integer"
+    assert refusal(t, "press_keys", r#"{"keys":["a",1]}"#) == "tools: press_keys: argument \"keys\" must be an array of strings"
+    assert refusal(t, "click", "[]") == "tools: click: arguments must be a JSON object"
+    assert refusal(t, "click", r#"{"x":1,"y":2,"consequential":true}"#) == "tools: click: \"detail\" is required when \"consequential\" is true"
+}
+
+test "a pixel maps to its output, and never outside it" {
+    let t: Tools = aimed()
+    let s: Shot = shot_for(t, "DP-1")?
+    assert ground(s, "DP-1", 0.0, 0.0)? == fazai.Point { x: 1920.0, y: 0.0 }
+    assert ground(s, "DP-1", 640.0, 400.0)? == fazai.Point { x: 2880.0, y: 600.0 }
+    let msg: str = try { let _ = ground(s, "DP-1", 1280.0, 5.0)?; "" } catch { fazai.Fail { msg } => msg }
+    assert msg == "tools: point (1280, 5) is outside the DP-1 screenshot (1280x800)"
+}
+
+test "a zoom box covers every pixel it touches" {
+    let t: Tools = aimed()
+    let s: Shot = shot_for(t, "DP-1")?
+    assert zoom_box(s, 100.0, 100.0, 200.0, 100.0) == fazai.picture.Box { x: 225, y: 225, w: 450, h: 225 }
+    assert zoom_box(s, 1.0, 1.0, 9.0, 9.0) == fazai.picture.Box { x: 2, y: 2, w: 21, h: 21 }
+}
+
+test "only plain web addresses open" {
+    assert url_host("https://example.com:8080/a?b")? == "example.com"
+    assert url_host("HTTP://Example.com")? == "Example.com"
+    for bad in ["file:///etc/passwd", "https://", "https://a@b.c/", "https://a b", "javascript:alert(1)", ""] {
+        let ok: bool = try { let _ = url_host(bad)?; true } catch { fazai.Fail { .. } => false }
+        assert !ok
+    }
+}
+
+test "desktop entry names" {
+    assert app_id(" org.gnome.Nautilus.desktop ")? == "org.gnome.Nautilus"
+    for bad in ["", "-x", "a b", "../x", "a/b"] {
+        let ok: bool = try { let _ = app_id(bad)?; true } catch { fazai.Fail { .. } => false }
+        assert !ok
+    }
+}
+
+fn run(cmd: str, secs: u64) -> Reply needs { fazai.sys.Sys, std.sys.Host } {
+    let t: Tools = open()
+    let hud: fazai.hud.Hud = fazai.hud.none()
+    let j: Job = begin(Prepared {
+        tool: "run_command",
+        title: "t",
+        work: .Run { kind: .Shell, name: "run_command", argv: ["/bin/sh", "-c", cmd.clone()], input: "", secs, hint: "", done: "" },
+    }, std.sys.Clock.now())
+    loop {
+        if t.advance(mut hud, mut j, std.sys.Clock.now()) is .Some(r) { return r }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+test "a command answers with its output and code" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let r: Reply = run("echo hi; echo oops >&2; exit 3", 5)
+        assert r.text == "Exit code 3.\n--- stdout ---\nhi\n--- stderr ---\noops\n"
+        assert r.error
+        assert run("true", 5).text == "Exit code 0.\n(no output)\n"
+        // Nothing outside the allowlist crosses, such as the CLAUDE_ variables of an agent session.
+        assert run("env | cut -d= -f1 | grep -cE 'KEY|TOKEN|CLAUDE|CARGO'; true", 5).text == "Exit code 0.\n--- stdout ---\n0\n"
+    }
+}
+
+test "a slow command is killed with everything it started" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let r: Reply = run("sleep 60 & sleep 60", 1)
+        assert r.text == "Timed out after 1s and was killed.\n(no output)\n"
+        assert r.error
+    }
+}
+
+test "output past the limit is cut and counted" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let r: Reply = run("head -c 100000 /dev/zero | tr '\\0' x", 5)
+        assert r.text.ends_with("x\n[67232 more bytes truncated]\n")
+    }
+}

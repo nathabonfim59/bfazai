@@ -1,0 +1,471 @@
+/// One Claude Code process: `claude -p` with stream-json both ways, fazai's MCP server as its only
+/// tools and the user's subscription as its only login. Anything unexpected ends it.
+namespace fazai.agent
+
+const MAX_LINE: u64 = 12582912
+const INTERRUPT_TIME: u64 = 5_000_000_000
+const CLOSE_TIME: u64 = 2_000_000_000
+const TOOL_PREFIX: str = "mcp__fazai__"
+
+/// What Claude needs from its environment: its login, proxies and locale. No API key and no
+/// provider switch is on the list, so the subscription is always what pays.
+const ENV_KEEP: [str; 43] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "TZ", "TERM", "COLORTERM", "TMPDIR",
+    "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR",
+    "CLAUDE_CONFIG_DIR", "CLAUDE_CODE_OAUTH_TOKEN",
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+    "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
+    "LC_ALL", "LC_CTYPE", "LC_NUMERIC", "LC_TIME", "LC_COLLATE", "LC_MONETARY", "LC_MESSAGES",
+    "LC_PAPER", "LC_NAME", "LC_ADDRESS", "LC_TELEPHONE", "LC_MEASUREMENT", "LC_IDENTIFICATION", "LC_ADDRESSES",
+]
+const ENV_SECRET: [str; 7] = [
+    "CLAUDE_CODE_OAUTH_TOKEN", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy",
+]
+
+pub struct Config {
+    /// The program that serves `mcp`, fazai itself.
+    pub exe: str
+    pub socket: str
+    pub capability: str
+    pub model: str = ""
+    pub effort: str = ""
+    pub past: Vec<Past> = []
+}
+
+/// What a turn reports.
+pub enum Event {
+    /// Claude runs with exactly the tools it was given; its calls may be let in.
+    Verified
+    Delta(str)
+    /// A complete message; one with the same id replaces the earlier text.
+    Message { id: str, text: str }
+    ToolUse
+    Done { model: str, cost: f64 }
+    /// The turn ended after `interrupt`; the process can take another.
+    Stopped
+    /// The turn failed. `dead` tells through `Agent.dead` whether the process went with it.
+    Failed(str)
+    Forbidden
+}
+
+pub struct Agent {
+    child: fazai.sys.Child
+    io: fazai.sys.Lines
+    diag: std.bytes.Bytes
+    dir: str
+    secrets: Vec<str>
+    past: Vec<Past>
+    tools: Vec<str> = []
+    model: str = ""
+    /// Why the process can no longer be used, or "".
+    pub dead: str = ""
+    verified: bool = false
+    running: bool = false
+    interrupted: bool = false
+    acked: bool = false
+    result: bool = false
+    due: u64 = 0
+    seq: u64 = 0
+    msg: str = ""
+    streamed: str = ""
+    confirmed: str = ""
+    spoke: bool = false
+    uuids: Set<str>
+    closing: bool = false
+    reaped: bool = false
+}
+
+fn args(c: Config) -> Vec<str> {
+    let env: std.json.ObjectBuilder = std.json.object()
+    env.push("FAZAI_SOCKET", .Str { value: c.socket.clone() })
+    env.push("FAZAI_MCP_SESSION", .Str { value: c.capability.clone() })
+    let mcp: str = "{\"mcpServers\":{\"fazai\":{\"type\":\"stdio\",\"command\":${std.json.encode(c.exe)},\"args\":[\"mcp\"],\"env\":${env.finish().encode()}}}}"
+    let a: Vec<str> = [
+        "-p",
+        "--input-format", "stream-json",
+        "--output-format", "stream-json",
+        "--verbose",
+        "--include-partial-messages",
+        "--tools", "",
+        "--strict-mcp-config",
+        "--mcp-config", mcp,
+        "--allowedTools", "mcp__fazai__*",
+        "--permission-mode", "default",
+        "--append-system-prompt", PROMPT.trim(),
+        "--no-session-persistence",
+    ]
+    if c.model != "" { for x in ["--model", c.model.clone()] { a.push(x.clone()) } }
+    if c.effort != "" { for x in ["--effort", c.effort.clone()] { a.push(x.clone()) } }
+    a
+}
+
+/// A private directory in memory for Claude to run in, so nothing it leaves reaches a disk and no
+/// project settings are found around it.
+fn private_dir() -> str needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    for base in [std.sys.Env.var("XDG_RUNTIME_DIR") ?? "", "/dev/shm"] {
+        if !base.starts_with("/") || !fazai.sys.in_memory(base) { continue }
+        let made: str = try {
+            let st: std.sys.Stat = std.sys.Fs.lstat(base)?
+            if st.kind != .Dir { continue }
+            let raw: Vec<u8> = std.sys.Random.bytes(12)?
+            let dir: str = "$base/fazai-agent-${std.enc.hex_str(raw)}"
+            std.sys.Fs.create_dir_mode(dir, 0o700)?
+            dir
+        } catch { std.sys.IoError { .. } => "", std.os.Errno { .. } => "" }
+        if made != "" { return made }
+    }
+    fail fazai.Fail { msg: "no private directory in memory to run Claude in (XDG_RUNTIME_DIR or /dev/shm)" }
+}
+
+/// The parts of fazai's environment Claude gets.
+pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for k in ENV_KEEP { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    env
+}
+
+/// Starts Claude. It says nothing before the first request, so its setup is checked during that.
+pub fn start(c: Config) -> Agent needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    let .Some(exe) = std.sys.which("claude", .AllowScripts) else { fail fazai.Fail { msg: "find claude: not in PATH; install Claude Code and log in" } }
+    let env: Vec<str> = clean_env()
+    let secrets: Vec<str> = [c.capability.clone()]
+    for k in ENV_SECRET { if std.sys.Env.var(k) is .Some(v) && v != "" { secrets.push(v) } }
+    // A call may wait two minutes for the user's approval.
+    env.push("MCP_TOOL_TIMEOUT=600000")
+    env.push("DISABLE_AUTOUPDATER=1")
+    let argv: Vec<str> = [exe]
+    for a in args(c) { argv.push(a.clone()) }
+    let dir: str = private_dir()?
+    let child: fazai.sys.Child = fazai.sys.spawn(fazai.sys.Spawn { argv, env, cwd: dir.clone(), stdin: true }) catch {
+        e => {
+            remove_dir(dir)
+            fail fazai.Fail { msg: e.text() }
+        }
+    }
+    over(child, dir, secrets, c.past.clone())
+}
+
+fn over(child: fazai.sys.Child, dir: str, secrets: Vec<str>, past: Vec<Past>) -> Agent {
+    Agent {
+        child,
+        io: fazai.sys.lines(MAX_LINE),
+        diag: std.bytes.Bytes.new(),
+        dir: dir.clone(),
+        secrets: secrets.clone(),
+        past: past.clone(),
+        uuids: Set.new(),
+    }
+}
+
+fn remove_dir(dir: str) needs { std.sys.Host } {
+    if dir.contains("/fazai-agent-") { std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => {} } }
+}
+
+/// Sends a request. The answer arrives through `pump`.
+pub fn Agent.say(mut a: Agent, text: str) {
+    let full: str = with_past(a.past, text)
+    a.past.clear()
+    a.io.put("{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":${std.json.encode(full)}}]},\"parent_tool_use_id\":null,\"session_id\":\"\"}")
+    a.running = true
+    a.interrupted = false
+    a.acked = false
+    a.result = false
+    a.spoke = false
+    a.msg = ""
+    a.streamed = ""
+    a.confirmed = ""
+}
+
+/// Stops the running turn. `Stopped` follows, or the process is ended when it does not comply.
+pub fn Agent.interrupt(mut a: Agent, now: u64) {
+    if !a.running || a.interrupted { return }
+    a.interrupted = true
+    a.seq += 1
+    a.due = now + INTERRUPT_TIME
+    a.io.put("{\"type\":\"control_request\",\"request_id\":\"fazai-interrupt-${a.seq}\",\"request\":{\"subtype\":\"interrupt\"}}")
+}
+
+pub fn Agent.busy(a: Agent) -> bool { a.running }
+
+pub fn Agent.watch(a: Agent, mut fds: Vec<fazai.sys.PollFd>) {
+    if a.child.stdout >= 0 && !a.io.ended { fds.push(fazai.sys.PollFd { fd: a.child.stdout, events: fazai.sys.POLLIN, revents: 0 }) }
+    if a.child.stderr >= 0 { fds.push(fazai.sys.PollFd { fd: a.child.stderr, events: fazai.sys.POLLIN, revents: 0 }) }
+    if a.child.stdin >= 0 && a.io.pending() { fds.push(fazai.sys.PollFd { fd: a.child.stdin, events: fazai.sys.POLLOUT, revents: 0 }) }
+}
+
+/// When the agent needs attention without input, 0 for never.
+pub fn Agent.due(a: Agent) -> u64 { if a.interrupted && a.running || a.closing { a.due } else { 0 } }
+
+/// Moves bytes and answers what they meant.
+pub fn Agent.pump(mut a: Agent, now: u64) -> Vec<Event> needs { fazai.sys.Sys, std.sys.Host } {
+    let out: Vec<Event> = []
+    if a.dead != "" { return out }
+    if a.io.pending() && !a.io.flush(a.child.stdin) { a.dead = "write to Claude: it closed its input" }
+    a.read_diag()
+    a.io.fill(a.child.stdout)
+    while a.dead == "" {
+        let .Some(line) = a.io.next() else { break }
+        a.dead = handle(mut a, line, mut out)
+        if a.running && a.result && (!a.interrupted || a.acked) {
+            a.running = false
+            if a.interrupted { out.push(.Stopped) }
+        }
+    }
+    if a.dead == "" {
+        if a.io.too_long { a.dead = "Claude sent an oversized message" } else if a.io.ended {
+            a.read_diag()
+            a.dead = a.why_ended()
+        }
+    }
+    if a.dead == "" && a.running && a.interrupted && now >= a.due { a.dead = "Claude did not stop when asked" }
+    if a.dead != "" {
+        let _ = a.child.kill_group()
+        if a.running {
+            a.running = false
+            out.push(if a.interrupted { .Stopped } else { .Failed(a.dead.clone()) })
+        }
+    }
+    out
+}
+
+fn Agent.read_diag(mut a: Agent) needs { fazai.sys.Sys } {
+    if a.child.stderr < 0 { return }
+    for _ in 0..8 {
+        match fazai.sys.read_some(a.child.stderr, mut a.diag, 4096) {
+            .Data(_) => if a.diag.len() > 8192 { a.diag.consume(a.diag.len() - 4096) },
+            .Empty => return,
+            .Closed => {
+                fazai.sys.close(a.child.stderr)
+                a.child.stderr = -1
+                return
+            },
+        }
+    }
+}
+
+/// The last thing Claude complained about, without the secrets it was given.
+fn Agent.why_ended(a: Agent) -> str {
+    let last: str = ""
+    for l in std.text.from_utf8_lossy(a.diag.view_of()).lines() { if l.trim() != "" { last = l.trim() } }
+    for s in a.secrets { last = last.replace(s, "[secret]") }
+    if last == "" { "Claude stopped unexpectedly" } else { "Claude stopped unexpectedly: ${fazai.clip(last, 200)}" }
+}
+
+/// Starts ending the process: end of input first, then a kill. `finished` completes it.
+pub fn Agent.close(mut a: Agent, now: u64) needs { fazai.sys.Sys } {
+    if a.closing { return }
+    a.closing = true
+    fazai.sys.close(a.child.stdin)
+    a.child.stdin = -1
+    a.due = now + CLOSE_TIME
+    if a.dead != "" || a.running { let _ = a.child.kill_group() }
+    a.running = false
+    if a.dead == "" { a.dead = "closed" }
+}
+
+/// Whether a closing process is gone and cleaned up after.
+pub fn Agent.finished(mut a: Agent, now: u64) -> bool needs { fazai.sys.Sys, std.sys.Host } {
+    if a.reaped { return true }
+    // Keep the pipes empty so nothing blocks Claude from exiting.
+    let junk: std.bytes.Bytes = std.bytes.Bytes.new()
+    if a.child.stdout >= 0 { let _ = fazai.sys.read_some(a.child.stdout, mut junk, 65536) }
+    if now >= a.due { let _ = a.child.kill_group() }
+    if a.child.try_wait() == .Running { return false }
+    // The MCP server must not outlive it.
+    let _ = a.child.kill_group()
+    a.child.close_pipes()
+    remove_dir(a.dir)
+    a.reaped = true
+    true
+}
+
+// ---- the stream ----
+
+fn sub(v: std.json.Value, key: str) -> std.json.Value { v.get(key) catch { NotFound { .. } => std.json.Value.Null } }
+
+fn text_of(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn is_tool(kind: str) -> bool { kind.ends_with("tool_use") }
+
+/// Acts on one line; answers why the session must end, or "".
+fn handle(mut a: Agent, line: Vec<u8>, mut out: Vec<Event>) -> str {
+    // Tool results repeat whole screenshots and are not needed: look at the type before parsing.
+    let kind: str = try { std.json.Cursor.new(line).str_or("type", "")? } catch { std.json.Bad { .. } => return "Claude sent output fazai could not read" }
+    if kind == "user" { return "" }
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return "Claude sent output fazai could not read" }
+    match kind {
+        "system" => if text_of(v, "subtype") == "init" { return on_init(mut a, v, mut out) },
+        "control_response" => {
+            let r: std.json.Value = sub(v, "response")
+            if a.interrupted && text_of(r, "request_id") == "fazai-interrupt-${a.seq}" {
+                if text_of(r, "subtype") != "success" { return "Claude did not stop when asked" }
+                a.acked = true
+            }
+        },
+        "control_request" => answer_request(mut a, v),
+        "stream_event" => return on_stream(mut a, v, mut out),
+        "assistant" => return on_assistant(mut a, v, mut out),
+        "result" => return on_result(mut a, v, mut out),
+        _ => {},
+    }
+    ""
+}
+
+/// Checks that Claude runs as asked: only fazai's tools, only fazai's server, nothing approved by
+/// itself, and the subscription login.
+fn verify(v: std.json.Value) -> str {
+    let tools: std.json.Value = sub(v, "tools")
+    if tools.len() == 0 { return "Claude reported no tools; the fazai MCP server did not load" }
+    for i in 0..tools.len() {
+        let .Some(t) = tools.at_view(i) else { continue }
+        let name: str = t.as_str() ?? ""
+        if !name.starts_with(TOOL_PREFIX) || name.len() == TOOL_PREFIX.len() { return "Claude reported an unexpected tool ${fazai.quote(fazai.clip(name, 60))}" }
+    }
+    let servers: std.json.Value = sub(v, "mcp_servers")
+    if servers.len() != 1 { return "Claude reported ${servers.len()} MCP servers instead of fazai alone" }
+    let .Some(server) = servers.at_view(0) else { return "" }
+    if text_of(server, "name") != "fazai" { return "Claude loaded an unexpected MCP server ${fazai.quote(fazai.clip(text_of(server, "name"), 60))}" }
+    let status: str = text_of(server, "status")
+    if std.text.ascii_lower_str(status) != "connected" { return "the fazai MCP server is ${fazai.quote(fazai.clip(status, 40))}, not connected" }
+    let mode: str = text_of(v, "permissionMode")
+    if mode != "default" && mode != "manual" { return "Claude is in permission mode ${fazai.quote(fazai.clip(mode, 40))}" }
+    let source: str = text_of(v, "apiKeySource")
+    if source != "none" && source != "oauth" { return "Claude is not using the subscription login (credential source ${fazai.quote(fazai.clip(source, 40))})" }
+    ""
+}
+
+fn on_init(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
+    let bad: str = verify(v)
+    if bad != "" { return bad }
+    let list: std.json.Value = sub(v, "tools")
+    let names: Vec<str> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(t) { names.push(t.as_str() ?? "") } }
+    if a.verified { return if names == a.tools { "" } else { "Claude changed its tool list after init" } }
+    a.tools = names
+    a.model = text_of(v, "model")
+    a.verified = true
+    out.push(.Verified)
+    ""
+}
+
+/// Claude's own requests: known fazai tools are let through, everything else is refused.
+fn answer_request(mut a: Agent, v: std.json.Value) {
+    let id: str = std.json.encode(text_of(v, "request_id"))
+    let r: std.json.Value = sub(v, "request")
+    let body: str = if text_of(r, "subtype") != "can_use_tool" { "{\"subtype\":\"error\",\"request_id\":$id,\"error\":\"unsupported request\"}" } else {
+        let given: std.json.Value = sub(r, "input")
+        let verdict: str = if a.verified && a.tools.contains(text_of(r, "tool_name")) {
+            "{\"behavior\":\"allow\",\"updatedInput\":${if given.is_object() { given.encode() } else { "{}" }}}"
+        } else { "{\"behavior\":\"deny\",\"message\":\"Only fazai tools are available.\"}" }
+        "{\"subtype\":\"success\",\"request_id\":$id,\"response\":$verdict}"
+    }
+    a.io.put("{\"type\":\"control_response\",\"response\":$body}")
+}
+
+/// Whether a message may be acted on, or why the session must end.
+fn gate(a: Agent, v: std.json.Value) -> str {
+    if !a.verified { return "Claude sent output before it was verified" }
+    if sub(v, "parent_tool_use_id") != .Null { return "Claude started nested agent activity" }
+    ""
+}
+
+fn stray_tool(a: Agent, block: std.json.Value) -> bool { is_tool(text_of(block, "type")) && !a.tools.contains(text_of(block, "name")) }
+
+fn on_stream(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
+    let bad: str = gate(a, v)
+    if bad != "" { return bad }
+    let ev: std.json.Value = sub(v, "event")
+    match text_of(ev, "type") {
+        "message_start" => start_message(mut a, text_of(sub(ev, "message"), "id")),
+        "content_block_start" => if stray_tool(a, sub(ev, "content_block")) {
+            out.push(.Forbidden)
+            return "Claude tried to use a forbidden tool, so fazai stopped it"
+        },
+        "content_block_delta" => {
+            let d: std.json.Value = sub(ev, "delta")
+            let t: str = text_of(d, "text")
+            if text_of(d, "type") == "text_delta" && t != "" && a.running && !a.interrupted {
+                a.spoke = true
+                a.streamed.push(t)
+                out.push(.Delta(t))
+            }
+        },
+        _ => {},
+    }
+    ""
+}
+
+fn start_message(mut a: Agent, id: str) {
+    a.msg = id.clone()
+    a.streamed = ""
+    a.confirmed = ""
+}
+
+/// How well `x` agrees with what was streamed: equal, already streamed, extending it, or not at all.
+fn agreement(streamed: str, x: str) -> u64 {
+    if x == streamed { 3 } else if streamed.starts_with(x) { 2 } else if x.starts_with(streamed) { 1 } else { 0 }
+}
+
+/// Claude sends one event per block of a message, or repeats the text so far; what was streamed
+/// tells which. Answers the full text of the message up to here.
+fn full_text(a: Agent, text: str) -> str {
+    if a.confirmed == "" { return text.clone() }
+    let joined: str = "${a.confirmed}$text"
+    if !text.starts_with(a.confirmed) { return joined }
+    let whole: u64 = agreement(a.streamed, text)
+    let part: u64 = agreement(a.streamed, joined)
+    if whole > part || (whole == part && text.len() > a.confirmed.len()) { text.clone() } else { joined }
+}
+
+fn on_assistant(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
+    let bad: str = gate(a, v)
+    if bad != "" { return bad }
+    let m: std.json.Value = sub(v, "message")
+    let blocks: std.json.Value = sub(m, "content")
+    let text: str = ""
+    let used: bool = false
+    for i in 0..blocks.len() {
+        let .Some(b) = blocks.at_view(i) else { continue }
+        if stray_tool(a, b) {
+            out.push(.Forbidden)
+            return "Claude tried to use a forbidden tool, so fazai stopped it"
+        }
+        if is_tool(text_of(b, "type")) { used = true }
+        if text_of(b, "type") == "text" { text.push(text_of(b, "text")) }
+    }
+    if !a.running || a.interrupted { return "" }
+    let uuid: str = text_of(v, "uuid")
+    if uuid != "" && !a.uuids.insert(uuid) { return "" }
+    let id: str = text_of(m, "id")
+    if id != "" && id != a.msg { start_message(mut a, id) }
+    if text != "" {
+        a.spoke = true
+        let full: str = full_text(a, text)
+        a.confirmed = full.clone()
+        if !a.streamed.starts_with(full) { a.streamed = full.clone() }
+        out.push(.Message { id: a.msg.clone(), text: full })
+    }
+    if used { out.push(.ToolUse) }
+    ""
+}
+
+fn on_result(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
+    let bad: str = gate(a, v)
+    if bad != "" { return bad }
+    if !a.running { return "" }
+    let cost: f64 = if v.get_view("total_cost_usd") is .Some(c) { c.as_f64() ?? 0.0 } else { 0.0 }
+    if cost < 0.0 || !cost.is_finite() { return "Claude sent an invalid cost" }
+    a.result = true
+    if a.interrupted { return "" }
+    let text: str = text_of(v, "result")
+    let is_error: bool = if v.get_view("is_error") is .Some(e) { e.as_bool() ?? false } else { false }
+    let how: str = text_of(v, "subtype")
+    if is_error || how != "success" {
+        for s in a.secrets { text = text.replace(s, "[secret]") }
+        out.push(.Failed(if text.trim() == "" { "Claude failed ($how)" } else { "Claude failed: ${fazai.clip(text.trim(), 300)}" }))
+        return ""
+    }
+    if !a.spoke && text != "" { out.push(.Message { id: "result", text }) }
+    out.push(.Done { model: a.model.clone(), cost })
+    ""
+}

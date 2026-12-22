@@ -1,0 +1,100 @@
+namespace fazai.view
+
+const NS: u64 = 1_000_000_000
+
+fn ask() -> fazai.Approval { fazai.Approval { id: "ap", step: "s", title: "Run this command?", detail: "rm -r build", risk: "It runs a command on your computer", expires: 0 } }
+
+fn presses(v: View, mut t: fazai.paint.Type) -> Vec<Press> {
+    let c: fazai.paint.Canvas = fazai.paint.canvas(WIDTH, HEIGHT, 1.0)
+    let (_, all) = v.draw(mut c, mut t, false)
+    all.map { b => b.press }
+}
+
+test "it shows during a turn, stays for the answer and leaves" {
+    let v: View = view()
+    assert !v.visible()
+    v.news(.User("hi"), 0)
+    v.news(.State { state: .Thinking, reason: "" }, 0)
+    assert v.visible() && v.due() == 0
+    v.news(.Delta("Hel"), 0)
+    v.news(.Assistant("Hello there"), 0)
+    v.news(.State { state: .Done, reason: "" }, NS)
+    assert v.due() == NS + HOLD_REPLY + 2 * HOLD_WORD
+    assert !v.tick(2 * NS) && v.visible()
+    assert v.tick(v.due()) && !v.visible()
+    v.yolo = true
+    assert v.visible()
+}
+
+test "an approval offers its two answers, and allows none too early" {
+    let v: View = view()
+    let t: fazai.paint.Type = fazai.paint.letters(.None)
+    v.news(.State { state: .Waiting, reason: "" }, 0)
+    v.news(.Asked(ask()), NS)
+    assert presses(v, mut t) == [.Cancel, .Deny, .Allow]
+    assert !v.armed(NS) && v.armed(NS + ARM)
+    let long: fazai.Approval = ask()
+    for _ in 0..30 { long.detail.push("\nline") }
+    v.news(.Asked(long), NS)
+    assert presses(v, mut t) == [.Cancel, .Deny]
+    v.news(.Answered { id: "ap", allowed: true, expired: false }, NS)
+    assert presses(v, mut t) == [.Cancel]
+}
+
+test "a pause offers to go on" {
+    let v: View = view()
+    let t: fazai.paint.Type = fazai.paint.letters(.None)
+    v.news(.State { state: .Paused, reason: "You clicked" }, 0)
+    assert presses(v, mut t) == [.Cancel, .Cancel, .Resume]
+}
+
+/// Draws every state into one picture when FAZAI_SHEET names a file.
+test "every state can be drawn" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let path: str = std.sys.Env.var("FAZAI_SHEET") ?? ""
+        if path != "" { sheet(path)? }
+    }
+}
+
+fn sheet(path: str) needs { fazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let t: fazai.paint.Type = fazai.paint.letters(fazai.font.load())
+    let click: fazai.Step = fazai.Step { id: "1", tool: "click", title: "Clicking “Send”" }
+    let reply: str = "The first mail is from Ana: a reunião mudou para quinta às 10. She asks you to bring the notes, привет."
+    let all: Vec<Vec<fazai.News>> = [
+        [.State { state: .Listening, reason: "" }, .Level(0.3), .Level(0.9), .Level(0.5), .Level(0.1), .Level(0.7)],
+        [.State { state: .Listening, reason: "" }, .Level(0.6), .Partial { stable: "Open my inbox", tentative: "and read" }],
+        [.User("x"), .State { state: .Thinking, reason: "" }, .Yolo(true)],
+        [.User("x"), .Started(click), .State { state: .Acting, reason: "" }, .Delta(reply.clone())],
+        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(ask())],
+        [.User("x"), .State { state: .Paused, reason: "You moved the mouse" }],
+        [.User("x"), .Assistant(reply), .State { state: .Done, reason: "" }, .Yolo(true)],
+        [.User("x"), .Failed("Claude Code isn't logged in. Run claude auth login."), .State { state: .Error, reason: "" }],
+        [.Yolo(true)],
+    ]
+    let rgb: std.bytes.Bytes = std.bytes.Bytes.new()
+    let cell: u64 = 230
+    let cols: u64 = 3
+    let w: u64 = 860
+    let cells: Vec<fazai.paint.Canvas> = []
+    for news in all {
+        let v: View = view()
+        for n in news { v.news(n, NS) }
+        let c: fazai.paint.Canvas = fazai.paint.canvas(WIDTH, HEIGHT, 2.0)
+        let _ = v.draw(mut c, mut t, false)
+        cells.push(c)
+    }
+    for y in 0..cell * 2 * cols {
+        for x in 0..w * cols {
+            let i: u64 = y / (cell * 2) * cols + x / w
+            let px: u64 = x % w
+            let py: u64 = y % (cell * 2)
+            for k in [2u64, 1, 0] {
+                let at: u64 = (py * cells[i].w + px) * 4
+                let a: u64 = if px < cells[i].w { cells[i].px[at + 3].to_u64() } else { 0 }
+                let v: u64 = if px < cells[i].w { cells[i].px[at + k].to_u64() } else { 0 }
+                rgb.push_byte((v + 120 * (255 - a) / 255).to_u8())
+            }
+        }
+    }
+    std.sys.Fs.write(path, fazai.picture.png(rgb, w * cols, cell * 2 * cols).view_of().to_vec())?
+}

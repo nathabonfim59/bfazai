@@ -1,0 +1,186 @@
+/// A small software canvas: rounded boxes, rings, lines and text over premultiplied ARGB.
+namespace fazai.paint
+
+@derive(Copy, Eq)
+pub struct Color {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8 = 255
+}
+
+pub fn rgb(v: u32) -> Color { Color { r: (v >> 16 & 255).to_u8(), g: (v >> 8 & 255).to_u8(), b: (v & 255).to_u8() } }
+
+/// Pixels are logical ones times `scale`; every other size here is logical.
+pub struct Canvas {
+    pub w: u64
+    pub h: u64
+    scale: f64
+    pub px: Vec<u8>
+}
+
+/// Text sizes and their drawn glyphs.
+pub struct Type {
+    font: Option<fazai.font.Font>
+    drawn: Map<u64, fazai.font.Glyph>
+}
+
+pub fn letters(move font: Option<fazai.font.Font>) -> Type { Type { font, drawn: Map.new() } }
+
+pub fn canvas(w: f64, h: f64, scale: f64) -> Canvas {
+    let pw: u64 = (w * scale).ceil().to_u64()
+    let ph: u64 = (h * scale).ceil().to_u64()
+    Canvas { w: pw, h: ph, scale, px: std.Vec.filled(pw * ph * 4, 0) }
+}
+
+fn Canvas.blend(mut c: Canvas, x: u64, y: u64, color: Color, cover: f64) {
+    let a: f64 = color.a.to_f64() / 255.0 * cover
+    if a <= 0.0 || x >= c.w || y >= c.h { return }
+    let i: u64 = (y * c.w + x) * 4
+    let keep: f64 = 1.0 - a
+    c.px[i] = mix(color.b, a, c.px[i], keep)
+    c.px[i + 1] = mix(color.g, a, c.px[i + 1], keep)
+    c.px[i + 2] = mix(color.r, a, c.px[i + 2], keep)
+    c.px[i + 3] = mix(255, a, c.px[i + 3], keep)
+}
+
+fn mix(new: u8, a: f64, old: u8, keep: f64) -> u8 { (new.to_f64() * a + old.to_f64() * keep + 0.5).min(255.0).to_u8() }
+
+/// Calls out every pixel in reach of a shape with how much of it `cover` says is inside.
+fn Canvas.shape(mut c: Canvas, area: fazai.Rect, color: Color, cover: |f64, f64| -> f64) {
+    let s: f64 = c.scale
+    let x0: u64 = (area.x * s - 1.0).max(0.0).floor().to_u64()
+    let y0: u64 = (area.y * s - 1.0).max(0.0).floor().to_u64()
+    let x1: u64 = std.num.min(((area.x + area.w) * s + 1.0).max(0.0).ceil().to_u64(), c.w)
+    let y1: u64 = std.num.min(((area.y + area.h) * s + 1.0).max(0.0).ceil().to_u64(), c.h)
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let v: f64 = cover((x.to_f64() + 0.5) / s, (y.to_f64() + 0.5) / s)
+            c.blend(x, y, color, std.f64.clamp(v * s + 0.5, 0.0, 1.0))
+        }
+    }
+}
+
+/// How far inside a rounded box a point is; negative outside.
+fn inside(r: fazai.Rect, radius: f64, x: f64, y: f64) -> f64 {
+    let qx: f64 = (x - r.x - r.w / 2.0).abs() - r.w / 2.0 + radius
+    let qy: f64 = (y - r.y - r.h / 2.0).abs() - r.h / 2.0 + radius
+    let out: f64 = std.f64.hypot(qx.max(0.0), qy.max(0.0))
+    radius - out - qx.max(qy).min(0.0)
+}
+
+pub fn Canvas.fill(mut c: Canvas, r: fazai.Rect, radius: f64, color: Color) { c.shape(r, color) { x, y => inside(r, radius, x, y) } }
+
+/// An outline `width` thick, drawn inside the box.
+pub fn Canvas.outline(mut c: Canvas, r: fazai.Rect, radius: f64, width: f64, color: Color) {
+    c.shape(r, color) { x, y =>
+        let d: f64 = inside(r, radius, x, y)
+        d.min(width - d)
+    }
+}
+
+pub fn Canvas.ellipse(mut c: Canvas, r: fazai.Rect, width: f64, color: Color) {
+    let rx: f64 = r.w / 2.0
+    let ry: f64 = r.h / 2.0
+    c.shape(r, color) { x, y =>
+        let dx: f64 = x - r.x - rx
+        let dy: f64 = y - r.y - ry
+        let k: f64 = std.f64.hypot(dx / rx, dy / ry)
+        let slope: f64 = std.f64.hypot(dx / (rx * rx), dy / (ry * ry))
+        let d: f64 = if slope <= 0.0 { rx.min(ry) } else { k * (1.0 - k) / slope }
+        d.min(width - d)
+    }
+}
+
+pub fn Canvas.line(mut c: Canvas, a: fazai.Point, b: fazai.Point, width: f64, color: Color) {
+    let area: fazai.Rect = fazai.Rect { x: a.x.min(b.x) - width, y: a.y.min(b.y) - width, w: (a.x - b.x).abs() + 2.0 * width, h: (a.y - b.y).abs() + 2.0 * width }
+    let dx: f64 = b.x - a.x
+    let dy: f64 = b.y - a.y
+    let len2: f64 = (dx * dx + dy * dy).max(0.0001)
+    c.shape(area, color) { x, y =>
+        let t: f64 = std.f64.clamp(((x - a.x) * dx + (y - a.y) * dy) / len2, 0.0, 1.0)
+        width / 2.0 - std.f64.hypot(x - a.x - t * dx, y - a.y - t * dy)
+    }
+}
+
+// ---- text ----
+
+/// Characters that could hide or reorder what a command says are shown as a mark.
+fn safe(c: u32) -> u32 {
+    if c < 0x20 || (c >= 0x7f && c < 0xa0) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { 0xfffd } else { c }
+}
+
+pub fn Type.width(t: Type, s: str, size: f64) -> f64 {
+    let .Some(f) = t.font else { return 0.0 }
+    let x: f64 = 0.0
+    for c in s.chars() { x += f.advance(f.glyph_of(safe(c)), size) }
+    x
+}
+
+/// Breaks text into lines no wider than `width`, inside a word only when it must.
+pub fn Type.wrap(t: Type, s: str, size: f64, width: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    for para in s.replace("\t", "    ").split("\n") {
+        let line: str = ""
+        for word in para.split(" ") {
+            let longer: str = if line == "" { word.clone() } else { "$line $word" }
+            if t.width(longer, size) <= width {
+                line = longer
+                continue
+            }
+            if line != "" { out.push(line.clone()) }
+            line = ""
+            for c in word.chars() {
+                let more: str = line.clone()
+                std.text.push_char(mut more, c)
+                if t.width(more, size) > width && line != "" {
+                    out.push(line.clone())
+                    more = ""
+                    std.text.push_char(mut more, c)
+                }
+                line = more
+            }
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// Cuts a line to fit, with an ellipsis.
+pub fn Type.fit(t: Type, s: str, size: f64, width: f64) -> str {
+    let flat: str = s.replace("\n", " ")
+    if t.width(flat, size) <= width { return flat }
+    let n: u64 = std.text.char_count(flat)
+    while n > 1 {
+        n -= 1
+        let cut: str = fazai.clip(flat, n)
+        if t.width(cut, size) <= width { return cut }
+    }
+    "…"
+}
+
+/// Writes one line with its baseline at `y`.
+pub fn Canvas.write(mut c: Canvas, mut t: Type, s: str, x: f64, y: f64, size: f64, color: Color) {
+    let .Some(f) = t.font else { return }
+    let big: f64 = size * c.scale
+    let pen: f64 = x * c.scale
+    let base: i64 = (y * c.scale + 0.5).floor().to_i64()
+    for ch in s.chars() {
+        let g: u64 = f.glyph_of(safe(ch))
+        let key: u64 = g << 16 | (big * 16.0).to_u64()
+        if !t.drawn.contains(key) { t.drawn.insert(key, f.draw(g, big)) }
+        if t.drawn.get_view(key) is .Some(d) {
+            let gx: i64 = (pen + 0.5).floor().to_i64() + d.left
+            let gy: i64 = base + d.top
+            for row in 0..d.h {
+                for col in 0..d.w {
+                    let v: u8 = d.cover[row * d.w + col]
+                    let px: i64 = gx + col.to_i64()
+                    let py: i64 = gy + row.to_i64()
+                    if v != 0 && px >= 0 && py >= 0 { c.blend(px.to_u64(), py.to_u64(), color, v.to_f64() / 255.0) }
+                }
+            }
+        }
+        pen += f.advance(g, big)
+    }
+}

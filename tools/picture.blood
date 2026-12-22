@@ -1,0 +1,170 @@
+/// Screenshots for the model: how large, the downscale, and the PNG.
+namespace fazai.picture
+
+const MAX_EDGE: u64 = 1280
+/// Vision input is billed per 28 pixel tile; larger images are shrunk by the API anyway.
+const MAX_TILES: u64 = 1568
+const TILE: u64 = 28
+
+fn tiles(n: u64) -> u64 { (n - 1) / TILE + 1 }
+
+fn fits(w: u64, h: u64) -> bool { std.num.max(w, h) <= MAX_EDGE && tiles(w) * tiles(h) <= MAX_TILES }
+
+/// The short edge for a long edge `l`, rounded half to even.
+fn short_edge(l: u64, short: u64, long: u64) -> u64 {
+    let q: u64 = l * short / long
+    let twice: u64 = 2 * (l * short % long)
+    if twice > long || (twice == long && q % 2 == 1) { q += 1 }
+    std.num.max(q, 1)
+}
+
+/// The largest size with the same shape that the model sees without another resize.
+pub fn fit(w: u64, h: u64) -> (u64, u64) requires w > 0 && h > 0 {
+    if fits(w, h) { return (w, h) }
+    let long: u64 = std.num.max(w, h)
+    let short: u64 = std.num.min(w, h)
+    let lo: u64 = 1
+    let hi: u64 = std.num.min(long, MAX_EDGE)
+    if fits(hi, short_edge(hi, short, long)) { lo = hi }
+    while hi > lo + 1 {
+        let mid: u64 = lo + (hi - lo) / 2
+        if fits(mid, short_edge(mid, short, long)) { lo = mid } else { hi = mid }
+    }
+    let s: u64 = short_edge(lo, short, long)
+    if w >= h { (lo, s) } else { (s, lo) }
+}
+
+/// A box of native pixels.
+@derive(Copy, Eq)
+pub struct Box {
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+}
+
+/// The source pixels one output pixel covers, and how much of the first and last it takes.
+@derive(Copy)
+struct Span {
+    first: u64
+    n: u64
+    head: f64
+    tail: f64
+}
+
+fn span(i: u64, ratio: f64, n: u64) -> Span {
+    let a: f64 = i.to_f64() * ratio
+    let b: f64 = std.f64.min((i + 1).to_f64() * ratio, n.to_f64())
+    let first: u64 = std.num.min(a.floor().to_u64(), n - 1)
+    let end: u64 = std.num.clamp(b.ceil().to_u64(), first + 1, n)
+    Span {
+        first,
+        n: end - first,
+        head: std.f64.min(b, (first + 1).to_f64()) - a,
+        tail: b - std.f64.max(a, (end - 1).to_f64()),
+    }
+}
+
+fn weight(s: Span, i: u64) -> f64 { if i == 0 { s.head } else if i + 1 == s.n { s.tail } else { 1.0 } }
+
+/// Cuts `part` out of a picture and shrinks it to `w` by `h` as R, G, B rows, averaging the area
+/// each pixel covers so small text stays readable.
+pub fn shrink(img: fazai.desk.Image, part: Box, w: u64, h: u64) -> std.bytes.Bytes {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(w * h * 3)
+    let cols: Vec<Span> = []
+    let rx: f64 = part.w.to_f64() / w.to_f64()
+    for x in 0..w { cols.push(span(x, rx, part.w)) }
+    shrink_into(mut out.slice_mut(0, w * h * 3), img.px.view_of(), img.w, part, cols.view_of(), h)
+    out
+}
+
+fn shrink_into(mut out: [u8], px: [u8], width: u64, part: Box, cols: [Span], h: u64) {
+    let ry: f64 = part.h.to_f64() / h.to_f64()
+    let to: u64 = 0
+    for y in 0..h {
+        let row: Span = span(y, ry, part.h)
+        for x in 0..cols.len() {
+            let c: Span = cols[x]
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            let total: f64 = 0.0
+            for j in 0..row.n {
+                let wy: f64 = weight(row, j)
+                let at: u64 = ((part.y + row.first + j) * width + part.x + c.first) * 4
+                for i in 0..c.n {
+                    let k: f64 = weight(c, i) * wy
+                    r += px[at].to_f64() * k
+                    g += px[at + 1].to_f64() * k
+                    b += px[at + 2].to_f64() * k
+                    total += k
+                    at += 4
+                }
+            }
+            if total > 0.0 {
+                out[to] = (r / total + 0.5).to_u8()
+                out[to + 1] = (g / total + 0.5).to_u8()
+                out[to + 2] = (b / total + 0.5).to_u8()
+            }
+            to += 3
+        }
+    }
+}
+
+fn chunk(mut out: std.bytes.Bytes, kind: str, data: [u8]) {
+    out.push_u32_be(data.len().to_u32())
+    let from: u64 = out.len()
+    out.push_str(kind)
+    out.push_bytes(data)
+    let crc: u32 = std.hash.crc32(out.view_range(from, out.len()))
+    out.push_u32_be(crc)
+}
+
+/// Prefixes every row with its filter byte: the difference to the row above where that is
+/// smaller, else to the pixel on the left. Both keep flat areas and text cheap to deflate.
+fn filter(rgb: [u8], w: u64, h: u64, mut out: std.bytes.Bytes) {
+    let row: u64 = w * 3
+    for y in 0..h {
+        let at: u64 = y * row
+        let left: u64 = 0
+        let up: u64 = 0
+        for i in 0..row {
+            let v: u8 = rgb[at + i]
+            left += cost(v, if i >= 3 { rgb[at + i - 3] } else { 0 })
+            up += cost(v, if y > 0 { rgb[at + i - row] } else { 0 })
+        }
+        let above: bool = up < left
+        out.push_byte(if above { 2 } else { 1 })
+        for i in 0..row {
+            let before: u8 = if above { if y > 0 { rgb[at + i - row] } else { 0 } } else if i >= 3 { rgb[at + i - 3] } else { 0 }
+            out.push_byte(minus(rgb[at + i], before))
+        }
+    }
+}
+
+fn minus(a: u8, b: u8) -> u8 { ((a.to_u32() + 256 - b.to_u32()) % 256).to_u8() }
+
+fn cost(a: u8, b: u8) -> u64 {
+    let d: u64 = minus(a, b).to_u64()
+    if d > 128 { 256 - d } else { d }
+}
+
+/// An RGB picture as a PNG file.
+pub fn png(rgb: std.bytes.Bytes, w: u64, h: u64) -> std.bytes.Bytes {
+    let rows: std.bytes.Bytes = std.bytes.Bytes.with_capacity((w * 3 + 1) * h)
+    filter(rgb.view_of(), w, h, mut rows)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_bytes(PNG_MAGIC)
+    let head: std.bytes.Bytes = std.bytes.Bytes.new()
+    head.push_u32_be(w.to_u32())
+    head.push_u32_be(h.to_u32())
+    head.push_bytes(PNG_RGB8)
+    chunk(mut out, "IHDR", head.view_of())
+    let packed: Vec<u8> = std.compress.deflate.deflate_zlib_level(rows.view_of(), 6)
+    chunk(mut out, "IDAT", packed.view_of())
+    chunk(mut out, "IEND", [])
+    out
+}
+
+const PNG_MAGIC: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
+const PNG_RGB8: [u8; 5] = [8, 2, 0, 0, 0]

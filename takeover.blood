@@ -1,0 +1,176 @@
+/// Watches the user's own keyboard, mouse and touchpad through the kernel's input devices, so that
+/// touching them stops fazai. fazai's input goes through virtual devices inside the compositor and
+/// never shows up here. Devices are read and never grabbed, and no key is kept: an event is only
+/// ever "Escape", "a key", "a click", "motion" or "the wheel".
+namespace fazai.takeover
+
+const EVENT: u64 = 24
+const COALESCE: u64 = 25_000_000
+const RESCAN: u64 = 2_000_000_000
+const INPUT_DIR: str = "/dev/input"
+
+@derive(Copy, Eq)
+pub enum Touch { Escape, Key, Click, Motion, Wheel }
+
+@derive(Copy, Eq)
+struct Kind {
+    keyboard: bool
+    pointer: bool
+}
+
+struct Device {
+    name: str
+    fd: i32
+    kind: Kind
+    /// Made by a program (a remapper, a text expander). It signals, but is not the user's keyboard.
+    made: bool
+    motion: u64 = 0
+    wheel: u64 = 0
+    buf: std.bytes.Bytes
+}
+
+pub struct Watch {
+    devices: Vec<Device> = []
+    next_scan: u64 = 0
+    listed: bool = false
+}
+
+pub fn none() -> Watch { Watch {} }
+
+/// What a press or movement on one device means.
+fn translate(mut d: Device, now: u64, kind: u16, code: u16, value: i32) -> Option<Touch> {
+    match kind {
+        1 => {
+            if value != 1 { return .None }
+            if code == 1 { return .Some(.Escape) }
+            if code >= 0x110 && code <= 0x117 { return .Some(.Click) }
+            // A finger or pen landing.
+            if code >= 0x140 && code <= 0x14f { return moved(mut d, now) }
+            .Some(.Key)
+        },
+        2 => {
+            if code <= 1 { return moved(mut d, now) }
+            if code != 6 && code != 8 && code != 11 && code != 12 { return .None }
+            if d.wheel != 0 && now < d.wheel + COALESCE { return .None }
+            d.wheel = now
+            .Some(.Wheel)
+        },
+        3 => if d.kind.pointer { moved(mut d, now) } else { .None },
+        _ => .None,
+    }
+}
+
+fn moved(mut d: Device, now: u64) -> Option<Touch> {
+    if d.motion != 0 && now < d.motion + COALESCE { return .None }
+    d.motion = now
+    .Some(.Motion)
+}
+
+fn has_prop(udev: str, key: str) -> bool { udev.contains("E:$key=1\n") }
+
+/// Whether a sysfs capability bitmap (hex words, highest first) has a bit.
+fn has_bit(caps: str, bit: u64) -> bool {
+    let words: Vec<str> = []
+    for w in caps.trim().split(" ") { if w != "" { words.push(w.clone()) } }
+    let at: u64 = bit / 64
+    if at >= words.len() { return false }
+    let v: u64 = 0
+    let word: str = words[words.len() - 1 - at].clone()
+    for i in 0..word.len() { v = (v << 4) | (std.enc.hex_nibble(word.byte(i)) ?? 0).to_u64() }
+    (v >> (bit % 64)) & 1 == 1
+}
+
+fn classify(udev: str, keys: str, rel: str, abs: str) -> Kind {
+    if has_prop(udev, "ID_INPUT") {
+        if has_prop(udev, "ID_INPUT_ACCELEROMETER") || has_prop(udev, "ID_INPUT_SWITCH") { return Kind { keyboard: false, pointer: false } }
+        let pointer: bool = false
+        for k in ["MOUSE", "TOUCHPAD", "POINTINGSTICK", "TRACKBALL", "TABLET", "TOUCHSCREEN"] {
+            if has_prop(udev, "ID_INPUT_$k") { pointer = true }
+        }
+        return Kind { keyboard: has_prop(udev, "ID_INPUT_KEYBOARD"), pointer }
+    }
+    Kind {
+        keyboard: has_bit(keys, 1) && has_bit(keys, 30) && has_bit(keys, 44),
+        pointer: (has_bit(rel, 0) && has_bit(rel, 1)) || (has_bit(abs, 0) && has_bit(abs, 1) && (has_bit(keys, 0x110) || has_bit(keys, 0x14a))),
+    }
+}
+
+fn read_small(path: str) -> str needs { std.sys.Host } {
+    try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
+}
+
+/// Opens devices that appeared. Runs at most every two seconds.
+pub fn Watch.scan(mut w: Watch, now: u64) needs { fazai.sys.Sys, std.sys.Host } {
+    if now < w.next_scan { return }
+    w.next_scan = now + RESCAN
+    let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(INPUT_DIR) catch {
+        std.sys.IoError { .. } => {
+            w.listed = false
+            return
+        }
+    }
+    w.listed = true
+    for e in entries {
+        let name: str = e.name.clone()
+        if !name.starts_with("event") || w.devices.any({ d => d.name == name }) { continue }
+        let sys: str = "/sys/class/input/$name"
+        let caps: str = "$sys/device/capabilities"
+        let id: str = read_small("$sys/dev").trim()
+        let kind: Kind = classify(read_small("/run/udev/data/c$id"), read_small("$caps/key"), read_small("$caps/rel"), read_small("$caps/abs"))
+        if !kind.keyboard && !kind.pointer { continue }
+        let fd: i32 = fazai.sys.open_input("$INPUT_DIR/$name")
+        if fd < 0 { continue }
+        let real: str = std.sys.Fs.resolve("$sys/device") catch { std.sys.IoError { .. } => "/devices/virtual/" }
+        w.devices.push(Device { name, fd, kind, made: real.contains("/devices/virtual/"), buf: std.bytes.Bytes.new() })
+    }
+}
+
+/// Why takeover cannot be relied on, or "".
+pub fn Watch.problem(w: Watch) -> str {
+    if w.next_scan == 0 { return "Takeover detection hasn't started yet" }
+    if !w.listed { return "Takeover detection isn't running" }
+    let keyboard: bool = w.devices.any({ d => !d.made && d.kind.keyboard })
+    let pointer: bool = w.devices.any({ d => !d.made && d.kind.pointer })
+    if keyboard && pointer { return "" }
+    let what: str = if keyboard { "mouse" } else if pointer { "keyboard" } else { "keyboard or mouse" }
+    "Can't read the $what; add yourself to the input group"
+}
+
+pub fn Watch.watch(w: Watch, mut fds: Vec<fazai.sys.PollFd>) {
+    for d in w.devices { fds.push(fazai.sys.PollFd { fd: d.fd, events: fazai.sys.POLLIN, revents: 0 }) }
+}
+
+/// What the user did since the last call.
+pub fn Watch.read(mut w: Watch, now: u64) -> Vec<Touch> needs { fazai.sys.Sys } {
+    let out: Vec<Touch> = []
+    let gone: Vec<i32> = []
+    for i in 0..w.devices.len() {
+        let fd: i32 = w.devices[i].fd
+        // Only `pretend` has devices without one.
+        if fd < 0 { continue }
+        if fazai.sys.read_some(fd, mut w.devices[i].buf, 64 * EVENT) == .Closed { gone.push(fd) }
+        while w.devices[i].buf.len() >= EVENT {
+            let kind: u16 = std.bytes.load_u16_le(w.devices[i].buf.view_of(), 16)
+            let code: u16 = std.bytes.load_u16_le(w.devices[i].buf.view_of(), 18)
+            let value: i32 = std.bytes.load_i32_le(w.devices[i].buf.view_of(), 20)
+            w.devices[i].buf.consume(EVENT)
+            if translate(mut w.devices[i], now, kind, code, value) is .Some(t) { out.push(t) }
+        }
+    }
+    for fd in gone {
+        fazai.sys.close(fd)
+        w.devices.retain { d => d.fd != fd }
+    }
+    out
+}
+
+pub fn Watch.close(mut w: Watch) needs { fazai.sys.Sys } {
+    for d in w.devices { fazai.sys.close(d.fd) }
+    w.devices.clear()
+}
+
+/// A watch that reports a keyboard and a mouse nobody touches, for tests.
+pub fn pretend() -> Watch {
+    let d: Device = Device { name: "", fd: -1, kind: Kind { keyboard: true, pointer: true }, made: false, buf: std.bytes.Bytes.new() }
+    Watch { devices: [d], next_scan: std.u64.MAX, listed: true }
+}

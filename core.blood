@@ -1,0 +1,51 @@
+namespace fazai
+
+/// The one failure most of fazai reports: a sentence for the user or the model.
+pub struct Fail {
+    pub msg: str
+}
+
+/// A desktop logical position.
+@derive(Copy, Eq)
+pub struct Point {
+    pub x: f64
+    pub y: f64
+}
+
+/// A desktop logical rectangle.
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: f64
+    pub y: f64
+    pub w: f64
+    pub h: f64
+}
+
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    r.w > 0.0 && r.h > 0.0 && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
+}
+
+pub const VERSION: str = "0.1.0"
+
+/// Nanoseconds in a millisecond.
+pub const MS: u64 = 1_000_000
+
+/// `x` the way `%g` prints it for the sizes fazai handles: no trailing zeros.
+pub fn num(x: f64) -> str {
+    if x == x.floor() && x > -1.0e15 && x < 1.0e15 { return "${x.to_i64()}" }
+    let s: str = std.text.fmt_f64_fixed(x, 4)
+    let end: u64 = s.len()
+    while end > 0 && s.byte(end - 1) == '0' { end -= 1 }
+    s[0..end].clone()
+}
+
+/// `s` with quotes and escapes, for titles and paths inside messages.
+pub fn quote(s: str) -> str { std.text.fmt_quoted(s) }
+
+/// The first `max` characters of `s`, with an ellipsis when that cuts something.
+pub fn clip(s: str, max: u64) -> str {
+    if std.text.char_count(s) <= max { return s.clone() }
+    let at: u64 = 0
+    for _ in 1..max { at += std.text.decode_char(s, at).len }
+    "${s[0..at]}…"
+}

@@ -1,0 +1,17 @@
+namespace fazai.doctor
+
+test "only a subscription login passes" {
+    for (answer, why) in [
+        (r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty"}"#, ""),
+        (r#"{"loggedIn":false}"#, "Claude Code isn't logged in"),
+        (r#"{"loggedIn":true,"authMethod":"api_key","apiProvider":"firstParty"}"#, "Claude Code uses an API key, not a Claude subscription"),
+        (r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"bedrock"}"#, "Claude Code is set up for another provider, not a Claude subscription"),
+        (r#"{"loggedIn":true,"authMethod":"magic","apiProvider":"firstParty"}"#, "Can't confirm that Claude Code is logged in with a subscription"),
+        ("boom", "Claude Code gave an unexpected answer to auth status"),
+    ] { assert login_problem(answer) == why }
+}
+
+test "the report names each problem and its fix" {
+    let s: str = report([Check { name: "Hex", problem: "Hex isn't running", fix: "Run hex start." }, Check { name: "Input", ok: "Fine" }], 1)
+    assert s == "fazai doctor\n\n  fail  Hex            Hex isn't running\n                       Run hex start.\n  ok    Input          Fine\n\n1 problem to fix.\n"
+}

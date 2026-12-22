@@ -1,0 +1,237 @@
+/// What a turn is made of, as the brain, the capsule, `ctl status` and the history file see it.
+namespace fazai
+
+@derive(Copy, Eq)
+pub enum State { Idle, Listening, Transcribing, Thinking, Acting, Waiting, Paused, Done, Error }
+
+pub fn State.name(s: State) -> str {
+    match s {
+        .Idle => "idle",
+        .Listening => "listening",
+        .Transcribing => "transcribing",
+        .Thinking => "thinking",
+        .Acting => "acting",
+        .Waiting => "waiting",
+        .Paused => "paused",
+        .Done => "done",
+        .Error => "error",
+    }
+}
+
+/// Whether a turn is under way.
+pub fn State.busy(s: State) -> bool { s != .Idle && s != .Done && s != .Error }
+
+@derive(Copy, Eq)
+pub enum Status { Running, Ok, Failed, Denied }
+
+pub fn Status.name(s: Status) -> str {
+    match s {
+        .Running => "running",
+        .Ok => "ok",
+        .Failed => "failed",
+        .Denied => "denied",
+    }
+}
+
+/// One thing Claude did or tried to do. Times are wall-clock nanoseconds since 1970.
+pub struct Step {
+    pub id: str
+    pub tool: str
+    pub title: str
+    pub detail: str = ""
+    pub status: Status = .Running
+    pub error: str = ""
+    pub start: i64 = 0
+    pub end: i64 = 0
+    pub target: Option<Point> = .None
+}
+
+pub struct Approval {
+    pub id: str
+    pub step: str
+    pub title: str
+    pub detail: str
+    pub risk: str
+    /// Monotonic time after which nobody answering means no.
+    pub expires: u64
+}
+
+@derive(Copy, Eq)
+pub enum Role { User, Assistant, Step }
+
+pub struct Message {
+    pub role: Role
+    pub text: str = ""
+    pub step: Option<Step> = .None
+    pub at: i64
+}
+
+pub struct Conversation {
+    pub id: str = ""
+    pub started: i64 = 0
+    pub updated: i64 = 0
+    pub messages: Vec<Message> = []
+}
+
+/// What is wrong with each part, or "".
+@derive(Eq)
+pub struct Health {
+    pub claude: str = ""
+    pub hex: str = ""
+    pub takeover: str = ""
+    pub input: str = ""
+    pub capture: str = ""
+}
+
+/// What the capsule and `--headless` are told. Only the live ones may be skipped.
+pub enum News {
+    State { state: State, reason: str }
+    Level(f64)
+    Partial { stable: str, tentative: str }
+    User(str)
+    Delta(str)
+    Assistant(str)
+    Started(Step)
+    Finished(Step)
+    Asked(Approval)
+    Answered { id: str, allowed: bool, expired: bool }
+    Notice(str)
+    Failed(str)
+    TurnDone { ns: u64, steps: u64, model: str, cost: f64, cancelled: bool }
+    Reset
+    Health(Health)
+    Yolo(bool)
+}
+
+/// Builds one JSON object, field by field.
+pub struct Obj {
+    out: std.bytes.Bytes
+}
+
+pub fn obj() -> Obj { Obj { out: std.bytes.Bytes.new() } }
+
+fn Obj.name(mut o: Obj, key: str) {
+    o.out.push_str(if o.out.is_empty() { "{" } else { "," })
+    std.json.push_str(mut o.out, key)
+    o.out.push_str(":")
+}
+
+pub fn Obj.text(mut o: Obj, key: str, v: str) {
+    o.name(key)
+    std.json.push_str(mut o.out, v)
+}
+
+/// Leaves out an empty value.
+pub fn Obj.some(mut o: Obj, key: str, v: str) { if v != "" { o.text(key, v) } }
+
+/// `v` is JSON already.
+pub fn Obj.raw(mut o: Obj, key: str, v: str) {
+    o.name(key)
+    o.out.push_str(v)
+}
+
+pub fn Obj.flag(mut o: Obj, key: str, v: bool) { o.raw(key, if v { "true" } else { "false" }) }
+
+pub fn Obj.time(mut o: Obj, key: str, ns: i64) { o.text(key, std.time.format_rfc3339(std.time.Timestamp { ns })) }
+
+pub fn Obj.end(mut o: Obj) -> str {
+    o.out.push_str(if o.out.is_empty() { "{}" } else { "}" })
+    std.text.from_utf8_lossy(o.out.view_of())
+}
+
+pub fn list(items: Vec<str>) -> str { "[${std.text.join(items, ",")}]" }
+
+pub fn Step.json(s: Step) -> str {
+    let o: Obj = obj()
+    o.text("id", s.id)
+    o.text("tool", s.tool)
+    o.text("title", s.title)
+    o.some("detail", s.detail)
+    o.text("status", s.status.name())
+    o.some("error", s.error)
+    o.time("start", s.start)
+    if s.end != 0 { o.time("end", s.end) }
+    if s.target is .Some(p) { o.raw("target", "{\"x\":${num(p.x)},\"y\":${num(p.y)}}") }
+    o.end()
+}
+
+pub fn Approval.json(a: Approval) -> str {
+    let o: Obj = obj()
+    o.text("id", a.id)
+    o.text("step", a.step)
+    o.text("title", a.title)
+    o.text("detail", a.detail)
+    o.text("risk", a.risk)
+    o.end()
+}
+
+pub fn Health.json(h: Health) -> str {
+    let o: Obj = obj()
+    o.text("claude", h.claude)
+    o.text("hex", h.hex)
+    o.text("takeover", h.takeover)
+    o.text("input", h.input)
+    o.text("capture", h.capture)
+    o.end()
+}
+
+/// The event as one JSON line, or "" for the live ones nobody logs.
+pub fn News.json(n: News, conversation: str, turn: u64) -> str {
+    let o: Obj = obj()
+    o.text("event", n.kind())
+    o.some("conversation", conversation)
+    if turn > 0 { o.raw("turn", "$turn") }
+    match n {
+        .Level(_) => return "",
+        .Partial { .. } => return "",
+        .Delta(_) => return "",
+        .State { state, reason } => {
+            o.text("state", state.name())
+            o.some("reason", reason)
+        },
+        .User(t) => o.text("text", t),
+        .Assistant(t) => o.text("text", t),
+        .Notice(t) => o.text("text", t),
+        .Failed(t) => o.text("text", t),
+        .Started(s) => o.raw("step", s.json()),
+        .Finished(s) => o.raw("step", s.json()),
+        .Asked(a) => o.raw("approval", a.json()),
+        .Answered { id, allowed, expired } => {
+            o.text("approval", id)
+            o.flag("allowed", allowed)
+            o.flag("expired", expired)
+        },
+        .TurnDone { ns, steps, model, cost, cancelled } => {
+            o.raw("ms", "${ns / MS}")
+            o.raw("steps", "$steps")
+            o.some("model", model)
+            o.raw("costUsd", num(cost))
+            o.flag("cancelled", cancelled)
+        },
+        .Health(h) => o.raw("health", h.json()),
+        .Yolo(on) => o.flag("on", on),
+        .Reset => {},
+    }
+    o.end()
+}
+
+fn News.kind(n: News) -> str {
+    match n {
+        .State { .. } => "state",
+        .Level(_) => "level",
+        .Partial { .. } => "partial",
+        .User(_) => "user_message",
+        .Delta(_) => "assistant_delta",
+        .Assistant(_) => "assistant_message",
+        .Started(_) => "step_started",
+        .Finished(_) => "step_finished",
+        .Asked(_) => "approval_requested",
+        .Answered { .. } => "approval_resolved",
+        .Notice(_) => "notice",
+        .Failed(_) => "error",
+        .TurnDone { .. } => "turn_done",
+        .Reset => "conversation_reset",
+        .Health(_) => "health",
+        .Yolo(_) => "yolo",
+    }
+}

@@ -1,0 +1,193 @@
+namespace fazai.brain
+
+const INIT: str = r#"{"type":"system","subtype":"init","session_id":"s","model":"m1","tools":["mcp__fazai__wait"],"mcp_servers":[{"name":"fazai","status":"connected"}],"permissionMode":"default","apiKeySource":"none"}"#
+
+/// A brain whose keyboard and mouse are watched, talking to a stand-in for Claude that reads a
+/// line, says who it is, then does what `script` says.
+fn brain(script: str, approvals: fazai.config.Approvals) -> Brain needs { fazai.sys.Sys, std.sys.Host } fails { fazai.sys.SysError } {
+    let b: Brain = new(fazai.config.Settings { approvals }, "/x", "/x", fazai.hud.none())
+    b.log = true
+    b.record = false
+    b.watch = fazai.takeover.pretend()
+    b.next_health = std.u64.MAX
+    let child: fazai.sys.Child = fazai.sys.spawn(fazai.sys.Spawn { argv: ["/bin/sh", "-c", "read a; echo '$INIT'; $script"], env: ["PATH=/usr/bin:/bin"], cwd: "/", stdin: true, capture: true })?
+    b.session.push(Session { agent: fazai.agent.over(child, "", [], []), capability: "cap", model: "", effort: "", ids: Map.new() })
+    b
+}
+
+/// Ticks until `b` is in state `s`; false after five seconds.
+fn until(mut b: Brain, s: fazai.State) -> bool needs { fazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5_000_000_000
+    while std.sys.Clock.now() < end {
+        b.tick(std.sys.Clock.now())
+        if b.state == s { return true }
+        let fds: Vec<fazai.sys.PollFd> = []
+        b.watch(mut fds)
+        fazai.sys.wait(mut fds, 10)
+    }
+    false
+}
+
+fn ready(mut b: Brain) needs { fazai.sys.Sys, std.sys.Host } {
+    b.ask("do it")
+    let end: u64 = std.sys.Clock.now() + 5_000_000_000
+    while !b.session[0].verified && std.sys.Clock.now() < end { b.tick(std.sys.Clock.now()) }
+}
+
+fn use_tool(mut b: Brain, n: u64, name: str, args: str) needs { fazai.sys.Sys, std.sys.Host } fails { std.json.Bad } {
+    b.call(Caller { conn: 1, id: n }, name, std.json.Value.parse(args)?, "cap", "r$n")
+}
+
+/// The newest answer: its error, or its text with a mark when it is a tool error.
+fn last(b: Brain) -> str {
+    if b.answers.is_empty() { return "nothing" }
+    let a: Answer = b.answers[b.answers.len() - 1].clone()
+    if a.error != "" { return a.error }
+    let v: std.json.Value = std.json.Value.parse(a.result) catch { std.json.Bad { .. } => return "bad" }
+    "${if a.result.contains("\"isError\":true") { "!" } else { "" }}${try { v.get("content")?.at(0)?.get("text")?.as_str() ?? "" } catch { NotFound { .. } => "?" }}"
+}
+
+fn steps(b: Brain) -> str {
+    let out: Vec<str> = []
+    for m in b.talk.messages { if m.step is .Some(s) { out.push("${s.tool} ${s.status.name()} ${s.error}".trim()) } }
+    std.text.join(out, "; ")
+}
+
+const RESULT: str = r#"{"type":"result","subtype":"success","is_error":false,"result":"Hi","total_cost_usd":0.5}"#
+
+test "a request runs to its answer" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let say: str = r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[{"type":"text","text":"Hi"}]}}"#
+        let b: Brain = brain("echo '$say'; echo '$RESULT'; sleep 5", .Consequential)?
+        b.ask("  hello ")
+        assert b.state == .Thinking
+        b.ask("ignored while busy")
+        assert until(mut b, .Done)
+        assert b.talk.messages.len() == 2 && b.talk.messages[1].text == "Hi"
+        assert std.text.join(b.lines, "\n").contains("\"costUsd\":0.5,\"cancelled\":false")
+        b.close()
+    }
+}
+
+test "only the live session's calls are let in, each id once" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Nothing)?
+        use_tool(mut b, 1, "wait", "{\"ms\":1}")?
+        assert last(b) == UNAUTHORIZED
+        ready(mut b)
+        b.call(Caller { conn: 1, id: 1 }, "wait", .Null, "cat", "r1")
+        assert last(b) == UNAUTHORIZED
+        b.call(Caller { conn: 1, id: 1 }, "wait", .Null, "cap", "a b")
+        assert last(b) == BAD_ID
+        use_tool(mut b, 1, "nope", "{}")?
+        b.tick(std.sys.Clock.now())
+        assert last(b).starts_with("!")
+        use_tool(mut b, 1, "wait", "{\"ms\":1}")?
+        assert last(b) == STALE_ID
+        // A cancel that overtakes its call wins.
+        assert b.cancel_call("cap", "r2") == STALE_ID
+        use_tool(mut b, 2, "wait", "{\"ms\":1}")?
+        assert last(b) == STALE_ID
+        assert steps(b) == ""
+        b.close()
+        assert last(b) == STALE_ID
+    }
+}
+
+test "a command asks first, and no means no" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Consequential)?
+        ready(mut b)
+        use_tool(mut b, 1, "run_command", r#"{"command":"echo hi"}"#)?
+        b.tick(std.sys.Clock.now())
+        assert b.state == .Waiting && b.pending() is .Some(a) && a.title == "Run this command?"
+        assert b.decide(false)
+        assert b.state == .Thinking && last(b) == "!$DENIED"
+        use_tool(mut b, 2, "run_command", r#"{"command":"echo hi"}"#)?
+        b.tick(std.sys.Clock.now())
+        assert b.decide(true)
+        assert b.state == .Acting && until(mut b, .Thinking)
+        assert last(b).contains("hi")
+        assert !b.decide(true)
+        assert steps(b) == "run_command denied; run_command ok"
+        // Nobody answers.
+        use_tool(mut b, 3, "run_command", r#"{"command":"echo hi"}"#)?
+        b.tick(std.sys.Clock.now())
+        b.tick(std.sys.Clock.now() + APPROVAL_TIME)
+        assert last(b) == "!$EXPIRED"
+        b.close()
+    }
+}
+
+test "touching the mouse stops the action and pauses, Escape cancels" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        ready(mut b)
+        use_tool(mut b, 1, "run_command", r#"{"command":"sleep 9"}"#)?
+        use_tool(mut b, 2, "wait", "{\"ms\":1}")?
+        b.tick(std.sys.Clock.now())
+        assert b.state == .Acting
+        touched(mut b, .Motion)
+        assert b.state == .Paused && b.reason == "You moved the mouse"
+        assert b.answers.len() == 2 && last(b) == "!$PAUSED"
+        assert steps(b) == "run_command failed Stopped: you took over"
+        use_tool(mut b, 3, "wait", "{\"ms\":1}")?
+        assert last(b) == "!$PAUSED"
+        touched(mut b, .Key)
+        assert b.reason == "You moved the mouse"
+        touched(mut b, .Escape)
+        assert b.state == .Idle && b.reason == "cancelled"
+        use_tool(mut b, 4, "wait", "{\"ms\":1}")?
+        assert last(b) == "!$NO_TASK"
+        b.close()
+    }
+}
+
+test "resuming interrupts Claude and asks again" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let stop: str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"fazai-interrupt-1"}}"#
+        let cut: str = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#
+        let b: Brain = brain("read b; echo '$stop'; echo '$cut'; read c; case \"$$c\" in *'The user is done; continue'*) echo '$RESULT';; esac; sleep 5", .Yolo)?
+        ready(mut b)
+        touched(mut b, .Click)
+        assert b.state == .Paused
+        b.resume()
+        assert b.state == .Thinking && until(mut b, .Done)
+        assert b.turn.phase == .None
+        b.close()
+    }
+}
+
+test "nothing acts while the keyboard isn't watched" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        ready(mut b)
+        b.watch = fazai.takeover.Watch { listed: true, next_scan: std.u64.MAX }
+        use_tool(mut b, 1, "run_command", r#"{"command":"echo hi"}"#)?
+        b.tick(std.sys.Clock.now())
+        assert last(b) == "!$WATCH_DOWN"
+        b.watch = fazai.takeover.pretend()
+        use_tool(mut b, 2, "run_command", r#"{"command":"sleep 9"}"#)?
+        b.tick(std.sys.Clock.now())
+        b.watch = fazai.takeover.Watch { listed: true, next_scan: std.u64.MAX }
+        refresh_health(mut b)
+        assert last(b) == "!$WATCH_LOST"
+        b.close()
+    }
+}
+
+test "the model hanging up cancels its calls, a dead Claude fails the turn" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("read b; exit 3", .Yolo)?
+        ready(mut b)
+        use_tool(mut b, 1, "run_command", r#"{"command":"sleep 9"}"#)?
+        b.tick(std.sys.Clock.now())
+        b.hung_up(1)
+        assert last(b) == "!$CALL_CANCELLED" && steps(b) == "run_command failed Cancelled"
+        b.session[0].agent.interrupt(std.sys.Clock.now())
+        b.session[0].agent.say("die")
+        assert until(mut b, .Error)
+        assert b.session.is_empty()
+        b.close()
+    }
+}

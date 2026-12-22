@@ -1,0 +1,87 @@
+/// fazai: speak or type a request, and Claude carries it out on this desktop.
+namespace fazai
+
+const USAGE: str = """
+usage: fazai [command]
+  daemon [--demo] [--headless]  run the daemon (the default); --demo plays a script, --headless prints events
+  ctl talk          start listening, or stop and send if listening (bind to a key)
+  ctl talk start|stop|cancel
+  ctl ask <text>    send a typed request
+  ctl cancel        stop the current turn
+  ctl resume        continue after a pause
+  ctl approve|deny  answer the pending approval
+  ctl new           start a new conversation
+  ctl show hud      show the capsule again
+  ctl yolo on|off|toggle  toggle approvals between yolo (ask for nothing) and the default
+  ctl status        print the current state as JSON
+  mcp               MCP stdio server for Claude (fazai starts it)
+  doctor            check the setup and print fixes
+  version
+"""
+
+pub fn main() -> u8 {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let args: Vec<str> = std.os.args()
+        let why: str = try { command(args)?; "" } catch {
+            Fail { msg } => msg,
+            std.sys.IoError { .. } => "can't write the output",
+        }
+        if why == "" { return 0 }
+        std.sys.Stdio.eprintln("fazai: $why")
+        1
+    }
+}
+
+fn command(args: Vec<str>) needs { fazai.sys.Sys, std.sys.Host } fails { Fail, std.sys.IoError } {
+    let first: str = if args.is_empty() { "" } else { args[0].clone() }
+    let rest: Vec<str> = args.slice(if first == "" { 0 } else { 1 }, args.len())
+    match first {
+        "ctl" => ctl(rest)?,
+        "mcp" => fazai.mcp.serve()?,
+        "doctor" => {
+            let n: u64 = fazai.doctor.run()?
+            if n > 0 { fail Fail { msg: if n == 1 { "1 setup problem to fix" } else { "$n setup problems to fix" } } }
+        },
+        "version" => std.sys.Stdio.write_out("fazai $VERSION\n")?,
+        "--version" => std.sys.Stdio.write_out("fazai $VERSION\n")?,
+        "help" => std.sys.Stdio.write_out(USAGE)?,
+        "-h" => std.sys.Stdio.write_out(USAGE)?,
+        "--help" => std.sys.Stdio.write_out(USAGE)?,
+        "daemon" => fazai.daemon.run(daemon_options(rest)?)?,
+        _ => {
+            if first != "" && !first.starts_with("-") { fail Fail { msg: "unknown command ${quote(first)}\n\n$USAGE" } }
+            fazai.daemon.run(daemon_options(args)?)?
+        },
+    }
+}
+
+fn daemon_options(args: Vec<str>) -> fazai.daemon.Options fails { Fail } {
+    let o: fazai.daemon.Options = fazai.daemon.Options {}
+    for a in args {
+        match a {
+            "--demo" => o.demo = true,
+            "--headless" => o.headless = true,
+            _ => fail Fail { msg: "daemon: unknown option ${quote(a)}" },
+        }
+    }
+    o
+}
+
+fn ctl(args: Vec<str>) needs { fazai.sys.Sys, std.sys.Host } fails { Fail, std.sys.IoError } {
+    if args.is_empty() { fail Fail { msg: "ctl needs a command\n\n$USAGE" } }
+    let what: str = args[0].clone()
+    let rest: str = std.text.join(args.slice(1, args.len()), " ")
+    let params: str = match what {
+        "talk" => "{\"Action\":${std.json.encode(rest)}}",
+        "ask" => "{\"Text\":${std.json.encode(rest)}}",
+        "show" => "{\"What\":${std.json.encode(rest)}}",
+        "yolo" => "{\"Mode\":${std.json.encode(rest)}}",
+        _ => "null",
+    }
+    if !["talk", "ask", "show", "yolo", "cancel", "resume", "new", "approve", "deny", "status"].any({ k => k == what }) {
+        fail Fail { msg: "unknown ctl command ${quote(what)}\n\n$USAGE" }
+    }
+    let got: std.json.Value = fazai.ipc.call("ctl.$what", params, 5000)?
+    if what == "status" { std.sys.Stdio.write_out("${std.json.encode(got)}\n")? }
+    if what == "yolo" && got.get_view("approvals") is .Some(a) { std.sys.Stdio.write_out("approvals: ${a.as_str() ?? ""}\n")? }
+}

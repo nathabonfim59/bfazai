@@ -1,0 +1,83 @@
+/// Strict checking of tool arguments against the schema Claude was shown.
+namespace fazai.tools
+
+/// A tool as tools/list describes it.
+pub struct Tool {
+    pub name: str
+    pub raw: str
+    schema: std.json.Value
+}
+
+fn load() -> Vec<Tool> {
+    let out: Vec<Tool> = []
+    for line in SCHEMAS.lines() {
+        let v: std.json.Value = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
+        let .Some(schema) = v.get_view("inputSchema") else { continue }
+        out.push(Tool { name: str_arg(v, "name"), raw: line.clone(), schema: schema.to_owned() })
+    }
+    out
+}
+
+pub fn has(a: std.json.Value, key: str) -> bool { a.get_view(key) is .Some(_) }
+
+pub fn str_arg(a: std.json.Value, key: str) -> str { if a.get_view(key) is .Some(v) { v.as_str() ?? "" } else { "" } }
+
+fn num_arg(a: std.json.Value, key: str) -> f64 { if a.get_view(key) is .Some(v) { v.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn int_arg(a: std.json.Value, key: str) -> i32 { num_arg(a, key).to_i32() }
+
+fn bool_arg(a: std.json.Value, key: str) -> bool { if a.get_view(key) is .Some(v) { v.as_bool() ?? false } else { false } }
+
+fn list_arg(a: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if a.get_view(key) is .Some(l) {
+        for i in 0..l.len() {
+            if l.at_view(i) is .Some(v) { out.push(v.as_str() ?? "") }
+        }
+    }
+    out
+}
+
+/// Why the arguments do not fit the tool, or "".
+fn problem(t: Tool, a: std.json.Value) -> str {
+    let name: str = t.name.clone()
+    if !a.is_object() { return "tools: $name: arguments must be a JSON object" }
+    let .Some(props) = t.schema.get_view("properties") else { return "" }
+    let .Object { keys, values } = a else { return "" }
+    for i in 0..keys.len() {
+        let k: str = keys[i].clone()
+        let v: std.json.Value = values[i].clone()
+        if props.get_view(k) is .None { return "tools: $name: unknown argument ${fazai.quote(k)}" }
+        if v == .Null { return "tools: $name: argument ${fazai.quote(k)} must not be null" }
+    }
+    if t.schema.get_view("required") is .Some(need) {
+        for i in 0..need.len() {
+            let .Some(r) = need.at_view(i) else { continue }
+            let key: str = r.as_str() ?? ""
+            if !has(a, key) { return "tools: $name: missing argument ${fazai.quote(key)}" }
+        }
+    }
+    for n in 0..keys.len() {
+        let k: str = keys[n].clone()
+        let v: std.json.Value = values[n].clone()
+        let .Some(p) = props.get_view(k) else { continue }
+        let kind: str = str_arg(p, "type")
+        let ok: bool = match kind {
+            "number" => v.as_f64() is .Some(x) && x.is_finite(),
+            "integer" => v.as_f64() is .Some(x) && x == x.trunc() && x.abs() <= 2147483647.0,
+            "string" => v.as_str() is .Some(_),
+            "boolean" => v.as_bool() is .Some(_),
+            _ => v.is_array(),
+        }
+        if !ok { return "tools: $name: argument ${fazai.quote(k)} must be $kind" }
+        if kind == "array" {
+            for i in 0..v.len() {
+                if v.at_view(i) is .Some(e) && e.as_str() is .None { return "tools: $name: argument ${fazai.quote(k)} must be an array of strings" }
+            }
+        }
+    }
+    if bool_arg(a, "consequential") && str_arg(a, "detail").trim() == "" {
+        return "tools: $name: \"detail\" is required when \"consequential\" is true"
+    }
+    ""
+}

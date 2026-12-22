@@ -1,0 +1,13 @@
+Package {
+    name: "fazai"
+    version: "0.1.0"
+    entry: "fazai.main"
+    ffi: Ffi {
+        symbols: [
+            "sendmsg", "memfd_create", "stpncpy", "poll", "close", "read", "write", "pread", "pwrite",
+            "open", "fcntl", "ioctl", "pipe2", "ftruncate", "kill", "waitpid", "statfs", "getuid",
+            "posix_spawnp", "posix_spawn_file_actions_*", "posix_spawnattr_*", "signal",
+            "socket", "socketpair", "connect", "bind", "listen", "accept4", "getsockopt", "umask",
+        ]
+    }
+}

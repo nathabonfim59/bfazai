@@ -1,0 +1,142 @@
+/// The daemon's socket: one JSON request or answer per line, from and to programs of the same user.
+/// `fazai ctl` and `fazai mcp` are its clients.
+namespace fazai.ipc
+
+const MAX_LINE: u64 = 16777216
+const MAX_CONNS: u64 = 64
+/// Answers a client may leave unread before it is dropped.
+const MAX_UNREAD: u64 = 67108864
+
+pub const NOT_RUNNING: str = "fazai is not running (start it with `fazai` or `systemctl --user start fazai`)"
+
+pub fn socket_path() -> str needs { fazai.sys.Sys, std.sys.Host } {
+    if std.sys.Env.var("FAZAI_SOCKET") is .Some(p) && p != "" { return p }
+    let dir: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if dir == "" { dir = "/tmp/fazai-${fazai.sys.my_uid()}" }
+    "$dir/fazai/fazai.sock"
+}
+
+struct Conn {
+    id: u64
+    fd: i32
+    io: fazai.sys.Lines
+}
+
+pub struct Server {
+    fd: i32
+    path: str
+    conns: Vec<Conn> = []
+    seq: u64 = 0
+}
+
+pub struct Request {
+    pub conn: u64
+    pub id: u64
+    pub method: str
+    pub params: std.json.Value
+}
+
+fn bad(msg: str) -> fazai.Fail { fazai.Fail { msg: msg.clone() } }
+
+/// Takes over the socket path. Fails when another daemon answers on it.
+pub fn open(path: str) -> Server needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    let dir: str = std.path.parent(path) catch { NotFound { .. } => fail bad("$path has no directory") }
+    let old: u32 = fazai.sys.private_umask(true, 0)
+    let made: bool = try { std.sys.Fs.make_dir_all(dir)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = fazai.sys.private_umask(false, old)
+    if !made { fail bad("can't create $dir") }
+    let st: std.sys.Stat = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => fail bad("can't read $dir") }
+    // Under /tmp someone else could have made it first.
+    if st.kind != .Dir || st.mode & 0o077 != 0 { fail bad("$dir must be a directory only you can open (chmod 700)") }
+    let other: i32 = fazai.sys.unix_connect(path) catch { fazai.sys.SysError { .. } => -1 }
+    if other >= 0 {
+        fazai.sys.close(other)
+        fail bad("another fazai is already running ($path)")
+    }
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} }
+    let fd: i32 = fazai.sys.unix_listen(path) catch { e => fail bad(e.text()) }
+    Server { fd, path: path.clone() }
+}
+
+pub fn Server.watch(s: Server, mut fds: Vec<fazai.sys.PollFd>) {
+    fds.push(fazai.sys.PollFd { fd: s.fd, events: fazai.sys.POLLIN, revents: 0 })
+    for c in s.conns { fds.push(fazai.sys.PollFd { fd: c.fd, events: if c.io.pending() { fazai.sys.POLLIN | fazai.sys.POLLOUT } else { fazai.sys.POLLIN }, revents: 0 }) }
+}
+
+fn accept_all(mut s: Server) needs { fazai.sys.Sys } {
+    while fazai.sys.accept(s.fd) is .Some(fd) {
+        let mine: bool = fazai.sys.peer_uid(fd) is .Some(uid) && uid == fazai.sys.my_uid()
+        if !mine || s.conns.len() >= MAX_CONNS {
+            fazai.sys.close(fd)
+            continue
+        }
+        s.seq += 1
+        s.conns.push(Conn { id: s.seq, fd, io: fazai.sys.lines(MAX_LINE) })
+    }
+}
+
+/// The requests that arrived; `gone` gets the connections that ended.
+pub fn Server.pump(mut s: Server, mut gone: Vec<u64>) -> Vec<Request> needs { fazai.sys.Sys } {
+    accept_all(mut s)
+    let out: Vec<Request> = []
+    let over: Vec<i32> = []
+    for i in 0..s.conns.len() {
+        let fd: i32 = s.conns[i].fd
+        s.conns[i].io.fill(fd)
+        while s.conns[i].io.next() is .Some(line) {
+            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => std.json.Value.Null }
+            let method: str = if v.get_view("method") is .Some(m) { m.as_str() ?? "" } else { "" }
+            let id: u64 = if v.get_view("id") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+            if method == "" { s.conns[i].io.put("{\"id\":$id,\"error\":\"ipc: bad request\"}") } else {
+                out.push(Request { conn: s.conns[i].id, id, method, params: if v.get_view("params") is .Some(p) { p.to_owned() } else { .Null } })
+            }
+        }
+        if s.conns[i].io.ended || s.conns[i].io.too_long || !s.conns[i].io.flush(fd) || s.conns[i].io.unsent() > MAX_UNREAD { over.push(fd) }
+    }
+    for fd in over {
+        for c in s.conns { if c.fd == fd { gone.push(c.id) } }
+        s.conns.retain { c => c.fd != fd }
+        fazai.sys.close(fd)
+    }
+    out
+}
+
+/// Answers a request with JSON, or with an error when that is not "".
+pub fn Server.reply(mut s: Server, conn: u64, id: u64, result: str, error: str) needs { fazai.sys.Sys } {
+    for i in 0..s.conns.len() {
+        if s.conns[i].id != conn { continue }
+        s.conns[i].io.put(if error != "" { "{\"id\":$id,\"error\":${std.json.encode(error)}}" } else { "{\"id\":$id,\"result\":${if result == "" { "null" } else { result }}}" })
+        // A failed write shows up as an ended connection on the next pump.
+        let _ = s.conns[i].io.flush(s.conns[i].fd)
+    }
+}
+
+pub fn Server.close(mut s: Server) needs { fazai.sys.Sys, std.sys.Host } {
+    for c in s.conns { fazai.sys.close(c.fd) }
+    s.conns.clear()
+    fazai.sys.close(s.fd)
+    std.sys.Fs.remove(s.path) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Asks the running daemon one thing and waits for the answer.
+pub fn call(method: str, params: str, ms: u64) -> std.json.Value needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    let fd: i32 = fazai.sys.unix_connect(socket_path()) catch { fazai.sys.SysError { .. } => fail bad(NOT_RUNNING) }
+    defer fazai.sys.close(fd)
+    let io: fazai.sys.Lines = fazai.sys.lines(MAX_LINE)
+    io.put("{\"id\":1,\"method\":${std.json.encode(method)},\"params\":$params}")
+    let end: u64 = std.sys.Clock.now() + ms * fazai.MS
+    while std.sys.Clock.now() < end {
+        if !io.flush(fd) { fail bad("fazai closed the connection") }
+        io.fill(fd)
+        if io.next() is .Some(line) { return parse_answer(line)? }
+        if io.ended { fail bad("fazai closed the connection") }
+        let _ = fazai.sys.wait_one(fd, if io.pending() { fazai.sys.POLLOUT } else { fazai.sys.POLLIN }, 100)
+    }
+    fail bad("fazai didn't answer in time")
+}
+
+fn parse_answer(line: [u8]) -> std.json.Value fails { fazai.Fail } {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => fail bad("fazai sent an unreadable answer") }
+    if v.get_view("error") is .Some(e) && e.as_str() is .Some(text) && text != "" { fail bad(text) }
+    if v.get_view("result") is .Some(r) { r.to_owned() } else { .Null }
+}

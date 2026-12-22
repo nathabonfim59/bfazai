@@ -1,0 +1,213 @@
+/// XKB keymaps for the virtual keyboard. The base layout is a US keyboard on the real evdev codes,
+/// because apps such as Chromium look at the physical key too. Characters a US keyboard lacks go on
+/// spare keys, one per character, in keymaps built for the text at hand.
+namespace fazai.keymap
+
+pub const SHIFT: u32 = 1
+pub const CONTROL: u32 = 4
+pub const ALT: u32 = 8
+pub const SUPER: u32 = 64
+
+/// One key of the base layout: its evdev code, its symbols without and with Shift, and the
+/// characters those type (0 for none).
+struct Key {
+    code: u32
+    low: str
+    high: str = ""
+    c: u32 = 0
+    shifted: u32 = 0
+    mod: u32 = 0
+}
+
+/// A key press: an evdev code, whether Shift goes with it, and the modifier it holds.
+@derive(Copy, Eq)
+pub struct Press {
+    pub code: u32
+    pub shift: bool = false
+    pub mod: u32 = 0
+}
+
+/// Codes for characters outside the base layout: F13-F24, the keypad without Enter, and the extra
+/// ISO and JIS keys. Nothing acts on their key codes.
+const SPARE: [u32; 34] = [
+    183, 184, 185, 186, 187, 188, 189, 190, 191, 192, 193, 194,
+    55, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 98, 117, 121, 179, 180,
+    86, 89, 124,
+]
+
+fn row(mut keys: Vec<Key>, first: u32, letters: str) {
+    let code: u32 = first
+    for i in 0..letters.len() {
+        let c: u32 = letters.byte(i).to_u32()
+        keys.push(Key { code, low: std.text.from_scalar(c), high: std.text.from_scalar(c - 32), c, shifted: c - 32 })
+        code += 1
+    }
+}
+
+fn base_keys() -> Vec<Key> {
+    let keys: Vec<Key> = [
+        Key { code: 42, low: "Shift_L", mod: SHIFT },
+        Key { code: 54, low: "Shift_R", mod: SHIFT },
+        Key { code: 29, low: "Control_L", mod: CONTROL },
+        Key { code: 97, low: "Control_R", mod: CONTROL },
+        Key { code: 56, low: "Alt_L", mod: ALT },
+        Key { code: 100, low: "Alt_R", mod: ALT },
+        Key { code: 125, low: "Super_L", mod: SUPER },
+        Key { code: 126, low: "Super_R", mod: SUPER },
+        Key { code: 28, low: "Return", c: '\n' },
+        // Shift+Tab is ISO_Left_Tab, GTK's backward focus move.
+        Key { code: 15, low: "Tab", high: "ISO_Left_Tab", c: '\t' },
+        Key { code: 1, low: "Escape" },
+        Key { code: 14, low: "BackSpace" },
+        Key { code: 111, low: "Delete" },
+        Key { code: 57, low: "space", c: ' ' },
+        Key { code: 58, low: "Caps_Lock" },
+        Key { code: 110, low: "Insert" },
+        Key { code: 105, low: "Left" },
+        Key { code: 103, low: "Up" },
+        Key { code: 106, low: "Right" },
+        Key { code: 108, low: "Down" },
+        Key { code: 102, low: "Home" },
+        Key { code: 107, low: "End" },
+        Key { code: 104, low: "Prior" },
+        Key { code: 109, low: "Next" },
+        Key { code: 2, low: "1", high: "exclam", c: '1', shifted: '!' },
+        Key { code: 3, low: "2", high: "at", c: '2', shifted: '@' },
+        Key { code: 4, low: "3", high: "numbersign", c: '3', shifted: '#' },
+        Key { code: 5, low: "4", high: "dollar", c: '4', shifted: '$' },
+        Key { code: 6, low: "5", high: "percent", c: '5', shifted: '%' },
+        Key { code: 7, low: "6", high: "asciicircum", c: '6', shifted: '^' },
+        Key { code: 8, low: "7", high: "ampersand", c: '7', shifted: '&' },
+        Key { code: 9, low: "8", high: "asterisk", c: '8', shifted: '*' },
+        Key { code: 10, low: "9", high: "parenleft", c: '9', shifted: '(' },
+        Key { code: 11, low: "0", high: "parenright", c: '0', shifted: ')' },
+        Key { code: 41, low: "grave", high: "asciitilde", c: '`', shifted: '~' },
+        Key { code: 12, low: "minus", high: "underscore", c: '-', shifted: '_' },
+        Key { code: 13, low: "equal", high: "plus", c: '=', shifted: '+' },
+        Key { code: 26, low: "bracketleft", high: "braceleft", c: '[', shifted: '{' },
+        Key { code: 27, low: "bracketright", high: "braceright", c: ']', shifted: '}' },
+        Key { code: 43, low: "backslash", high: "bar", c: '\\', shifted: '|' },
+        Key { code: 39, low: "semicolon", high: "colon", c: ';', shifted: ':' },
+        Key { code: 40, low: "apostrophe", high: "quotedbl", c: 39, shifted: '"' },
+        Key { code: 51, low: "comma", high: "less", c: ',', shifted: '<' },
+        Key { code: 52, low: "period", high: "greater", c: '.', shifted: '>' },
+        Key { code: 53, low: "slash", high: "question", c: '/', shifted: '?' },
+    ]
+    for i in 1..=12 {
+        let n: u32 = i.to_u32()
+        keys.push(Key { code: if n <= 10 { 58 + n } else { 76 + n }, low: "F$n" })
+    }
+    row(mut keys, 16, "qwertyuiop")
+    row(mut keys, 30, "asdfghjkl")
+    row(mut keys, 44, "zxcvbnm")
+    keys
+}
+
+/// The keysym a key name from a tool call stands for, or "" for a plain character.
+fn token_symbol(t: str) -> str {
+    match t {
+        "ctrl" => "Control_L",
+        "shift" => "Shift_L",
+        "alt" => "Alt_L",
+        "super" => "Super_L",
+        "enter" => "Return",
+        "tab" => "Tab",
+        "esc" => "Escape",
+        "backspace" => "BackSpace",
+        "delete" => "Delete",
+        "space" => "space",
+        "up" => "Up",
+        "down" => "Down",
+        "left" => "Left",
+        "right" => "Right",
+        "home" => "Home",
+        "end" => "End",
+        "pageup" => "Prior",
+        "pagedown" => "Next",
+        "insert" => "Insert",
+        _ => "",
+    }
+}
+
+/// The key a name of `press_keys` means: `ctrl`, `f5`, `a`, `7`.
+pub fn named(token: str) -> Option<Press> {
+    let sym: str = token_symbol(token)
+    if sym == "" {
+        let b: u8 = if token.len() > 0 { token.byte(0) } else { 0 }
+        let letter: bool = token.len() == 1 && (std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b))
+        let function: bool = b == 'f' && token.len() > 1
+        if !letter && !function { return .None }
+        sym = std.text.ascii_upper_str(token)
+        if letter { sym = token.clone() }
+    }
+    for k in base_keys() {
+        if k.low == sym { return .Some(Press { code: k.code, mod: k.mod }) }
+    }
+    .None
+}
+
+/// The base-layout key that types `c`.
+pub fn typed(c: u32) -> Option<Press> {
+    let want: u32 = if c == '\r' { '\n' } else { c }
+    for k in base_keys() {
+        if k.c == want { return .Some(Press { code: k.code }) }
+        if k.shifted == want && want != 0 { return .Some(Press { code: k.code, shift: true }) }
+    }
+    .None
+}
+
+fn printable(c: u32) -> bool {
+    if c == '\n' || c == '\r' || c == '\t' { return true }
+    !(c < 32 || (c >= 127 && c < 160) || (c >= 0xd800 && c < 0xe000) || (c >= 0xe000 && c < 0xf900) || (c >= 0x2028 && c <= 0x202e)
+        || (c >= 0x200b && c <= 0x200f) || c == 0xfeff || c > 0x10ffff)
+}
+
+/// One uploadable keymap and the characters on its spare keys, in `SPARE` order.
+pub struct Keymap {
+    pub text: str
+    pub chars: Vec<u32>
+}
+
+pub fn Keymap.find(k: Keymap, c: u32) -> Option<Press> {
+    for i in 0..k.chars.len() {
+        if k.chars[i] == c { return .Some(Press { code: SPARE[i] }) }
+    }
+    .None
+}
+
+/// The keymaps needed for `text`; there is always at least one, the base layout.
+pub fn build(text: str) -> Vec<Keymap> fails { fazai.Fail } {
+    let extra: Vec<u32> = []
+    for ch in text.chars() {
+        let c: u32 = ch
+        if !printable(c) { fail fazai.Fail { msg: "wayland: character U+${std.text.fmt_hex_u64_upper(c.to_u64(), 4)} cannot be typed" } }
+        if typed(c) is .None && !extra.contains(c) { extra.push(c) }
+    }
+    let maps: Vec<Keymap> = []
+    let at: u64 = 0
+    while at < extra.len() || maps.len() == 0 {
+        let end: u64 = std.num.min(extra.len(), at + 34)
+        maps.push(render(move extra.slice(at, end)))
+        at = end
+    }
+    maps
+}
+
+fn render(move chars: Vec<u32>) -> Keymap {
+    let lines: Vec<(u32, str)> = []
+    for k in base_keys() {
+        lines.push((k.code + 8, if k.high == "" { k.low.clone() } else { "${k.low}, ${k.high}" }))
+    }
+    for i in 0..chars.len() {
+        lines.push((SPARE[i] + 8, "U${std.text.fmt_hex_u64_upper(chars[i].to_u64(), 4)}"))
+    }
+    lines.sort_by { a, b => a.0.cmp(b.0) }
+    let s: str = "xkb_keymap {\nxkb_keycodes \"fazai\" {\n minimum = 8;\n maximum = 255;\n"
+    for l in lines { s.push(" <K${l.0}> = ${l.0};\n") }
+    s.push("};\nxkb_types \"fazai\" { include \"complete\" };\n")
+    s.push("xkb_compatibility \"fazai\" { include \"complete\" };\nxkb_symbols \"fazai\" {\n")
+    for l in lines { s.push(" key <K${l.0}> { [ ${l.1} ] };\n") }
+    s.push(" modifier_map Control { <K37>, <K105> };\n modifier_map Mod1 { <K64>, <K108> };\n")
+    s.push(" modifier_map Mod4 { <K133>, <K134> };\n modifier_map Shift { <K50>, <K62> };\n};\n};\n")
+    Keymap { text: s, chars }
+}

@@ -1,0 +1,298 @@
+/// The few libc calls fazai needs that `std` does not wrap: descriptor passing, memfds, a poll over
+/// any number of descriptors and children whose pipes the event loop can watch.
+namespace fazai.sys
+
+pub const POLLIN: i16 = 1
+pub const POLLOUT: i16 = 4
+pub const POLLERR: i16 = 8
+pub const POLLHUP: i16 = 16
+pub const POLLNVAL: i16 = 32
+
+const O_RDONLY: i32 = 0
+const O_NONBLOCK: i32 = 0x800
+const O_CLOEXEC: i32 = 0x80000
+const F_SETFL: i32 = 4
+const MSG_NOSIGNAL: i32 = 0x4000
+const EINTR: i32 = 4
+const EAGAIN: i32 = 11
+
+/// One `struct pollfd`.
+@derive(Copy)
+@repr(C)
+pub struct PollFd {
+    pub fd: i32
+    pub events: i16
+    pub revents: i16
+}
+
+@derive(Copy)
+@repr(C)
+struct MsgHdr {
+    name: u64
+    namelen: u32
+    pad0: u32
+    iov: u64
+    iovlen: u64
+    control: u64
+    controllen: u64
+    flags: i32
+    pad1: i32
+}
+
+@derive(Copy)
+@repr(C)
+struct FdPair {
+    a: i32
+    b: i32
+}
+
+/// `struct statfs` on 64-bit Linux is 120 bytes; the magic is its first word.
+@derive(Copy)
+@repr(C)
+struct StatFs {
+    words: [u64; 16]
+}
+
+@derive(Copy)
+@repr(C)
+struct IntOut {
+    value: i32
+}
+
+@derive(Copy)
+@repr(C)
+struct Actions {
+    words: [u64; 12]
+}
+
+@derive(Copy)
+@repr(C)
+struct Attrs {
+    words: [u64; 48]
+}
+
+@derive(Copy)
+@repr(C)
+struct Mask {
+    words: [u64; 16]
+}
+
+pub extern service Sys {
+    fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
+    fn close(fd: i32) -> i32 = "close";
+    fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";
+    fn write(fd: i32, buf: [u8]) -> i64 fails { std.os.Errno } = "write";
+    fn pread(fd: i32, mut buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread";
+    fn pwrite(fd: i32, buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite";
+    fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
+    fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
+    fn memfd_create(@ptr name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
+    fn pipe2(mut fds: FdPair, flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
+    fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
+    fn waitpid(pid: i32, mut status: IntOut, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
+    fn statfs(@ptr path: [u8], mut out: StatFs) -> i32 fails { std.os.Errno } = "statfs";
+    fn getuid() -> u32 = "getuid";
+    fn socket(domain: i32, kind: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket";
+    fn socketpair(domain: i32, kind: i32, proto: i32, mut fds: FdPair) -> i32 fails { std.os.Errno } = "socketpair";
+    fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect";
+    fn bind(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind";
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
+    fn accept4(fd: i32, @ptr addr: Option<[u8]>, @ptr len: Option<[u32]>, flags: i32) -> i32 fails { std.os.Errno } = "accept4";
+    fn getsockopt(fd: i32, level: i32, name: i32, @ptr mut value: [u32], mut len: IntOut) -> i32 fails { std.os.Errno } = "getsockopt";
+    fn umask(mode: u32) -> u32 = "umask";
+    /// Copies nothing and answers `dst`: the address of a buffer, for the pointers inside `msghdr`.
+    fn addr_of(@ptr mut dst: [u8], @ptr src: [u8], n: u64) -> u64 = "stpncpy";
+    fn spawn(mut pid: IntOut, @ptr path: [u8], actions: Actions, attrs: Attrs, @ptr argv: [u64], @ptr envp: [u64]) -> i32 = "posix_spawnp";
+    fn actions_init(mut a: Actions) -> i32 = "posix_spawn_file_actions_init";
+    fn actions_destroy(mut a: Actions) -> i32 = "posix_spawn_file_actions_destroy";
+    fn actions_open(mut a: Actions, fd: i32, @ptr path: [u8], flags: i32, mode: u32) -> i32 = "posix_spawn_file_actions_addopen";
+    fn actions_dup2(mut a: Actions, from: i32, to: i32) -> i32 = "posix_spawn_file_actions_adddup2";
+    fn actions_chdir(mut a: Actions, @ptr path: [u8]) -> i32 = "posix_spawn_file_actions_addchdir_np";
+    fn attrs_init(mut a: Attrs) -> i32 = "posix_spawnattr_init";
+    fn attrs_destroy(mut a: Attrs) -> i32 = "posix_spawnattr_destroy";
+    fn attrs_flags(mut a: Attrs, flags: i16) -> i32 = "posix_spawnattr_setflags";
+    fn attrs_pgroup(mut a: Attrs, pgroup: i32) -> i32 = "posix_spawnattr_setpgroup";
+    fn attrs_sigmask(mut a: Attrs, mask: Mask) -> i32 = "posix_spawnattr_setsigmask";
+    fn attrs_sigdefault(mut a: Attrs, mask: Mask) -> i32 = "posix_spawnattr_setsigdefault";
+    fn signal(sig: i32, handler: u64) -> u64 = "signal";
+}
+
+const NUL: [u8; 1] = [0]
+
+/// `s` with the NUL C strings end in.
+pub fn cstr(s: str) -> Vec<u8> {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(s)
+    b.push_byte(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+/// A system call that failed, in words.
+pub struct SysError {
+    pub code: i32
+    pub what: str
+}
+
+pub fn SysError.text(e: SysError) -> str { "${e.what}: ${errno_text(e.code)}" }
+
+fn errno_text(code: i32) -> str {
+    match code {
+        1 => "operation not permitted",
+        2 => "no such file or directory",
+        3 => "no such process",
+        13 => "permission denied",
+        17 => "file exists",
+        19 => "no such device",
+        20 => "not a directory",
+        32 => "broken pipe",
+        98 => "address already in use",
+        104 => "connection reset by peer",
+        110 => "timed out",
+        111 => "connection refused",
+        _ => "error $code",
+    }
+}
+
+/// Waits until a descriptor is ready or `timeout_ms` passes (-1 waits forever). An interrupted wait
+/// answers 0, like a timeout.
+pub fn wait(mut fds: Vec<PollFd>, timeout_ms: i32) -> i32 needs { Sys } {
+    let n: u64 = fds.len()
+    Sys.poll(mut fds.items.slice_mut(0, n), timeout_ms) catch { std.os.Errno { .. } => 0 }
+}
+
+/// Waits for one descriptor and answers whether it became ready.
+pub fn wait_one(fd: i32, events: i16, timeout_ms: i32) -> bool needs { Sys } {
+    let fds: Vec<PollFd> = [PollFd { fd, events, revents: 0 }]
+    wait(mut fds, timeout_ms) > 0
+}
+
+pub fn close(fd: i32) needs { Sys } {
+    if fd >= 0 { let _ = Sys.close(fd) }
+}
+
+pub fn set_nonblocking(fd: i32) needs { Sys } {
+    let _ = Sys.fcntl(fd, F_SETFL, O_NONBLOCK) catch { std.os.Errno { .. } => -1 }
+}
+
+/// What one read of a non-blocking descriptor gave.
+@derive(Copy, Eq)
+pub enum Got {
+    Data(u64)
+    Empty
+    Closed
+}
+
+/// Appends what is ready on `fd` to `into`, at most `max` bytes.
+pub fn read_some(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { Sys } {
+    let start: u64 = into.len()
+    into.resize(start + max, 0)
+    let r: Result<i64, i32> = try { Result.Ok(Sys.read(fd, mut into.slice_mut(start, start + max))?) } catch { std.os.Errno { code } => Result.Err(code) }
+    let n: u64 = match r {
+        .Ok(got) => got.to_u64(),
+        .Err(_) => 0,
+    }
+    into.truncate(start + n)
+    match r {
+        .Ok(_) => if n == 0 { .Closed } else { .Data(n) },
+        .Err(code) => if code == EAGAIN || code == EINTR { .Empty } else { .Closed },
+    }
+}
+
+/// Writes what fits without blocking and answers how much went out; `.None` is a dead peer.
+pub fn write_some(fd: i32, bytes: [u8]) -> Option<u64> needs { Sys } {
+    if bytes.len() == 0 { return .Some(0) }
+    let r: Result<i64, i32> = try { Result.Ok(Sys.write(fd, bytes)?) } catch { std.os.Errno { code } => Result.Err(code) }
+    match r {
+        .Ok(n) => .Some(n.to_u64()),
+        .Err(code) => if code == EAGAIN || code == EINTR { .Some(0) } else { .None },
+    }
+}
+
+/// An anonymous file of `len` zero bytes.
+pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
+    let fd: i32 = Sys.memfd_create(cstr(name), 1) catch { std.os.Errno { code } => fail SysError { code, what: "create shared memory" } }
+    let _ = Sys.ftruncate(fd, len.to_i64()) catch {
+        std.os.Errno { code } => {
+            close(fd)
+            fail SysError { code, what: "size shared memory" }
+        }
+    }
+    fd
+}
+
+pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let n: i64 = Sys.pwrite(fd, bytes[done..bytes.len()], (at + done).to_i64()) catch { std.os.Errno { code } => fail SysError { code, what: "write shared memory" } }
+        if n <= 0 { fail SysError { code: 5, what: "write shared memory" } }
+        done += n.to_u64()
+    }
+}
+
+pub fn pread_all(fd: i32, len: u64) -> std.bytes.Bytes needs { Sys } fails { SysError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
+    let done: u64 = 0
+    while done < len {
+        let n: i64 = Sys.pread(fd, mut out.slice_mut(done, len), done.to_i64()) catch { std.os.Errno { code } => fail SysError { code, what: "read shared memory" } }
+        if n <= 0 { fail SysError { code: 5, what: "read shared memory" } }
+        done += n.to_u64()
+    }
+    out
+}
+
+fn push_word(mut b: std.bytes.Bytes, x: u64) { b.push_u64_le(x) }
+
+/// Sends `bytes` on a unix socket with `fds` attached to the first byte (`SCM_RIGHTS`). Answers how
+/// much went out, 0 when the socket is full.
+pub fn send_fds(sock: i32, bytes: [u8], fds: Vec<i32>) -> u64 needs { Sys } fails { SysError } {
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    data.push_bytes(bytes)
+    let data_len: u64 = data.len()
+    let iov: std.bytes.Bytes = std.bytes.Bytes.new()
+    push_word(mut iov, Sys.addr_of(mut data.slice_mut(0, data_len), NUL, 0))
+    push_word(mut iov, data_len)
+    let control: std.bytes.Bytes = std.bytes.Bytes.new()
+    let nfds: u64 = fds.len()
+    if nfds > 0 {
+        push_word(mut control, 16 + 4 * nfds)
+        control.push_u32_le(1)
+        control.push_u32_le(1)
+        for fd in fds { control.push_u32_le(fd.to_u32()) }
+        if nfds % 2 == 1 { control.push_u32_le(0) }
+    }
+    let control_len: u64 = control.len()
+    let iov_len: u64 = iov.len()
+    let msg: MsgHdr = MsgHdr {
+        name: 0, namelen: 0, pad0: 0,
+        iov: Sys.addr_of(mut iov.slice_mut(0, iov_len), NUL, 0),
+        iovlen: 1,
+        control: if control_len == 0 { 0 } else { Sys.addr_of(mut control.slice_mut(0, control_len), NUL, 0) },
+        controllen: control_len,
+        flags: 0, pad1: 0,
+    }
+    let sent: Result<i64, i32> = try { Result.Ok(Sys.sendmsg(sock, msg, MSG_NOSIGNAL)?) } catch { std.os.Errno { code } => Result.Err(code) }
+    // The buffers the header points into must outlive the call.
+    if data.len() + iov.len() + control.len() == 0 { return 0 }
+    match sent {
+        .Ok(n) => n.to_u64(),
+        .Err(code) => if code == EAGAIN || code == EINTR { 0 } else { fail SysError { code, what: "send" } },
+    }
+}
+
+/// Whether `path` is on tmpfs or ramfs.
+pub fn in_memory(path: str) -> bool needs { Sys } {
+    let st: StatFs = StatFs { words: [0; 16] }
+    let rc: i32 = Sys.statfs(cstr(path), mut st) catch { std.os.Errno { .. } => -1 }
+    rc == 0 && (st.words[0] == 0x01021994 || st.words[0] == 0x858458f6)
+}
+
+/// Opens an input device for reading without waiting, or -1.
+pub fn open_input(path: str) -> i32 needs { Sys } {
+    Sys.open(cstr(path), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 }
+}
+
+/// Runs a write under a private umask, so the files it makes are the user's alone. The umask is the
+/// process's, which is why it is put back at once.
+pub fn private_umask(on: bool, old: u32) -> u32 needs { Sys } { Sys.umask(if on { 0o077 } else { old }) }

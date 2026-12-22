@@ -1,0 +1,109 @@
+namespace fazai.sys
+
+test "a memfd keeps what is written at an offset" {
+    provide { Sys } {
+        let fd: i32 = memfd("t", 16)?
+        pwrite_all(fd, std.bytes.of_str("hello"), 4)?
+        let all: std.bytes.Bytes = pread_all(fd, 16)?
+        assert all.len() == 16
+        assert all.byte(3) == 0 && all.byte(4) == 'h' && all.byte(8) == 'o' && all.byte(9) == 0
+        close(fd)
+    }
+}
+
+test "a descriptor crosses a socket pair with its bytes" {
+    provide { Sys } {
+        let (a, b) = socket_pair()?
+        let fd: i32 = memfd("t", 4)?
+        assert send_fds(a, std.bytes.of_str("hey"), [fd])? == 3
+        let got: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert read_some(b, mut got, 64) == .Data(3)
+        assert got.to_str()? == "hey"
+        assert read_some(b, mut got, 64) == .Empty
+        close(fd)
+        close(a)
+        assert read_some(b, mut got, 64) == .Closed
+        close(b)
+    }
+}
+
+test "a unix listener accepts a client of the same user and sees its bytes" {
+    provide { Sys, std.sys.Host } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("fazai")?
+        let path: str = "${dir.path()}/s.sock"
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let l: i32 = unix_listen(path)?
+        assert accept(l) is .None
+        let c: i32 = unix_connect(path)?
+        let .Some(s) = accept(l) else { assert false; return }
+        assert peer_uid(s) is .Some(u) && u == my_uid()
+        assert write_some(c, std.bytes.of_str("x")) is .Some(1)
+        let got: std.bytes.Bytes = std.bytes.Bytes.new()
+        assert wait_one(s, POLLIN, 1000)
+        assert read_some(s, mut got, 8) == .Data(1)
+        close(c)
+        close(s)
+        close(l)
+    }
+}
+
+test "connecting where nothing listens is refused" {
+    provide { Sys } {
+        let code: i32 = try { let _ = unix_connect("/tmp/fazai-no-such.sock")?; 0 } catch { SysError { code, .. } => code }
+        assert code == 2
+    }
+}
+
+test "tmpfs is recognised" {
+    provide { Sys } {
+        assert in_memory("/dev/shm")
+        assert !in_memory("/usr")
+    }
+}
+
+fn drain(c: Child) -> str needs { Sys } fails { std.Malformed } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let open: bool = true
+    while open && wait_one(c.stdout, POLLIN, 5000) {
+        if read_some(c.stdout, mut out, 4096) is .Closed { open = false }
+    }
+    out.to_str()?
+}
+
+fn wait_exit(c: Child) -> Exit needs { Sys } {
+    for _ in 0..500 {
+        let e: Exit = c.try_wait()
+        if e != .Running { return e }
+        let none: Vec<PollFd> = []
+        let _ = wait(mut none, 10)
+    }
+    .Running
+}
+
+test "a child gets its arguments, environment, directory and stdin" {
+    provide { Sys } {
+        let c: Child = spawn(Spawn { argv: ["/bin/sh", "-c", "read x; echo \"$$x $$FOO $$1 $$(pwd)\"; exit 3", "sh", "a b"], env: ["FOO=bar", "PATH=/usr/bin"], cwd: "/usr", stdin: true })?
+        assert write_some(c.stdin, std.bytes.of_str("hi\n")) == .Some(3)
+        assert drain(c)? == "hi bar a b /usr\n"
+        assert wait_exit(c) == .Code(3)
+        c.close_pipes()
+    }
+}
+
+test "killing the group ends the grandchildren too" {
+    provide { Sys } {
+        let c: Child = spawn(Spawn { argv: ["/bin/sh", "-c", "sleep 60 & sleep 60"], env: ["PATH=/usr/bin"], cwd: "/" })?
+        assert c.kill_group()
+        assert wait_exit(c) == .Signal(9)
+        // The pipe closes only when every member of the group is gone.
+        assert drain(c)? == ""
+        c.close_pipes()
+    }
+}
+
+test "a missing program is an error that names it" {
+    provide { Sys } {
+        let msg: str = try { let _ = spawn(Spawn { argv: ["/no/such"], env: [], cwd: "/" })?; "" } catch { SysError { code, what } => SysError { code, what }.text() }
+        assert msg == "start /no/such: no such file or directory"
+    }
+}

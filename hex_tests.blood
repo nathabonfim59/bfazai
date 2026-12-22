@@ -1,0 +1,46 @@
+namespace fazai.hex
+
+fn got(raw: str) -> Call {
+    let c: Call = blank_call()
+    c.raw.push_str(raw)
+    c.error = c.decode()
+    c
+}
+
+test "bodies by length and by chunk" {
+    let a: Call = got("HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nokay")
+    assert a.status == 200 && a.body.to_str()? == "okay" && a.complete()
+    let b: Call = got("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2;x=1\r\nde\r\n0\r\n\r\n")
+    assert b.body.to_str()? == "abcde" && b.complete()
+    let c: Call = got("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab")
+    assert c.body.to_str()? == "ab" && !c.complete()
+    c.raw.push_str("cde\r")
+    assert c.decode() == ""
+    c.raw.push_str("\n0\r\n\r\n")
+    assert c.decode() == ""
+    assert c.body.to_str()? == "abcde" && c.complete()
+}
+
+test "event streams with every line ending" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str(": hi\n\ndata: {\"a\":1}\n\nevent: End\r\ndata: x\r\ndata: y\r\n\r\ndata: later")
+    assert take_events(mut b) == [("", "{\"a\":1}"), ("end", "x\ny")]
+    b.push_str("\n\n")
+    assert take_events(mut b) == [("", "later")]
+}
+
+test "errors name the problem and never the token" {
+    let c: Call = got("HTTP/1.1 409 Conflict\r\nContent-Length: 34\r\n\r\n{\"error\":{\"code\":\"dictation-busy\"}}")
+    assert c.failure("start dictation", []) == BUSY
+    let d: Call = got("HTTP/1.1 500 X\r\nContent-Length: 28\r\n\r\n{\"message\":\"bad tok3n used\"}")
+    assert d.failure("start dictation", ["tok3n"]) == "start dictation: Hex returned HTTP 500: bad [redacted] used"
+}
+
+test "the discovery file is checked" {
+    assert parse_server(std.bytes.of_str(r#"{"port":4100,"token":"t","apiVersion":1}"#))?.port == 4100
+    for bad in ["{}", r#"{"port":0,"token":"t"}"#, r#"{"port":1,"token":"a\nb"}"#, "x"] {
+        let ok: bool = try { let _ = parse_server(std.bytes.of_str(bad))?; true } catch { fazai.Fail { .. } => false }
+        assert !ok
+    }
+    assert !path_safe("../x") && !path_safe("..") && path_safe("a-1_b:2")
+}

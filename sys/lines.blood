@@ -1,0 +1,94 @@
+/// Newline-delimited messages over non-blocking descriptors.
+namespace fazai.sys
+
+/// Bytes read and not yet split, and bytes still to be written.
+pub struct Lines {
+    in_buf: std.bytes.Bytes
+    seen: u64
+    max: u64
+    out_buf: std.bytes.Bytes
+    /// A line was longer than allowed; the stream can no longer be trusted.
+    pub too_long: bool
+    pub ended: bool
+    /// Throwing away the rest of a line that was too long.
+    dropping: bool = false
+}
+
+pub fn lines(max: u64) -> Lines {
+    Lines { in_buf: std.bytes.Bytes.new(), seen: 0, max, out_buf: std.bytes.Bytes.new(), too_long: false, ended: false }
+}
+
+/// Reads what is there. A bounded amount per call, so one busy peer cannot hold the loop.
+pub fn Lines.fill(mut l: Lines, fd: i32) needs { Sys } {
+    if fd < 0 || l.ended { return }
+    for _ in 0..32 {
+        match read_some(fd, mut l.in_buf, 65536) {
+            .Data(_) => if l.in_buf.len() > l.max {
+                if !l.has_line() {
+                    if l.dropping {
+                        l.in_buf.clear()
+                        l.seen = 0
+                        continue
+                    }
+                    l.too_long = true
+                    return
+                }
+                return
+            },
+            .Empty => return,
+            .Closed => {
+                l.ended = true
+                return
+            },
+        }
+    }
+}
+
+fn Lines.has_line(mut l: Lines) -> bool {
+    while l.seen < l.in_buf.len() {
+        if l.in_buf.byte(l.seen) == '\n' { return true }
+        l.seen += 1
+    }
+    false
+}
+
+/// The next whole line that is not blank. A last line without a newline counts once the stream ended.
+pub fn Lines.next(mut l: Lines) -> Option<Vec<u8>> {
+    loop {
+        let whole: bool = l.has_line()
+        if !whole && (!l.ended || l.in_buf.is_empty()) { return .None }
+        let line: Vec<u8> = if l.dropping { [] } else { l.in_buf.view_range(0, l.seen).to_vec() }
+        l.dropping = false
+        l.in_buf.consume(if whole { l.seen + 1 } else { l.seen })
+        l.seen = 0
+        if line.any({ b => b > ' ' }) { return .Some(line) }
+    }
+}
+
+/// Goes on after a line that was too long, from the next line.
+pub fn Lines.skip_line(mut l: Lines) {
+    l.in_buf.clear()
+    l.seen = 0
+    l.too_long = false
+    l.dropping = true
+}
+
+/// Queues a line; `flush` writes it.
+pub fn Lines.put(mut l: Lines, text: str) {
+    l.out_buf.push_str(text)
+    l.out_buf.push_byte('\n')
+}
+
+pub fn Lines.pending(l: Lines) -> bool { !l.out_buf.is_empty() }
+
+/// Writes what the peer takes now; false when the peer is gone.
+pub fn Lines.flush(mut l: Lines, fd: i32) -> bool needs { Sys } {
+    while !l.out_buf.is_empty() {
+        let .Some(n) = write_some(fd, l.out_buf.view_of()) else { return false }
+        if n == 0 { return true }
+        l.out_buf.consume(n)
+    }
+    true
+}
+
+pub fn Lines.unsent(l: Lines) -> u64 { l.out_buf.len() }

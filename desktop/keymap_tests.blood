@@ -1,0 +1,42 @@
+namespace fazai.keymap
+
+test "names map to the physical keys" {
+    assert named("ctrl") is .Some(p) && p.code == 29 && p.mod == CONTROL
+    assert named("a") is .Some(p) && p.code == 30 && !p.shift
+    assert named("f11") is .Some(p) && p.code == 87
+    assert named("f1") is .Some(p) && p.code == 59
+    assert named("space") is .Some(p) && p.code == 57
+    assert named("f13") is .None
+    assert named("A") is .None
+    assert named("é") is .None
+    assert named("") is .None
+}
+
+test "every printable ascii character is on the base layout" {
+    for c in 32..127 {
+        let ch: u32 = c.to_u32()
+        assert typed(ch) is .Some(_)
+    }
+    assert typed('A') is .Some(p) && p.code == 30 && p.shift
+    assert typed(39) is .Some(p) && p.code == 40 && !p.shift
+}
+
+test "foreign characters go on spare keys, split over keymaps when they do not fit" {
+    let one: Vec<Keymap> = build("olá é")?
+    assert one.len() == 1
+    assert one[0].chars.len() == 2
+    assert one[0].text.contains("key <K191> { [ U00E1 ] };")
+    let many: str = ""
+    for c in 0x0400..0x0430 {
+        let ch: u32 = c.to_u32()
+        many.push(std.text.from_scalar(ch))
+    }
+    let maps: Vec<Keymap> = build(many)?
+    assert maps.len() == 2
+    assert maps[1].find(0x0422) is .Some(p) && p.code == 183
+}
+
+test "control characters are refused" {
+    let msg: str = try { let _ = build("a\u{7}")?; "" } catch { fazai.Fail { msg } => msg }
+    assert msg == "wayland: character U+0007 cannot be typed"
+}

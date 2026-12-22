@@ -1,0 +1,177 @@
+/// Settings and history on disk, in the same files and shapes as the Go fazai: private to the user,
+/// replaced whole, never through a symlink.
+namespace fazai.config
+
+const SETTINGS_MAX: u64 = 1048576
+const HISTORY_MAX: u64 = 4194304
+const TITLE_MAX: u64 = 60
+
+/// Which steps ask first.
+@derive(Copy, Eq)
+pub enum Approvals { Consequential, Everything, Nothing, Yolo }
+
+pub fn Approvals.name(a: Approvals) -> str {
+    match a {
+        .Consequential => "consequential",
+        .Everything => "everything",
+        .Nothing => "nothing",
+        .Yolo => "yolo",
+    }
+}
+
+pub struct Settings {
+    pub agent: str = ""
+    pub model: str = ""
+    pub effort: str = ""
+    pub approvals: Approvals = .Consequential
+    pub need_takeover: bool = true
+    /// Nanoseconds after which a new request starts a new conversation; 0 always does.
+    pub continue_within: u64 = 180_000_000_000
+    pub language: str = ""
+    pub show_overlay: bool = true
+    pub hud_edge: str = "top"
+    pub speak_replies: bool = false
+}
+
+fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
+    let dir: str = std.sys.Env.var(xdg) ?? ""
+    if dir.starts_with("/") { dir } else { "${std.sys.Env.var("HOME") ?? ""}/$fallback" }
+}
+
+pub fn settings_path() -> str needs { std.sys.Host } { "${base("XDG_CONFIG_HOME", ".config")}/fazai/settings.json" }
+
+fn history_dir() -> str needs { std.sys.Host } { "${base("XDG_STATE_HOME", ".local/state")}/fazai/history" }
+
+/// The saved settings, or the defaults where nothing is saved.
+pub fn load() -> Settings needs { std.sys.Host } fails { fazai.Fail } {
+    let path: str = settings_path()
+    if !(std.sys.Fs.exists(path) ?? true) { return Settings {} }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, SETTINGS_MAX) catch { _ => fail fazai.Fail { msg: "settings: can't read $path" } }
+    parse(std.text.from_utf8_lossy(raw.view_of())) catch { fazai.Fail { msg } => fail fazai.Fail { msg: "settings: $path: $msg" } }
+}
+
+fn wrong(msg: str) -> fazai.Fail { fazai.Fail { msg: msg.clone() } }
+
+fn parse(raw: str) -> Settings fails { fazai.Fail } {
+    let v: std.json.Value = std.json.Value.parse(raw) catch { std.json.Bad { .. } => fail wrong("not valid JSON") }
+    if !(v is .Object { .. }) { fail wrong("settings must be a JSON object") }
+    let s: Settings = Settings {}
+    s.agent = text(v, "agent", s.agent)?
+    s.model = text(v, "model", s.model)?
+    s.effort = text(v, "effort", s.effort)?
+    s.language = text(v, "language", s.language)?
+    s.hud_edge = text(v, "hud_edge", s.hud_edge)?
+    s.approvals = parse_approvals(text(v, "approvals", "consequential")?)?
+    s.need_takeover = flag(v, "need_takeover", s.need_takeover)?
+    s.show_overlay = flag(v, "show_overlay", s.show_overlay)?
+    s.speak_replies = flag(v, "speak_replies", s.speak_replies)?
+    if v.get_view("continue_within") is .Some(n) {
+        s.continue_within = n.as_u64() ?? fail wrong("continue_within must be a number of nanoseconds, 0 or more")
+    }
+    validate(s)?
+    s
+}
+
+fn text(v: std.json.Value, key: str, old: str) -> str fails { fazai.Fail } {
+    if v.get_view(key) is .Some(x) { x.as_str() ?? fail wrong("$key must be text") } else { old.clone() }
+}
+
+fn flag(v: std.json.Value, key: str, old: bool) -> bool fails { fazai.Fail } {
+    if v.get_view(key) is .Some(x) { x.as_bool() ?? fail wrong("$key must be true or false") } else { old }
+}
+
+pub fn parse_approvals(s: str) -> Approvals fails { fazai.Fail } {
+    for a in [Approvals.Consequential, Approvals.Everything, Approvals.Nothing, Approvals.Yolo] { if a.name() == s { return a } }
+    fail wrong("approvals ${fazai.quote(s)} is not one of consequential, everything, nothing, yolo")
+}
+
+fn validate(s: Settings) fails { fazai.Fail } {
+    if s.agent != "" && s.agent != "claude" { fail wrong("agent ${fazai.quote(s.agent)} is not supported here; only claude is") }
+    if !["", "low", "medium", "high", "xhigh", "max"].any({ e => e == s.effort }) { fail wrong("effort ${fazai.quote(s.effort)} is not one of low, medium, high, xhigh, max") }
+    if s.hud_edge != "top" && s.hud_edge != "bottom" { fail wrong("hud_edge ${fazai.quote(s.hud_edge)} is not top or bottom") }
+    if junk(s.model, true) || s.model.starts_with("-") { fail wrong("model ${fazai.quote(s.model)} is not a model name") }
+    if junk(s.language, false) { fail wrong("language ${fazai.quote(s.language)} contains control characters") }
+}
+
+fn junk(s: str, space: bool) -> bool {
+    for c in s.chars() {
+        let u: u32 = c
+        if u < 0x20 || (u >= 0x7f && u < 0xa0) || (space && (u == 0x20 || u == 0xa0 || u == 0x3000 || (u >= 0x2000 && u <= 0x200a))) { return true }
+    }
+    false
+}
+
+fn show(s: Settings) -> str {
+    let o: fazai.Obj = fazai.obj()
+    o.text("agent", s.agent)
+    o.text("model", s.model)
+    o.text("effort", s.effort)
+    o.text("approvals", s.approvals.name())
+    o.flag("need_takeover", s.need_takeover)
+    o.raw("continue_within", "${s.continue_within}")
+    o.text("language", s.language)
+    o.flag("show_overlay", s.show_overlay)
+    o.text("hud_edge", s.hud_edge)
+    o.flag("speak_replies", s.speak_replies)
+    o.end()
+}
+
+pub fn save(s: Settings) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    validate(s)?
+    write_private(settings_path(), show(s), SETTINGS_MAX)?
+}
+
+fn write_private(path: str, json: str, max: u64) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    let bad: fazai.Fail = wrong("can't write $path")
+    let pretty: str = std.json.format_pretty(json) catch { std.json.Bad { .. } => fail bad }
+    pretty.push("\n")
+    if pretty.len() > max { fail wrong("$path would be larger than $max bytes") }
+    let dir: str = std.path.parent(path) catch { NotFound { .. } => fail bad }
+    let old: u32 = fazai.sys.private_umask(true, 0)
+    let ok: bool = try {
+        std.sys.Fs.make_dir_all(dir)?
+        // A symlinked directory would put the file somewhere else.
+        if std.sys.Fs.lstat(dir)?.kind != .Dir { false } else {
+            std.sys.Fs.write_durable(path, std.bytes.of_str(pretty), .Ordered)?
+            true
+        }
+    } catch { std.sys.IoError { .. } => false }
+    let _ = fazai.sys.private_umask(false, old)
+    if !ok { fail wrong("can't write $path") }
+}
+
+/// The first request, shortened, names a conversation.
+fn title(c: fazai.Conversation) -> str {
+    for m in c.messages { if m.role == .User { return fazai.clip(m.text.trim(), TITLE_MAX) } }
+    ""
+}
+
+fn message_json(m: fazai.Message) -> str {
+    let o: fazai.Obj = fazai.obj()
+    o.text("role", match m.role {
+        .User => "user",
+        .Assistant => "assistant",
+        .Step => "step",
+    })
+    o.text("text", m.text)
+    if m.step is .Some(s) { o.raw("step", s.json()) }
+    o.time("at", m.at)
+    o.end()
+}
+
+fn conversation_json(c: fazai.Conversation) -> str {
+    let o: fazai.Obj = fazai.obj()
+    o.raw("format", "1")
+    o.text("id", c.id)
+    o.text("title", title(c))
+    o.time("started", c.started)
+    o.time("updated", c.updated)
+    o.raw("messages", fazai.list(c.messages.map { m => message_json(m) }))
+    o.end()
+}
+
+/// Saves a conversation's text and step summaries; never a picture or a recording.
+pub fn archive(c: fazai.Conversation) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    if c.messages.is_empty() { return }
+    write_private("${history_dir()}/${c.id}.json", conversation_json(c), HISTORY_MAX)?
+}

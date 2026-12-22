@@ -1,0 +1,42 @@
+/// Runs only against the compositor named by FAZAI_LIVE_WAYLAND, which must be a headless one: these
+/// tests move the pointer and type.
+namespace fazai.tools
+
+fn go(mut t: Tools, name: str, json: str) -> Reply needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail, std.json.Bad } {
+    let hud: fazai.hud.Hud = fazai.hud.none()
+    let p: Prepared = t.prepare(name, std.json.Value.parse(json)?)?
+    let j: Job = begin(move p, std.sys.Clock.now())
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        if now >= j.due() {
+            if t.advance(mut hud, mut j, now) is .Some(r) { return r }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+test "live: look, click, type and scroll in a headless compositor" {
+    provide { fazai.sys.Sys, std.sys.Host } {
+        let want: str = std.sys.Env.var("FAZAI_LIVE_WAYLAND") ?? ""
+        if want == "" || want != (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") || fazai.niri.available() { return }
+        let dir: str = std.sys.Env.var("FAZAI_LIVE_DIR") ?? "/tmp"
+        let t: Tools = open()
+        let shot: Reply = go(mut t, "screenshot", "{}")?
+        assert !shot.error
+        std.sys.write_text("$dir/shot.b64", shot.image)?
+        std.sys.write_text("$dir/shot.txt", shot.text)?
+        let zoom: Reply = go(mut t, "screenshot", r#"{"x":0,"y":0,"width":200,"height":100}"#)?
+        std.sys.write_text("$dir/zoom.b64", zoom.image)?
+        std.sys.write_text("$dir/zoom.txt", zoom.text)?
+        let _ = go(mut t, "screenshot", "{}")?
+        let c: Reply = go(mut t, "click", r#"{"x":300,"y":300}"#)?
+        assert !c.error
+        assert c.text.starts_with("Clicked at pixel (300, 300) of the ")
+        assert !go(mut t, "type_text", r#"{"text":"Olá, wörld! ~[x] привет\nsecond\tline\n"}"#)?.error
+        assert !go(mut t, "drag", r#"{"x1":100,"y1":100,"x2":400,"y2":300}"#)?.error
+        assert !go(mut t, "scroll", r#"{"x":300,"y":300,"dy":3}"#)?.error
+        assert !go(mut t, "press_keys", r#"{"keys":["ctrl","d"]}"#)?.error
+        t.desk.release_all()?
+        t.desk.close()
+    }
+}

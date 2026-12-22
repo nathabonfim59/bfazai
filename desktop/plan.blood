@@ -1,0 +1,147 @@
+/// Input actions as lists of small steps. The event loop performs one step at a time and looks for
+/// the user's own input between any two, so an action stops wherever it is.
+namespace fazai.plan
+
+pub enum Op {
+    Motion { to: fazai.Point, last: bool }
+    Button { code: u32, down: bool }
+    Wheel { dx: i32, dy: i32 }
+    Key { code: u32, mod: u32, down: bool }
+    /// Uploads keymap `n` of the plan once the keys typed with the previous one arrived.
+    Keymap(u64)
+    /// Text for the input method when a field takes it, else for the keyboard.
+    Text(str)
+    Sleep(u64)
+}
+
+pub struct Plan {
+    pub ops: Vec<Op>
+    pub keymaps: Vec<fazai.keymap.Keymap> = []
+}
+
+fn glide(mut ops: Vec<Op>, from: Option<fazai.Point>, to: fazai.Point) {
+    let start: fazai.Point = from ?? to
+    let dx: f64 = to.x - start.x
+    let dy: f64 = to.y - start.y
+    let dist: f64 = (dx * dx + dy * dy).sqrt()
+    if dist < 1.0 {
+        ops.push(.Motion { to, last: true })
+        return
+    }
+    let total: f64 = 35.0 + 26.0 * (1.0 + dist).ln()
+    let steps: u64 = std.f64.clamp((total / 12.0).round(), 5.0, 20.0).to_u64()
+    let pause: u64 = (total / steps.to_f64()).to_u64()
+    for i in 1..steps {
+        let left: f64 = 1.0 - i.to_f64() / steps.to_f64()
+        let e: f64 = 1.0 - left * left * left
+        ops.push(.Motion { to: fazai.Point { x: start.x + dx * e, y: start.y + dy * e }, last: false })
+        ops.push(.Sleep(pause))
+    }
+    ops.push(.Motion { to, last: true })
+}
+
+pub fn move_to(from: Option<fazai.Point>, to: fazai.Point) -> Plan {
+    let ops: Vec<Op> = []
+    glide(mut ops, from, to)
+    Plan { ops }
+}
+
+pub fn click(from: Option<fazai.Point>, to: fazai.Point, code: u32, count: u64) -> Plan {
+    let p: Plan = move_to(from, to)
+    for _ in 0..count {
+        p.ops.push(.Button { code, down: true })
+        p.ops.push(.Button { code, down: false })
+    }
+    p
+}
+
+pub fn drag(from: Option<fazai.Point>, a: fazai.Point, b: fazai.Point) -> Plan {
+    let p: Plan = move_to(from, a)
+    p.ops.push(.Button { code: fazai.desk.LEFT, down: true })
+    // Toolkits must see the press before motion.
+    p.ops.push(.Sleep(40))
+    glide(mut p.ops, .Some(a), b)
+    p.ops.push(.Button { code: fazai.desk.LEFT, down: false })
+    p
+}
+
+pub fn scroll(from: Option<fazai.Point>, to: fazai.Point, dx: i32, dy: i32) -> Plan fails { fazai.Fail } {
+    for n in [dx, dy] {
+        if n > 559240 || n < -559240 { fail fazai.Fail { msg: "wayland: scroll steps $n out of range" } }
+    }
+    let p: Plan = move_to(from, to)
+    p.ops.push(.Wheel { dx, dy })
+    p
+}
+
+/// A chord, released in reverse order.
+pub fn chord(keys: Vec<str>) -> Plan fails { fazai.Fail } {
+    let down: Vec<fazai.keymap.Press> = []
+    for k in keys {
+        let .Some(p) = fazai.keymap.named(k) else { fail fazai.Fail { msg: "tools: press_keys: unknown key ${fazai.quote(k)}" } }
+        down.push(p)
+    }
+    let ops: Vec<Op> = []
+    for p in down { ops.push(.Key { code: p.code, mod: p.mod, down: true }) }
+    down.reverse()
+    for p in down { ops.push(.Key { code: p.code, mod: p.mod, down: false }) }
+    Plan { ops }
+}
+
+fn tap(mut ops: Vec<Op>, p: fazai.keymap.Press) {
+    if p.shift { ops.push(.Key { code: 42, mod: fazai.keymap.SHIFT, down: true }) }
+    ops.push(.Key { code: p.code, mod: 0, down: true })
+    ops.push(.Key { code: p.code, mod: 0, down: false })
+    if p.shift { ops.push(.Key { code: 42, mod: fazai.keymap.SHIFT, down: false }) }
+    ops.push(.Sleep(2))
+}
+
+/// The end of the longest piece of `s` from `at` with at most `max` bytes, on a character boundary.
+fn piece_end(s: str, at: u64, max: u64) -> u64 {
+    if s.len() - at <= max { s.len() } else { s.floor_char_boundary(at + max) }
+}
+
+/// Text in pieces the input method can take; newlines and tabs are always real keys, so
+/// "address\n" still submits.
+pub fn text(s: str) -> Plan fails { fazai.Fail } {
+    let clean: str = s.replace("\r\n", "\n").replace("\r", "\n")
+    // Everything must be typable by keys too, in case no field takes text.
+    let _ = fazai.keymap.build(clean)?
+    let ops: Vec<Op> = []
+    let first: bool = true
+    for line in clean.split("\n") {
+        if !first { tap(mut ops, fazai.keymap.Press { code: 28 }) }
+        first = false
+        let first_cell: bool = true
+        for cell in line.split("\t") {
+            if !first_cell { tap(mut ops, fazai.keymap.Press { code: 15 }) }
+            first_cell = false
+            let at: u64 = 0
+            while at < cell.len() {
+                let end: u64 = piece_end(cell, at, 1024)
+                ops.push(.Text(cell[at..end].clone()))
+                at = end
+            }
+        }
+    }
+    Plan { ops }
+}
+
+/// The same text as key presses, for a field the input method does not reach.
+pub fn keys(s: str) -> Plan fails { fazai.Fail } {
+    let maps: Vec<fazai.keymap.Keymap> = fazai.keymap.build(s)?
+    let ops: Vec<Op> = [.Keymap(0)]
+    let current: u64 = 0
+    for ch in s.chars() {
+        if fazai.keymap.typed(ch) is .Some(p) {
+            tap(mut ops, p)
+            continue
+        }
+        if maps[current].find(ch) is .None {
+            current = maps.find_index({ m => m.chars.contains(ch) }) ?? 0
+            ops.push(.Keymap(current))
+        }
+        if maps[current].find(ch) is .Some(p) { tap(mut ops, p) }
+    }
+    Plan { ops, keymaps: maps }
+}

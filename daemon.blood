@@ -1,0 +1,185 @@
+/// `fazai daemon`: the event loop that ties the brain, the capsule and the socket together.
+namespace fazai.daemon
+
+const CLOSE_TIME: u64 = 5_000_000_000
+
+pub struct Options {
+    pub demo: bool = false
+    pub headless: bool = false
+}
+
+fn bad(msg: str) -> fazai.Fail { fazai.Fail { msg: msg.clone() } }
+
+struct Asked {
+    result: str = ""
+    error: str = ""
+}
+
+fn text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+/// Carries out one request. `.None` when its answer comes later.
+fn handle(mut b: fazai.brain.Brain, r: fazai.ipc.Request) -> Option<Asked> needs { fazai.sys.Sys, std.sys.Host } {
+    let error: str = ""
+    let result: str = ""
+    match r.method {
+        "ctl.talk" => error = talk(mut b, text(r.params, "Action")),
+        "ctl.ask" => {
+            let t: str = text(r.params, "Text").trim()
+            if t == "" { error = "ask: empty text" } else if b.state().busy() { error = "ask: a turn is running (fazai ctl cancel stops it)" } else { b.ask(t) }
+        },
+        "ctl.cancel" => b.cancel(),
+        "ctl.resume" => b.resume(),
+        "ctl.new" => b.new_conversation(),
+        "ctl.approve" => if !b.decide(true) { error = "nothing is waiting for approval" },
+        "ctl.deny" => if !b.decide(false) { error = "nothing is waiting for approval" },
+        "ctl.show" => if text(r.params, "What") == "hud" { b.hud.reveal(std.sys.Clock.now()) } else { error = "show: this version has no window; use `fazai ctl show hud` or `fazai ctl status`" },
+        "ctl.yolo" => match try { yolo(mut b, text(r.params, "Mode"))? } {
+            .Ok(s) => result = "{\"approvals\":\"$s\"}",
+            .Err(e) => error = e.msg.clone(),
+        },
+        "ctl.status" => result = b.status(),
+        "tools.list" => result = b.tool_list(),
+        "tools.call" => {
+            let args: std.json.Value = if r.params.get_view("arguments") is .Some(a) { a.to_owned() } else { .Null }
+            b.call(fazai.brain.Caller { conn: r.conn, id: r.id }, text(r.params, "name"), args, text(r.params, "session"), text(r.params, "requestId"))
+            return .None
+        },
+        "tools.cancel" => error = b.cancel_call(text(r.params, "session"), text(r.params, "requestId")),
+        _ => error = "ipc: unknown method ${r.method}",
+    }
+    .Some(Asked { result, error })
+}
+
+fn talk(mut b: fazai.brain.Brain, action: str) -> str needs { fazai.sys.Sys, std.sys.Host } {
+    match action {
+        "start" => b.listen(),
+        "stop" => b.stop_listening(),
+        "cancel" => b.cancel_listening(),
+        _ => {
+            if action != "" && action != "toggle" { return "talk: unknown action ${fazai.quote(action)}" }
+            if b.state() == .Listening { b.stop_listening() } else { b.listen() }
+        },
+    }
+    ""
+}
+
+fn yolo(mut b: fazai.brain.Brain, mode: str) -> str needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    let on: bool = match mode {
+        "on" => true,
+        "off" => false,
+        "toggle" => b.settings.approvals != .Yolo,
+        _ => fail bad("ctl.yolo: mode must be on, off or toggle, not ${fazai.quote(mode)}"),
+    }
+    b.set_approvals(if on { .Yolo } else { .Consequential })?
+    b.settings.approvals.name()
+}
+
+/// Milliseconds until `due`, at most a second.
+fn pause_for(due: u64, now: u64) -> i32 {
+    if due == 0 { return 1000 }
+    if due <= now { return 0 }
+    std.num.min((due - now + fazai.MS - 1) / fazai.MS, 1000).to_i32()
+}
+
+/// Runs until SIGINT or SIGTERM.
+pub fn run(o: Options) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail bad("WAYLAND_DISPLAY is not set; fazai runs inside a Wayland session") }
+    let settings: fazai.config.Settings = fazai.config.load()?
+    let exe: str = std.sys.Process.self_path() catch { _ => fail bad("can't find my own program file") }
+    fazai.sys.ignore_sigpipe()
+    let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => fail bad("can't watch for signals") }
+    defer w.close() catch { std.sys.IoError { .. } => {} }
+    let sig: i32 = if std.sys.Signals.poll_fd(w) is .Some(fd) { fd.raw_fd() } else { -1 }
+    if o.demo {
+        demo(sig, settings.hud_edge == "bottom")?
+        return
+    }
+    let path: str = fazai.ipc.socket_path()
+    let server: fazai.ipc.Server = fazai.ipc.open(path)?
+    let hud: fazai.hud.Hud = if o.headless { fazai.hud.none() } else { fazai.hud.open(settings.hud_edge == "bottom") }
+    hud.set_yolo(settings.approvals == .Yolo)
+    let b: fazai.brain.Brain = fazai.brain.new(settings, exe, path, move hud)
+    b.log = o.headless
+    b.check_desktop()
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        b.tick(now)
+        serve(mut b, mut server)
+        let fds: Vec<fazai.sys.PollFd> = [fazai.sys.PollFd { fd: sig, events: fazai.sys.POLLIN, revents: 0 }]
+        server.watch(mut fds)
+        b.watch(mut fds)
+        let _ = fazai.sys.wait(mut fds, pause_for(b.due(), std.sys.Clock.now()))
+        if fds[0].revents != 0 { break }
+    }
+    // A second signal ends the process the hard way if this hangs.
+    b.close()
+    let end: u64 = std.sys.Clock.now() + CLOSE_TIME
+    while !b.idle() && std.sys.Clock.now() < end {
+        b.tick(std.sys.Clock.now())
+        serve(mut b, mut server)
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    b.drop()
+    server.close()
+}
+
+fn serve(mut b: fazai.brain.Brain, mut server: fazai.ipc.Server) needs { fazai.sys.Sys, std.sys.Host } {
+    let gone: Vec<u64> = []
+    for r in server.pump(mut gone) {
+        if handle(mut b, r) is .Some(a) { server.reply(r.conn, r.id, a.result, a.error) }
+    }
+    for c in gone { b.hung_up(c) }
+    for a in b.answers { server.reply(a.to.conn, a.to.id, a.result, a.error) }
+    b.answers.clear()
+    for l in b.lines { std.sys.Stdio.eprintln(l) }
+    b.lines.clear()
+}
+
+/// A scripted turn, over and over, to look at the capsule with nothing else installed.
+fn demo(sig: i32, bottom: bool) needs { fazai.sys.Sys, std.sys.Host } fails { fazai.Fail } {
+    let h: fazai.hud.Hud = fazai.hud.open(bottom)
+    let show: Vec<(u64, fazai.News)> = script()
+    let at: u64 = 0
+    let next: u64 = std.sys.Clock.now()
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        if now >= next {
+            if at == show.len() { at = 0 }
+            h.news(show[at].1, now)
+            next = now + show[at].0 * fazai.MS
+            at += 1
+        }
+        let _ = h.pump(now)
+        let fds: Vec<fazai.sys.PollFd> = [fazai.sys.PollFd { fd: sig, events: fazai.sys.POLLIN, revents: 0 }]
+        h.watch(mut fds)
+        let due: u64 = if h.due() == 0 { next } else { std.num.min(next, h.due()) }
+        let _ = fazai.sys.wait(mut fds, pause_for(due, std.sys.Clock.now()))
+        if fds[0].revents != 0 { break }
+    }
+    h.close()
+}
+
+/// What happens, and how long it stays before the next thing does.
+fn script() -> Vec<(u64, fazai.News)> {
+    let s: Vec<(u64, fazai.News)> = [(500, .State { state: .Listening, reason: "" })]
+    for i in 0..20 { s.push((60, .Level(if i % 3 == 0 { 0.7 } else { 0.35 }))) }
+    s.push((700, .Partial { stable: "", tentative: "Open my" }))
+    s.push((900, .Partial { stable: "Open my inbox", tentative: "and read" }))
+    s.push((600, .State { state: .Transcribing, reason: "" }))
+    s.push((0, .User("Open my inbox and read me the first mail")))
+    s.push((1500, .State { state: .Thinking, reason: "" }))
+    let click: fazai.Step = fazai.Step { id: "step-1-1", tool: "click", title: "Opening Inbox" }
+    s.push((0, .State { state: .Acting, reason: "" }))
+    s.push((1500, .Started(click.clone())))
+    click.status = .Ok
+    s.push((300, .Finished(click)))
+    s.push((0, .State { state: .Waiting, reason: "" }))
+    s.push((4000, .Asked(fazai.Approval { id: "ap", step: "step-1-2", title: "Run this command?", detail: "notmuch show --limit=1 tag:inbox", risk: "It runs a command on your computer", expires: 0 })))
+    s.push((0, .Answered { id: "ap", allowed: true, expired: false }))
+    s.push((1500, .State { state: .Thinking, reason: "" }))
+    s.push((0, .Assistant("The first mail is from Ana: the meeting moved to Thursday at 10.")))
+    s.push((0, .TurnDone { ns: 9_000_000_000, steps: 2, model: "demo", cost: 0.0, cancelled: false }))
+    s.push((9000, .State { state: .Done, reason: "" }))
+    s.push((2000, .State { state: .Idle, reason: "" }))
+    s
+}

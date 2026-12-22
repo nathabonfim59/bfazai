@@ -1,0 +1,102 @@
+/// Raw non-blocking sockets for the event loop: descriptors are plain numbers the loop polls.
+namespace fazai.sys
+
+const AF_UNIX: i32 = 1
+const AF_INET: i32 = 2
+const SOCK_STREAM: i32 = 1
+const SOCK_FLAGS: i32 = 0x80801
+const SOL_SOCKET: i32 = 1
+const SO_ERROR: i32 = 4
+const SO_PEERCRED: i32 = 17
+const EINPROGRESS: i32 = 115
+const SUN_PATH_MAX: u64 = 107
+
+fn sockaddr_un(path: str) -> Vec<u8> fails { SysError } {
+    if path.len() == 0 || path.len() > SUN_PATH_MAX { fail SysError { code: 36, what: "socket path $path is too long" } }
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u16_le(1)
+    b.push_str(path)
+    b.push_byte(0)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn new_socket(domain: i32) -> i32 needs { Sys } fails { SysError } {
+    Sys.socket(domain, SOCK_FLAGS, 0) catch { std.os.Errno { code } => fail SysError { code, what: "create a socket" } }
+}
+
+/// A connected pair of non-blocking unix sockets.
+pub fn socket_pair() -> (i32, i32) needs { Sys } fails { SysError } {
+    let p: FdPair = FdPair { a: -1, b: -1 }
+    let _ = Sys.socketpair(AF_UNIX, SOCK_FLAGS, 0, mut p) catch { std.os.Errno { code } => fail SysError { code, what: "create a socket pair" } }
+    (p.a, p.b)
+}
+
+/// Connects to a unix socket. A local connect never waits for the peer to accept.
+pub fn unix_connect(path: str) -> i32 needs { Sys } fails { SysError } {
+    let addr: Vec<u8> = sockaddr_un(path)?
+    let fd: i32 = new_socket(AF_UNIX)?
+    let _ = Sys.connect(fd, addr, addr.len().to_u32()) catch {
+        std.os.Errno { code } => {
+            close(fd)
+            fail SysError { code, what: "connect to $path" }
+        }
+    }
+    fd
+}
+
+/// Listens on `path`; the socket file is only for this user (0600).
+pub fn unix_listen(path: str) -> i32 needs { Sys } fails { SysError } {
+    let addr: Vec<u8> = sockaddr_un(path)?
+    let fd: i32 = new_socket(AF_UNIX)?
+    let old: u32 = Sys.umask(0x7f)
+    let bound: i32 = try { let _ = Sys.bind(fd, addr, addr.len().to_u32())?; 0 } catch { std.os.Errno { code } => code }
+    let _ = Sys.umask(old)
+    let code: i32 = if bound != 0 { bound } else { try { let _ = Sys.listen(fd, 16)?; 0 } catch { std.os.Errno { code } => code } }
+    if code != 0 {
+        close(fd)
+        fail SysError { code, what: "listen on $path" }
+    }
+    fd
+}
+
+/// The next waiting client, non-blocking and close-on-exec.
+pub fn accept(listener: i32) -> Option<i32> needs { Sys } {
+    let fd: i32 = Sys.accept4(listener, .None, .None, SOCK_FLAGS - SOCK_STREAM) catch { std.os.Errno { .. } => -1 }
+    if fd >= 0 { .Some(fd) } else { .None }
+}
+
+/// The user a unix peer runs as.
+pub fn peer_uid(fd: i32) -> Option<u32> needs { Sys } {
+    let cred: Vec<u32> = [0, 0, 0]
+    let len: IntOut = IntOut { value: 12 }
+    let rc: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, mut cred.items.slice_mut(0, 3), mut len) catch { std.os.Errno { .. } => -1 }
+    if rc == 0 && len.value == 12 { .Some(cred[1]) } else { .None }
+}
+
+pub fn my_uid() -> u32 needs { Sys } { Sys.getuid() }
+
+/// Starts connecting to a port on 127.0.0.1; `connect_error` says how it went once writable.
+pub fn loopback_connect(port: u16) -> i32 needs { Sys } fails { SysError } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u16_le(2)
+    b.push_u16_be(port)
+    b.push_bytes([127, 0, 0, 1])
+    b.push_u64_le(0)
+    let addr: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    let fd: i32 = new_socket(AF_INET)?
+    let _ = Sys.connect(fd, addr, 16) catch {
+        std.os.Errno { code } => if code == EINPROGRESS { 0i32 } else {
+            close(fd)
+            fail SysError { code, what: "connect to port $port" }
+        }
+    }
+    fd
+}
+
+/// 0 when a started connect succeeded, else its error code.
+pub fn connect_error(fd: i32) -> i32 needs { Sys } {
+    let v: Vec<u32> = [0]
+    let len: IntOut = IntOut { value: 4 }
+    let _ = Sys.getsockopt(fd, SOL_SOCKET, SO_ERROR, mut v.items.slice_mut(0, 1), mut len) catch { std.os.Errno { code } => return code }
+    v[0].to_i32()
+}
