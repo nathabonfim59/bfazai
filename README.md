@@ -1,9 +1,13 @@
 # bfazai (Blood)
 
+> [!WARNING]
+> **Very much experimental.** This is just an experiment, and it runs on Linux only for now. It
+> controls your mouse and keyboard and can run commands, so expect rough edges and keep an eye on it.
+
 Speak or type a request and Claude, Codex or OpenCode carries it out on your Wayland desktop: it looks at the screen,
 clicks, types and runs commands, and stops the moment you touch the mouse or keyboard.
 
-This is fazai rewritten in [Blood](https://github.com/anomalyco/blood). It uses only Blood's `std`
+This is fazai rewritten in [Blood](https://blood-lang.org). It uses only Blood's `std`
 and libc: the Wayland client, keymaps, PNG scaling, font rendering, MCP server and HTTP client are
 all in this repository.
 
@@ -58,7 +62,7 @@ dropped, the turn goes on, and the capsule says so.
 ## Not in this version
 
 - The window list outside niri
-- Windows
+- Anything but Linux
 
 ## Work on it
 
@@ -70,3 +74,7 @@ blood check && blood lint
 Tests named `live:` drive a real compositor and run only when `BFAZAI_LIVE_WAYLAND` equals
 `WAYLAND_DISPLAY` and niri is not around: use a headless or nested sway, never your own session.
 `BFAZAI_SHEET=/tmp/sheet.png blood test hud/view_tests.blood` draws every state of the capsule.
+
+## License
+
+[MIT](LICENSE)
