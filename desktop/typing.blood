@@ -12,7 +12,7 @@ const SUPER: u32 = 64
 const THIRD: u32 = 128
 const MAX_KEYMAP: u64 = 4_000_000
 
-pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, Up, Down, PageUp, PageDown, Home, End }
+pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, BackTab, Up, Down, Left, Right, PageUp, PageDown, Home, End }
 
 struct Keyboard {
     /// The symbol names on each key, by evdev code: one list for each layout, one name for each level.
@@ -73,7 +73,9 @@ fn Keyboard.plain(k: Keyboard, n: str) -> str {
         0xff0d => "Return",
         0xff1b => "Escape",
         0xff50 => "Home",
+        0xff51 => "Left",
         0xff52 => "Up",
+        0xff53 => "Right",
         0xff54 => "Down",
         0xff55 => "Prior",
         0xff56 => "Next",
@@ -237,9 +239,11 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
             return if waiting { .Nothing } else if control { .EraseWord } else { .Backspace }
         },
         "Tab" => return .Tab,
-        "ISO_Left_Tab" => return .Tab,
+        "ISO_Left_Tab" => return .BackTab,
         "Up" => return .Up,
         "Down" => return .Down,
+        "Left" => return .Left,
+        "Right" => return .Right,
         "Prior" => return .PageUp,
         "Next" => return .PageDown,
         "Home" => return .Home,

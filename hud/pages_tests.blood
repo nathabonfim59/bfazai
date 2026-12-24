@@ -12,6 +12,14 @@ fn press(mut p: Pages, what: Do) -> Job {
     .Nothing
 }
 
+/// Opens a setting's menu and picks from it.
+fn pick(mut p: Pages, field: u64, i: u64) -> Job {
+    let _ = press(mut p, .Open(field))
+    press(mut p, .Set(field, i))
+}
+
+fn offers(p: Pages, what: Do) -> bool { p.hits.any({ h => h.1 == what }) }
+
 fn two() -> Pages {
     let a: bfazai.config.Old = bfazai.config.Old { id: "a", title: "One", updated: 0, lines: [("user", "One"), ("step", "Clicking"), ("assistant", "Done")] }
     let b: bfazai.config.Old = a.clone()
@@ -38,10 +46,12 @@ test "a setting is saved as it is chosen" {
     let _ = press(mut p, .Tab(1))
     assert press(mut p, .Set(3, 3)) is .Save && p.settings.approvals == .Yolo
     assert press(mut p, .Set(5, 0)) is .Save && p.settings.continue_within == 0
-    assert press(mut p, .Set(1, 2)) is .Save && p.settings.model == "sonnet"
+    assert pick(mut p, 1, 2) is .Save && p.settings.model == "sonnet"
+    let _ = press(mut p, .Open(MODEL))
     assert press(mut p, .Edit) is .Nothing
     assert p.key(.EraseAll) is .Nothing && p.key(.Text("claude-x")) is .Nothing && p.settings.model == "sonnet"
     assert p.key(.Enter) is .Save && p.settings.model == "claude-x"
+    let _ = press(mut p, .Open(MODEL))
     let _ = press(mut p, .Edit)
     assert p.key(.Escape) is .Nothing && p.edit is .None && p.settings.model == "claude-x"
 }
@@ -49,13 +59,20 @@ test "a setting is saved as it is chosen" {
 test "each agent has its own models" {
     let p: Pages = Pages {}
     assert press(mut p, .Tab(1)) is .List && p.unlisted() == ""
-    let _ = press(mut p, .Set(1, 1))
+    let _ = pick(mut p, 1, 1)
     assert press(mut p, .Set(0, 2)) is .Save && p.settings.agent == "opencode" && p.settings.model == "" && p.unlisted() == "opencode"
     drawn(mut p)
     p.models_of = "opencode"
     for i in 0..20 { p.models.push("a/m$i") }
-    assert p.unlisted() == "" && press(mut p, .Set(1, MODEL_BUTTONS)) is .Save && p.settings.model == "a/m7"
-    assert !p.hits.any({ h => h.1 == .Set(1, MODEL_BUTTONS + 1) })
+    // All of them are in the menu, the last ones further down.
+    assert p.unlisted() == "" && pick(mut p, 1, 8) is .Save && p.settings.model == "a/m7"
+    let _ = press(mut p, .Open(MODEL))
+    drawn(mut p)
+    assert !offers(p, .Set(1, 20))
+    let _ = p.key(.End)
+    let _ = p.key(.Up)
+    drawn(mut p)
+    assert offers(p, .Set(1, 20)) && p.key(.Enter) is .Save && p.settings.model == "a/m19"
     let _ = press(mut p, .Set(0, 1))
     assert p.choices() == [""] && p.unlisted() == "codex"
 }
@@ -76,11 +93,215 @@ test "scrolling stops at the ends" {
     assert p.body_at == 0.0
     let _ = p.key(.End)
     assert p.body_at == p.body_end && p.body_end > 0.0
-    p.wheel(bfazai.Point { x: 200.0, y: 100.0 }, 50.0)
-    assert p.list_at == 0.0
+    let at: f64 = p.body_at
+    p.wheel(bfazai.Point { x: 230.0, y: 100.0 }, 50.0)
+    assert p.list_at == 0.0 && p.body_at == at
+}
+
+test "nothing scrolled away can be clicked" {
+    let p: Pages = Pages {}
+    for i in 0..60 { p.olds.push(bfazai.config.Old { id: "a$i", title: "One", updated: 0, lines: [] }) }
+    drawn(mut p)
+    p.scroll(30.0, true)
+    drawn(mut p)
+    for h in p.hits { if h.1 is .Pick(_) { assert h.0.y >= p.list_view.y && h.0.y + h.0.h <= p.list_view.y + p.list_view.h } }
+    assert offers(p, .Pick(0)) && !offers(p, .Pick(40))
+}
+
+test "the keyboard reaches everything a click does" {
+    for tab in 0..3 {
+        let p: Pages = two()
+        p.tab = tab
+        p.report = ["  ok    Claude Code    Logged in"]
+        drawn(mut p)
+        let found: Vec<Do> = []
+        for _ in 0..40 {
+            let _ = p.key(.Tab)
+            drawn(mut p)
+            if p.focus is .Some(f) {
+                if !found.contains(f) { found.push(f) }
+                for i in 0..16 {
+                    let _ = p.key(if i < 8 { .Left } else { .Right })
+                    if p.focus is .Some(g) && !found.contains(g) { found.push(g) }
+                }
+            }
+        }
+        for h in p.hits { assert found.contains(h.1) || h.1 is .Tab(_) }
+        for s in p.stops { assert found.contains(s.what) || s.what is .Tab(_) }
+    }
+}
+
+test "the arrows only move among the choices; Enter takes one, and holding it does not" {
+    let p: Pages = Pages { tab: 1 }
+    drawn(mut p)
+    p.ring = true
+    p.focus = .Some(.Set(APPROVALS, 0))
+    for _ in 0..5 { assert p.key(.Right) is .Nothing }
+    assert p.focus == .Some(.Set(APPROVALS, 3)) && p.settings.approvals == .Consequential
+    assert p.again(.Enter) is .Nothing && p.again(.Text(" ")) is .Nothing
+    assert p.key(.Enter) is .Save && p.settings.approvals == .Yolo
+}
+
+test "with the keyboard, deleting lands on the way out" {
+    let p: Pages = two()
+    drawn(mut p)
+    p.ring = true
+    p.focus = .Some(.Delete)
+    assert p.key(.Enter) is .Nothing && p.sure
+    drawn(mut p)
+    assert p.focus == .Some(.Keep) && p.again(.Enter) is .Nothing && p.sure
+    assert p.key(.Enter) is .Nothing && !p.sure
+    let _ = press(mut p, .Delete)
+    assert p.key(.Escape) is .Nothing && !p.sure
+    // A click meant for a button that is gone deletes nothing.
+    assert p.act(.Sure) is .Nothing
+}
+
+test "Escape closes a menu, and a click beside it only does that" {
+    let p: Pages = Pages { tab: 1 }
+    let _ = press(mut p, .Open(2))
+    drawn(mut p)
+    assert offers(p, .Set(2, 3)) && p.key(.Escape) is .Nothing && p.menu is .None
+    let _ = press(mut p, .Open(2))
+    drawn(mut p)
+    assert p.click(bfazai.Point { x: 100.0, y: 75.0 }) is .Nothing && p.menu is .None && p.tab == 1
+}
+
+test "a hover draws only what it touches, and the same as drawing it all" {
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    for tab in 0..3 {
+        let p: Pages = two()
+        p.tab = tab
+        let c: bfazai.paint.Canvas = p.draw(960.0, 680.0, 1.0, mut t, 0)
+        for at in [bfazai.Point { x: 100.0, y: 110.0 }, bfazai.Point { x: 300.0, y: 180.0 }, bfazai.Point { x: 890.0, y: 36.0 }] {
+            let changed: bfazai.paint.Area = c.pixels(bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 })
+            for r in p.point(.Some(at)) { changed = changed.join(c.pixels(r)) }
+            c.only(changed)
+            p.paint(mut c, 960.0, 680.0, mut t, 0)
+            c.only(c.whole())
+            assert c.px == p.draw(960.0, 680.0, 1.0, mut t, 0).px
+        }
+    }
+}
+
+test "nothing leaves the window at any size" {
+    for w in [480.0f64, 560.0, 719.0, 960.0, 2200.0] {
+        for tab in 0..3 {
+            let p: Pages = two()
+            p.tab = tab
+            p.settings.model = "a-very-long-model-name-that-somebody-typed-by-hand/with-a-path"
+            let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+            let _ = p.draw(w, 360.0, 1.0, mut t, 0)
+            for h in p.hits { assert h.0.x >= 0.0 && h.0.x + h.0.w <= w && h.0.y >= 0.0 && h.0.y + h.0.h <= 360.0 }
+        }
+    }
+}
+
+test "a small window shows the list or the conversation" {
+    let p: Pages = two()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let _ = p.draw(520.0, 400.0, 1.0, mut t, 0)
+    assert offers(p, .Pick(1)) && !offers(p, .Delete)
+    let _ = p.act(.Pick(0))
+    let _ = p.draw(520.0, 400.0, 1.0, mut t, 0)
+    assert offers(p, .Back) && offers(p, .Delete) && !offers(p, .Pick(1))
+    let _ = p.act(.Back)
+    let _ = p.draw(520.0, 400.0, 1.0, mut t, 0)
+    assert offers(p, .Pick(1))
 }
 
 test "times in words" {
     let m: i64 = 60_000_000_000
     assert ago(-5) == "just now" && ago(m) == "1 minute ago" && ago(119 * m) == "1 hour ago" && ago(3000 * m) == "2 days ago"
+}
+
+/// Draws the pages into PNGs when BFAZAI_WINDOW_SHEETS names a directory.
+test "every page can be drawn" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let dir: str = std.sys.Env.var("BFAZAI_WINDOW_SHEETS") ?? ""
+        if dir != "" { sheets(dir)? }
+    }
+}
+
+fn sample() -> Pages {
+    let h: i64 = 3_600_000_000_000
+    let mail: Vec<(str, str)> = [
+        ("user", "Open my inbox and read me the first mail"), ("step", "Looking at the screen"), ("step", "Clicking “Inbox”"), ("step", "Clicking “Ana Souza” (failed)"), ("step", "Looking at the screen"),
+        ("assistant", "The first mail is from Ana: a reunião mudou para quinta às 10. She asks you to bring the notes from last week, and wants to know whether the small room is enough."),
+        ("user", "Tell her Thursday works"), ("step", "Clicking “Reply”"), ("step", "Typing 42 characters"), ("assistant", "I wrote the reply and left it open. Say send when you want it sent."),
+    ]
+    let all: Vec<bfazai.config.Old> = [
+        bfazai.config.Old { id: "a", title: "Open my inbox and read me the first mail", updated: 100 * h - 120_000_000_000, lines: mail.clone() },
+        bfazai.config.Old { id: "b", title: "Turn the volume down a little", updated: 98 * h, lines: [("user", "Turn the volume down a little"), ("step", "Running a command"), ("assistant", "The volume is at 40% now.")] },
+        bfazai.config.Old { id: "c", title: "Find the invoice from the electricity company and put it in the folder for taxes", updated: 60 * h, lines: mail },
+        bfazai.config.Old { id: "d", title: "", updated: 20 * h, lines: [("user", "")] },
+    ]
+    Pages { olds: all, current: "a", picked: 2 }
+}
+
+fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
+    let now: i64 = 100 * 3_600_000_000_000
+    let good: Vec<str> = ["bfazai doctor", "", "  ok    Claude Code    Logged in with a Claude subscription", "  ok    Hex            Hex is running", "  ok    Takeover       bfazai stops when you touch the keyboard or mouse", "  ok    Screenshots    The compositor lets bfazai see the screen", "  ok    Input          The compositor lets bfazai click and type", "  warn  Windows        Window titles and focus need niri", "                       Optional: without it the agent finds windows by looking at the screen.", "", "Everything bfazai needs is working."]
+    let poor: Vec<str> = ["bfazai doctor", "", "  fail  Claude Code    Claude Code isn't logged in", "                       Run claude auth login and choose your Claude subscription.", "  fail  Hex            Hex isn't running", "                       Install Hex and run hex start. Without it, use bfazai ctl ask.", "  ok    Takeover       bfazai stops when you touch the keyboard or mouse", "", "2 problems to fix."]
+    for light in [false, true] {
+        let name: str = if light { "light" } else { "dark" }
+        let all: Vec<(str, Pages, f64, f64)> = []
+        let p: Pages = sample()
+        p.light = light
+        p.hover = .Some(.Pick(1))
+        all.push(("conversations", p.clone(), 980.0, 760.0))
+        p.sure = true
+        p.hover = .Some(.Sure)
+        all.push(("conversations-delete", p.clone(), 980.0, 760.0))
+        p = Pages { light }
+        all.push(("conversations-empty", p.clone(), 980.0, 760.0))
+        p.tab = 1
+        all.push(("settings", p.clone(), 980.0, 760.0))
+        p.menu = .Some(MODEL)
+        p.hover = .Some(.Set(1, 2))
+        p.settings.approvals = .Yolo
+        all.push(("settings-menu", p.clone(), 980.0, 760.0))
+        p.menu = .None
+        p.hover = .None
+        p.edit = .Some("claude-x")
+        p.note = "Saved"
+        p.ring = true
+        p.focus = .Some(.Set(3, 1))
+        all.push(("settings-typing", p.clone(), 980.0, 760.0))
+        p = Pages { light, tab: 2, report: good.clone() }
+        all.push(("setup", p.clone(), 980.0, 760.0))
+        p.report = poor.clone()
+        all.push(("setup-problems", p.clone(), 980.0, 760.0))
+        p.report = []
+        p.checking = true
+        p.spin = 3
+        all.push(("setup-checking", p.clone(), 980.0, 760.0))
+        for a in all {
+            let q: Pages = a.1.clone()
+            bfazai.paint.sheet("$dir/${a.0}-$name.png", [q.draw(a.2, a.3, 2.0, mut t, now)], 1, (a.3 * 2.0).to_u64())?
+        }
+        // The same at the smallest size, one beside the other.
+        let small: Vec<bfazai.paint.Canvas> = []
+        p = sample()
+        p.light = light
+        small.push(p.draw(480.0, 360.0, 2.0, mut t, now))
+        p.reading = true
+        small.push(p.draw(480.0, 360.0, 2.0, mut t, now))
+        p.sure = true
+        small.push(p.draw(480.0, 360.0, 2.0, mut t, now))
+        p = Pages { light, tab: 1, bad: true, note: "settings: model \"a b\" is not a model name" }
+        small.push(p.draw(480.0, 360.0, 2.0, mut t, now))
+        p.note = ""
+        p.body_at = 200.0
+        small.push(p.draw(480.0, 360.0, 2.0, mut t, now))
+        p = Pages { light, tab: 2, report: poor.clone() }
+        small.push(p.draw(480.0, 360.0, 2.0, mut t, now))
+        bfazai.paint.sheet("$dir/small-$name.png", small, 3, 720)?
+        p = sample()
+        p.light = light
+        bfazai.paint.sheet("$dir/scale-one-$name.png", [p.draw(960.0, 680.0, 1.0, mut t, now)], 1, 680)?
+        p.tab = 1
+        bfazai.paint.sheet("$dir/large-$name.png", [p.draw(1900.0, 1000.0, 1.0, mut t, now)], 1, 1000)?
+    }
 }

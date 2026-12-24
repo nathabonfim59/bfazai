@@ -362,8 +362,8 @@ pub fn Dictation.finish(mut d: Dictation, now: u64) needs { bfazai.sys.Sys } {
 pub fn Dictation.cancel(mut d: Dictation, now: u64) needs { bfazai.sys.Sys } {
     if d.dropped || d.stage == .Over { return }
     d.dropped = true
-    // Hex may still answer a start request with a recording; it is discarded when it does.
-    if d.stage == .Asking && !d.main.done { return }
+    // Once the start request went out, Hex may answer it with a recording, which is discarded then.
+    if d.stage == .Asking && !d.main.done && d.main.out.is_empty() { return }
     end(mut d, now)
 }
 
@@ -495,7 +495,8 @@ fn live(mut d: Dictation, mut out: Vec<Event>, now: u64) needs { bfazai.sys.Sys 
     if lost { out.push(.Notice("Live words stopped updating; bfazai is still listening")) }
     lost = false
     for v in stream_events(mut d.levels, now, mut lost) {
-        if v.get_view("rmsDb") is .Some(db) { out.push(.Level(loudness(db.as_f64() ?? -60.0))) }
+        // A level Hex leaves out is silence.
+        out.push(.Level(loudness(if v.get_view("rmsDb") is .Some(db) { db.as_f64() ?? -60.0 } else { -60.0 })))
     }
     if lost { out.push(.Notice("The microphone level stopped updating; bfazai is still listening")) }
     if !d.beating && now >= d.next_beat {

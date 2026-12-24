@@ -116,3 +116,57 @@ test "output past the limit is cut and counted" {
         assert r.text.ends_with("x\n[67232 more bytes truncated]\n")
     }
 }
+
+fn alive(pid: i32) -> bool needs { std.sys.Host } { std.sys.Fs.exists("/proc/$pid/stat") catch { std.sys.IoError { .. } => false } }
+
+// On niri and sway xdg-open is the browser's parent, or becomes the browser.
+test "opening an address never kills the browser" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let p: Prepared = open_url(std.json.Value.parse(r#"{"url":"https://example.com"}"#)?)?
+        assert p.work is .Run { kind, argv, secs, .. } && kind == .Opener && argv == ["xdg-open", "https://example.com"] && secs == 3
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-open")?
+        let script: str = "${dir.path()}/x"
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.write_text(script, "exec sleep 20\n")?
+        for stopped in [true, false] {
+            let t: Tools = open()
+            let hud: bfazai.hud.Hud = bfazai.hud.none()
+            let now: u64 = std.sys.Clock.now()
+            let j: Job = begin(Prepared { tool: "open_url", title: "t", work: .Run { kind: .Opener, name: "open_url", argv: ["/bin/sh", script.clone()], input: "", secs: 3, hint: "", done: "Opened." } }, now)
+            assert t.advance(mut hud, mut j, now) is .None
+            if stopped { assert t.stop(mut hud, mut j) } else {
+                let .Some(r) = t.advance(mut hud, mut j, now + 4_000_000_000) else { fail bfazai.Fail { msg: "no answer" } }
+                assert !r.error && r.text == "Opening $script in the default browser. Take a screenshot to see whether it has loaded."
+            }
+            assert t.left.len() == 1
+            let c: bfazai.sys.Child = t.left[0]
+            std.sys.Clock.sleep(std.time.millis(50))
+            t.reap()
+            let kept: bool = t.left.len() == 1 && alive(c.pid)
+            // It is reaped once it ends by itself.
+            assert c.kill_group()
+            let until: u64 = std.sys.Clock.now() + 5_000_000_000
+            while !t.left.is_empty() && std.sys.Clock.now() < until {
+                std.sys.Clock.sleep(std.time.millis(5))
+                t.reap()
+            }
+            assert kept && t.left.is_empty() && !alive(c.pid)
+        }
+    }
+}
+
+test "an address that can't be opened says so" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: Tools = open()
+        let hud: bfazai.hud.Hud = bfazai.hud.none()
+        let j: Job = begin(Prepared { tool: "open_url", title: "t", work: .Run { kind: .Opener, name: "open_url", argv: ["/bin/sh", "-c", "exit 3"], input: "", secs: 3, hint: "; check", done: "Opened." } }, std.sys.Clock.now())
+        loop {
+            if t.advance(mut hud, mut j, std.sys.Clock.now()) is .Some(r) {
+                assert r.error && r.text == "tools: open_url: /bin/sh failed (exit 3); check"
+                break
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert t.left.is_empty()
+    }
+}

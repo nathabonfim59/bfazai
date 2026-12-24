@@ -99,6 +99,10 @@ fn read_small(path: str) -> str needs { std.sys.Host } {
     try { std.sys.Fs.read_text(path)? } catch { std.sys.IoError { .. } => "", std.Malformed { .. } => "" }
 }
 
+/// Whether a device, by its resolved sysfs path, was made by a program. BlueZ hands Bluetooth LE
+/// keyboards and mice to the kernel through uhid too, but on the Bluetooth bus (0005).
+fn made(real: str) -> bool { real.contains("/devices/virtual/") && !real.contains("/devices/virtual/misc/uhid/0005:") }
+
 /// Opens devices that appeared. Runs at most every two seconds.
 pub fn Watch.scan(mut w: Watch, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     if now < w.next_scan { return }
@@ -121,7 +125,7 @@ pub fn Watch.scan(mut w: Watch, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         let fd: i32 = bfazai.sys.open_input("$INPUT_DIR/$name")
         if fd < 0 { continue }
         let real: str = std.sys.Fs.resolve("$sys/device") catch { std.sys.IoError { .. } => "/devices/virtual/" }
-        w.devices.push(Device { name, fd, kind, made: real.contains("/devices/virtual/"), buf: std.bytes.Bytes.new() })
+        w.devices.push(Device { name, fd, kind, made: made(real), buf: std.bytes.Bytes.new() })
     }
 }
 

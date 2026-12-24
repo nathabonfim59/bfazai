@@ -30,6 +30,8 @@ struct Rpc {
     /// OpenCode's tool calls of this turn: the name of each id.
     calls: Map<str, str>
     spoken: Spoken = Spoken {}
+    /// The last message told, for one that goes on after a tool call.
+    told: Spoken = Spoken {}
 }
 
 fn rpc() -> Rpc { Rpc { waiting: Map.new(), calls: Map.new(), efforts: Map.new() } }
@@ -89,7 +91,7 @@ pub fn codex_login() -> str needs { std.sys.Env } {
 }
 
 fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let .Some(exe) = std.sys.which("codex", .AllowScripts) else { fail bfazai.Fail { msg: "find codex: not in PATH; install Codex and log in" } }
+    let exe: str = located("codex", "install Codex and log in")?
     let login: str = codex_login()
     if !(std.sys.Fs.exists(login) ?? false) { fail bfazai.Fail { msg: "Codex isn't logged in; run codex login" } }
     let dir: str = private_home()?

@@ -76,7 +76,10 @@ pub struct Desk {
     global_pointer: bool = false
     mods: u32 = 0
     held_keys: Vec<u32> = []
+    /// Buttons that are down, and those let go of that the compositor has not confirmed yet. Both
+    /// outlive the connection: a compositor counts buttons per seat, not per device.
     held_buttons: Vec<u32> = []
+    let_go: Vec<u32> = []
     im: u32 = 0
     im_pending: bool = false
     im_active: bool = false
@@ -98,6 +101,8 @@ fn drop_session(mut d: Desk) needs { bfazai.sys.Sys } {
     let cursor: Option<bfazai.Point> = d.cursor
     let fresh: Desk = closed(d.global_pointer)
     fresh.cursor = cursor
+    fresh.held_buttons = d.held_buttons.clone()
+    for b in d.let_go { if !fresh.held_buttons.contains(b) { fresh.held_buttons.push(b) } }
     d = move fresh
 }
 
@@ -256,7 +261,10 @@ fn roundtrip(mut d: Desk, ms: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails
     let until: u64 = deadline(ms)
     loop {
         let m: bfazai.wl.Msg = d.conn.wait(until)?
-        if m.obj == done { return }
+        if m.obj == done {
+            d.let_go.clear()
+            return
+        }
         handle(mut d, mut m)
     }
 }
@@ -272,11 +280,17 @@ pub fn Desk.ready(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.En
         } catch { bfazai.Fail { .. } => false }
         if ok { return }
     }
+    let conn: bfazai.wl.Conn = bfazai.wl.dial()?
+    connect(mut d, move conn, 5000)?
+}
+
+/// Starts a session over `conn`, waiting at most three times `ms`.
+fn connect(mut d: Desk, move conn: bfazai.wl.Conn, ms: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     drop_session(mut d)
-    d.conn = bfazai.wl.dial()?
+    d.conn = move conn
     d.registry = d.conn.new_id()
     d.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(d.registry))
-    for _ in 0..3 { roundtrip(mut d, 5000)? }
+    for _ in 0..3 { roundtrip(mut d, ms)? }
 }
 
 pub fn Desk.offers(d: Desk) -> Offers {
@@ -374,13 +388,13 @@ pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { bfazai.sys.Sys, std.s
 /// Where a displayed pixel lies in the unrotated buffer. `w` and `h` are the displayed size.
 fn buffer_pixel(x: u64, y: u64, w: u64, h: u64, t: u32) -> (u64, u64) {
     match t {
-        1 => (h - 1 - y, x),
+        1 => (y, w - 1 - x),
         2 => (w - 1 - x, h - 1 - y),
-        3 => (y, w - 1 - x),
+        3 => (h - 1 - y, x),
         4 => (w - 1 - x, y),
-        5 => (h - 1 - y, w - 1 - x),
+        5 => (y, x),
         6 => (x, h - 1 - y),
-        7 => (y, x),
+        7 => (h - 1 - y, w - 1 - x),
         _ => (x, y),
     }
 }
@@ -432,6 +446,8 @@ pub fn Desk.arm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env 
         d.conn.send(d.im_manager, 0, bfazai.wl.args().u32(d.seat).u32(d.im))
     }
     d.im_until = std.sys.Clock.now() + IM_HOLD
+    // An earlier session may have ended with a button down.
+    release_buttons(mut d)?
     roundtrip(mut d, 3000)?
 }
 
@@ -512,11 +528,34 @@ fn current_pointer(mut d: Desk) -> u32 fails { bfazai.Fail } {
     pointer_for(mut d, p)?.0
 }
 
+/// Any pointer device, without moving it: preferably the one last used.
+fn some_pointer(mut d: Desk) -> u32 fails { bfazai.Fail } {
+    if d.cursor is .Some(p) && d.on_screen(p) { return pointer_for(mut d, p)?.0 }
+    if d.outputs.is_empty() { fail bfazai.Fail { msg: "wayland: no output to let go of the buttons on" } }
+    let r: bfazai.Rect = d.outputs[0].rect
+    pointer_for(mut d, bfazai.Point { x: r.x, y: r.y })?.0
+}
+
+fn release_buttons(mut d: Desk) needs { std.sys.Clock } fails { bfazai.Fail } {
+    if d.held_buttons.is_empty() { return }
+    let ptr: u32 = some_pointer(mut d)?
+    for b in d.held_buttons.clone() { press(mut d, ptr, b, false) }
+}
+
 pub fn Desk.button(mut d: Desk, code: u32, down: bool) needs { std.sys.Clock } fails { bfazai.Fail } {
     let ptr: u32 = current_pointer(mut d)?
+    press(mut d, ptr, code, down)
+}
+
+fn press(mut d: Desk, ptr: u32, code: u32, down: bool) needs { std.sys.Clock } {
     d.conn.send(ptr, 2, bfazai.wl.args().u32(stamp()).u32(code).u32(if down { 1 } else { 0 }))
     d.conn.send(ptr, 4, bfazai.wl.args())
-    if down { d.held_buttons.push(code) } else { d.held_buttons.retain { b => b != code } }
+    if down {
+        d.held_buttons.push(code)
+        return
+    }
+    d.held_buttons.retain { b => b != code }
+    d.let_go.push(code)
 }
 
 pub fn Desk.wheel(mut d: Desk, dx: i32, dy: i32) needs { std.sys.Clock } fails { bfazai.Fail } {
@@ -554,15 +593,31 @@ pub fn Desk.flush(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } { 
 /// Waits until everything sent took effect, so a refusal surfaces here.
 pub fn Desk.confirm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } { roundtrip(mut d, 3000)? }
 
-/// Releases every key and button that may still be down. Closing the session does the same in the
-/// compositor, so a dead connection holds nothing.
-pub fn Desk.release_all(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
-    if d.conn.dead != "" || (d.held_keys.is_empty() && d.held_buttons.is_empty() && d.mods == 0) { return }
+/// Releases every key and button that may still be down. The compositor lets go of a lost session's
+/// keys by itself, but not of its buttons, so those are released over a new one.
+pub fn Desk.release_all(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    let buttons: bool = !d.held_buttons.is_empty() || !d.let_go.is_empty()
+    if d.conn.dead != "" {
+        if !buttons { return }
+        let conn: bfazai.wl.Conn = bfazai.wl.dial()?
+        return release_over(mut d, move conn)?
+    }
+    if d.held_keys.is_empty() && !buttons && d.mods == 0 { return }
+    release_held(mut d)?
+}
+
+fn release_over(mut d: Desk, move conn: bfazai.wl.Conn) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    connect(mut d, move conn, 500)?
+    release_buttons(mut d)?
+    roundtrip(mut d, 500)?
+}
+
+fn release_held(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let keys: Vec<u32> = d.held_keys.clone()
     keys.reverse()
     for k in keys { d.key(k, 0, false) }
     d.mods = 0
-    d.conn.send(d.keyboard, 2, bfazai.wl.args().u32(0).u32(0).u32(0).u32(0))
-    for b in d.held_buttons.clone() { d.button(b, false)? }
+    if d.keyboard != 0 { d.conn.send(d.keyboard, 2, bfazai.wl.args().u32(0).u32(0).u32(0).u32(0)) }
+    release_buttons(mut d)?
     roundtrip(mut d, 2000)?
 }

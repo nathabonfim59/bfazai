@@ -77,7 +77,9 @@ struct Mask {
     words: [u64; 16]
 }
 
-pub extern service Sys {
+/// Every one of these is thread-safe. bfazai has one thread; `shareable` lets a test play the other
+/// side of a socket on a second one.
+pub shareable extern service Sys {
     fn poll(mut fds: [PollFd], timeout_ms: i32) -> i32 fails { std.os.Errno } = "poll";
     fn close(fd: i32) -> i32 = "close";
     fn read(fd: i32, mut buf: [u8]) -> i64 fails { std.os.Errno } = "read";

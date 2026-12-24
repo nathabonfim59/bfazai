@@ -1,0 +1,36 @@
+namespace bfazai.view
+
+test "frame times" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if (std.sys.Env.var("BFAZAI_FRAMES") ?? "") != "" { frames() }
+    }
+}
+
+fn frames() needs { bfazai.sys.Sys, std.sys.Host } {
+    let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
+    let v: View = view()
+    for n in [bfazai.News.User("x"), .State { state: .Acting, reason: "" }, .Assistant("The first mail is from Ana: a reunião mudou para quinta às 10. She asks you to bring the notes.")] { v.news(n, 1000) }
+    for pass in 0..2 {
+        let a: u64 = std.perf.now_ns()
+        let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 2.0)
+        let (box, _) = v.draw(mut c, mut t, false)
+        edge(mut c, box)
+        let b: u64 = std.perf.now_ns()
+        let m: bfazai.paint.Canvas = c.clone()
+        reshape(mut m, bfazai.Rect { x: box.x + 10.0, y: 0.0, w: box.w - 20.0, h: box.h - 10.0 })
+        let d: u64 = std.perf.now_ns()
+        let _ = v.redot(mut c, box)
+        let e: u64 = std.perf.now_ns()
+        std.sys.Stdio.eprintln("capsule pass $pass: draw ${(b - a) / 1000} us, morph ${(d - b) / 1000} us, dot ${(e - d) / 1000} us")
+    }
+    let p: bfazai.pages.Pages = bfazai.pages.Pages {}
+    for i in 0..30 { p.olds.push(bfazai.config.Old { id: "a$i", title: "Conversation number $i about the mail", updated: 0, lines: [("user", "Open my inbox"), ("step", "Clicking"), ("assistant", "Done, the first mail is from Ana")] }) }
+    for tab in 0..3 {
+        p.tab = tab
+        for pass in 0..2 {
+            let a: u64 = std.perf.now_ns()
+            let _ = p.draw(960.0, 680.0, 2.0, mut t, 0)
+            std.sys.Stdio.eprintln("window tab $tab pass $pass: ${(std.perf.now_ns() - a) / 1000} us")
+        }
+    }
+}

@@ -10,6 +10,26 @@ fn presses(v: View, mut t: bfazai.paint.Type) -> Vec<Press> {
     all.map { b => b.press }
 }
 
+test "an approval shows the characters that hide in it" {
+    let v: View = view()
+    let a: bfazai.Approval = ask()
+    a.title = "Run\u{202e} this?"
+    a.detail = "cu\u{200b}rl x"
+    v.news(.State { state: .Waiting, reason: "" }, NS)
+    v.news(.Asked(a), NS)
+    let shown: str = ""
+    for r in rows(v, bfazai.paint.letters(.None)) {
+        match r {
+            .Lines { text, .. } => shown.push(std.text.join(text, " ")),
+            .Well { text, .. } => shown.push(std.text.join(text, " ")),
+            _ => {},
+        }
+    }
+    assert shown.contains("Run\u{fffd} this?") && shown.contains("cu\u{fffd}rl x")
+    // What would run is untouched.
+    assert v.asked is .Some(kept) && kept.detail == "cu\u{200b}rl x"
+}
+
 test "it shows during a turn, stays for the answer and leaves" {
     let v: View = view()
     assert !v.visible()
@@ -48,6 +68,51 @@ test "a pause offers to go on" {
     assert presses(v, mut t) == [.Cancel, .Cancel, .Resume]
 }
 
+test "a long title never pushes the buttons off, and takes Allow away" {
+    let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let long: bfazai.Approval = ask()
+    for _ in 0..20 { long.title.push("\nline") }
+    v.news(.State { state: .Waiting, reason: "" }, 0)
+    v.news(.Asked(long), 0)
+    let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 1.0)
+    let (box, all) = v.draw(mut c, mut t, false)
+    assert all.map({ b => b.press }) == [.Cancel, .Deny]
+    for b in all { assert b.at.y >= box.y && b.at.y + b.at.h <= box.y + box.h }
+}
+
+test "Allow looks ready only once it takes a click" {
+    let v: View = view()
+    v.news(.State { state: .Waiting, reason: "" }, 0)
+    v.news(.Asked(ask()), NS)
+    assert v.due() == NS + ARM
+    assert !v.tick(NS + ARM - 1) && !v.ready
+    assert v.tick(NS + ARM) && v.ready && v.due() == 0
+    v.news(.Asked(ask()), 2 * NS)
+    assert !v.ready
+}
+
+test "drawing the dot field again changes nothing outside its box" {
+    let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    for n in [bfazai.News.State { state: .Listening, reason: "" }, .Level(0.4), .Level(0.9)] { v.news(n, 0) }
+    let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 1.0)
+    let (box, _) = v.draw(mut c, mut t, false)
+    edge(mut c, box)
+    let same: bfazai.paint.Canvas = c.clone()
+    let _ = v.redot(mut same, box)
+    assert same.px == c.px
+    v.clock = 0.4
+    let at: bfazai.paint.Area = c.pixels(v.redot(mut same, box))
+    assert same.px != c.px
+    for y in 0..c.h {
+        for x in 0..c.w {
+            let i: u64 = (y * c.w + x) * 4
+            if x < at.x0 || x >= at.x1 || y < at.y0 || y >= at.y1 { assert c.px[i] == same.px[i] && c.px[i + 2] == same.px[i + 2] }
+        }
+    }
+}
+
 /// Draws every state into one picture when BFAZAI_SHEET names a file.
 test "every state can be drawn" {
     provide { bfazai.sys.Sys, std.sys.Host } {
@@ -57,44 +122,49 @@ test "every state can be drawn" {
 }
 
 fn sheet(path: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
-    let t: bfazai.paint.Type = bfazai.paint.letters(bfazai.font.load())
+    let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
     let click: bfazai.Step = bfazai.Step { id: "1", tool: "click", title: "Clicking “Send”" }
+    let far: bfazai.Step = bfazai.Step { id: "2", tool: "click", title: "Clicking “Send the whole report to everyone on the list”" }
     let reply: str = "The first mail is from Ana: a reunião mudou para quinta às 10. She asks you to bring the notes, привет."
+    let voice: Vec<bfazai.News> = [.State { state: .Listening, reason: "" }]
+    for l in [0.1f64, 0.3, 0.7, 0.9, 0.6, 0.35, 0.5, 0.8, 0.95, 0.6, 0.3, 0.6, 0.85] { voice.push(.Level(l)) }
+    let words: Vec<bfazai.News> = voice.clone()
+    words.push(.Partial { stable: "Open my inbox", tentative: "and read" })
+    let full: bfazai.Approval = ask()
+    full.detail = "find . -name \"*.log\" -mtime +30 -print0 | xargs -0 rm -f && du\u{200b} -sh .\n(in /home/ana/Work/reports, stops after 60 s)"
+    let long: bfazai.Approval = ask()
+    for _ in 0..30 { long.detail.push("\nline") }
     let all: Vec<Vec<bfazai.News>> = [
-        [.State { state: .Listening, reason: "" }, .Level(0.3), .Level(0.9), .Level(0.5), .Level(0.1), .Level(0.7)],
-        [.State { state: .Listening, reason: "" }, .Level(0.6), .Partial { stable: "Open my inbox", tentative: "and read" }],
+        voice,
+        words,
+        [.State { state: .Transcribing, reason: "" }],
         [.User("x"), .State { state: .Thinking, reason: "" }, .Yolo(true)],
-        [.User("x"), .Started(click), .State { state: .Acting, reason: "" }, .Delta(reply.clone())],
-        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(ask())],
+        [.User("x"), .Started(click.clone()), .State { state: .Acting, reason: "" }],
+        [.User("x"), .Started(click), .Started(far.clone()), .State { state: .Acting, reason: "" }, .Delta(reply.clone()), .Yolo(true)],
+        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(full.clone())],
+        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(full), .Yolo(false)],
+        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(long)],
         [.User("x"), .State { state: .Paused, reason: "You moved the mouse" }],
-        [.User("x"), .Assistant(reply), .State { state: .Done, reason: "" }, .Yolo(true)],
+        [.User("x"), .Started(far), .Assistant(reply), .State { state: .Done, reason: "" }, .Yolo(true)],
         [.User("x"), .Failed("Claude Code isn't logged in. Run claude auth login."), .State { state: .Error, reason: "" }],
+        [.Notice("Claude couldn't read a screenshot, so it was dropped")],
+        [],
         [.Yolo(true)],
     ]
-    let rgb: std.bytes.Bytes = std.bytes.Bytes.new()
-    let cell: u64 = 230
-    let cols: u64 = 3
-    let w: u64 = 860
     let cells: Vec<bfazai.paint.Canvas> = []
-    for news in all {
+    for i in 0..all.len() {
         let v: View = view()
-        for n in news { v.news(n, NS) }
+        for n in all[i] { v.news(n, NS) }
+        v.clock = 0.35 * (i + 1).to_f64()
+        if i == 13 { v.entry = .Some("Reply to Ana that Thursday works, and ask her which notes she means") }
+        if i == 7 {
+            v.hover = .Some(.Allow)
+            let _ = v.tick(2 * NS)
+        }
         let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 2.0)
-        let _ = v.draw(mut c, mut t, false)
+        let (box, _) = v.draw(mut c, mut t, false)
+        edge(mut c, box)
         cells.push(c)
     }
-    for y in 0..cell * 2 * cols {
-        for x in 0..w * cols {
-            let i: u64 = y / (cell * 2) * cols + x / w
-            let px: u64 = x % w
-            let py: u64 = y % (cell * 2)
-            for k in [2u64, 1, 0] {
-                let at: u64 = (py * cells[i].w + px) * 4
-                let a: u64 = if px < cells[i].w { cells[i].px[at + 3].to_u64() } else { 0 }
-                let v: u64 = if px < cells[i].w { cells[i].px[at + k].to_u64() } else { 0 }
-                rgb.push_byte((v + 120 * (255 - a) / 255).to_u8())
-            }
-        }
-    }
-    std.sys.Fs.write(path, bfazai.picture.png(rgb, w * cols, cell * 2 * cols).view_of().to_vec())?
+    bfazai.paint.sheet(path, cells, 3, 480)?
 }

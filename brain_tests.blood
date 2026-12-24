@@ -191,3 +191,22 @@ test "the model hanging up cancels its calls, a dead Claude fails the turn" {
         b.close()
     }
 }
+
+test "a failed step keeps one line, the agent gets everything" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        ready(mut b)
+        use_tool(mut b, 1, "run_command", r#"{"command":"printf hunter%s 2; exit 1"}"#)?
+        b.tick(std.sys.Clock.now())
+        assert until(mut b, .Thinking)
+        assert last(b).starts_with("!Exit code 1.") && last(b).contains("hunter2")
+        assert steps(b) == "run_command failed Exit code 1."
+        assert !std.text.join(b.lines, "\n").contains("hunter2")
+        b.close()
+    }
+    assert headline("") == "Failed" && headline(" \n") == "Failed"
+    assert headline("\n Exit code 2. \n--- stdout ---\nTOKEN=x\n") == "Exit code 2."
+    let long: str = ""
+    for _ in 0..400 { long.push("é") }
+    assert std.text.char_count(headline(long)) == 300 && headline(long).ends_with("é…")
+}

@@ -98,3 +98,10 @@ test "opencode's settings say no to everything else" {
     assert shown == "tool.use * deny\nplugin.use * deny\nskill.use * deny\nmcp.use * deny\nwebsearch.use * deny\nintegration.connect * deny\ntool.use bfazai_*:* allow\nmcp.use bfazai allow\nprovider.use * deny\nprovider.use p allow\nintegration.use * deny\nintegration.use x allow\nintegration.use x#* allow\n"
     assert text_of(sub(sub(v, "agents"), "bfazai"), "system") == "be \"good\"" && text_of(v, "model") == "p/m"
 }
+
+test "a message that goes on after a tool call is told whole" {
+    let a: Agent = asking()
+    let end: str = r#"{"jsonrpc":"2.0","id":3,"result":{"stopReason":"end_turn"}}"#
+    assert feed(mut a, [chunk("a", "Looking now."), news(CALL), chunk("a", " Really."), chunk("b", "Done."), chunk("a", " Yes."), end])
+        == "+Looking now. a=Looking now. tool + Really. a=Looking now. Really. +Done. b=Done. + Yes. a= Yes. done p/m 0"
+}

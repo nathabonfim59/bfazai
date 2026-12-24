@@ -211,6 +211,13 @@ fn save(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if why != "" { b.notice("Couldn't save this conversation: $why") }
 }
 
+/// What a failed step keeps of its answer: the first line. The rest may hold a command's output,
+/// which is for the agent and not for the history.
+fn headline(text: str) -> str {
+    let first: str = text.trim().split("\n")[0].trim()
+    if first == "" { "Failed" } else { bfazai.clip(first, 300) }
+}
+
 /// Records how a step ended.
 fn end_step(mut b: Brain, step: bfazai.Step, status: bfazai.Status, error: str) needs { std.sys.Host } {
     let s: bfazai.Step = step.clone()
@@ -891,8 +898,7 @@ fn work(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
                 let c: Call = pull(mut b.calls, 0)
                 used(mut b, c.request)
                 if c.acts && r.error { release(mut b) }
-                let why: str = if r.text == "" { "Failed" } else { r.text.clone() }
-                end_step(mut b, c.step, if r.error { .Failed } else { .Ok }, if r.error { why } else { "" })
+                end_step(mut b, c.step, if r.error { .Failed } else { .Ok }, if r.error { headline(r.text) } else { "" })
                 if b.state == .Acting { set_state(mut b, .Thinking, "") }
                 answer(mut b, c.from, r)
             },
@@ -974,6 +980,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         b.next_health = now + HEALTH_EVERY
         refresh_health(mut b)
         b.tools.desk.idle(now)
+        b.tools.reap()
     }
     for act in b.hud.pump(now) {
         match act {

@@ -1,0 +1,19 @@
+namespace bfazai.agent
+
+/// Where agents install themselves, below the home directory. A systemd user service or a desktop
+/// launcher often has none of these in its PATH. `.local/bin` comes first: the official Claude Code
+/// and Codex installers use it.
+fn user_bins() -> Vec<str> { [".local/bin", ".claude/local", ".opencode/bin", ".bun/bin", ".npm-global/bin", ".volta/bin", ".local/share/mise/shims"] }
+
+/// The absolute path of an agent's program: from PATH, else from the usual folders in the home.
+pub fn find(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(program, .AllowScripts) is .Some(p) { return .Some(p) }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if program.contains("/") || !home.starts_with("/") { return .None }
+    for d in user_bins() { if std.sys.which("$home/$d/$program", .AllowScripts) is .Some(p) { return .Some(p) } }
+    .None
+}
+
+fn located(program: str, fix: str) -> str needs { std.sys.Env, std.sys.Fs } fails { bfazai.Fail } {
+    find(program) ?? fail bfazai.Fail { msg: "find $program: not in PATH or ~/${std.text.join(user_bins(), ", ~/")}; $fix" }
+}

@@ -54,6 +54,7 @@ fn opencode_turn(mut a: Agent) {
     let text: str = std.mem.take(mut a.rpc.queued)
     a.rpc.calls = Map.new()
     a.rpc.spoken = Spoken {}
+    a.rpc.told = Spoken {}
     a.rpc.turn = "sent"
     a.request("session/prompt", "{\"sessionId\":${std.json.encode(a.rpc.session)},\"prompt\":[{\"type\":\"text\",\"text\":${std.json.encode(text)}}]}")
 }
@@ -180,7 +181,11 @@ fn opencode_stray(mut out: Vec<Event>) -> str {
 
 fn say_spoken(mut a: Agent, mut out: Vec<Event>) {
     let s: Spoken = std.mem.replace(mut a.rpc.spoken, Spoken {})
-    if s.text.trim() != "" { out.push(.Message { id: s.id, text: s.text }) }
+    if s.text.trim() == "" { return }
+    // A message that goes on after a tool call replaces its first part, so it is told whole.
+    if s.id != "" && s.id == a.rpc.told.id { s.text = "${a.rpc.told.text}${s.text}" }
+    a.rpc.told = s.clone()
+    out.push(.Message { id: s.id, text: s.text })
 }
 
 fn opencode_news(mut a: Agent, u: std.json.Value, mut out: Vec<Event>) -> str {

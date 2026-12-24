@@ -1,0 +1,184 @@
+/// Every color, size and radius bfazai draws with, after Hex's design system. The window has a dark
+/// and a light set; the capsule is always dark. Colors are 0xRRGGBB, sizes logical pixels.
+namespace bfazai.theme
+
+/// A size, line height and weight for text.
+@derive(Copy, Eq)
+pub struct Style {
+    pub size: f64
+    pub line: f64
+    pub face: u64 = REGULAR
+}
+
+pub const REGULAR: u64 = 0
+pub const MEDIUM: u64 = 1
+pub const BOLD: u64 = 2
+pub const MONO: u64 = 3
+
+pub const DISPLAY: Style = Style { size: 18.0, line: 24.0, face: BOLD }
+pub const HEADING: Style = Style { size: 16.0, line: 22.0, face: BOLD }
+pub const TITLE: Style = Style { size: 14.0, line: 21.0, face: MEDIUM }
+pub const BODY: Style = Style { size: 14.0, line: 21.0 }
+pub const STRONG: Style = Style { size: 13.0, line: 20.0, face: MEDIUM }
+pub const ROW: Style = Style { size: 13.0, line: 20.0 }
+pub const SMALL: Style = Style { size: 12.0, line: 18.0 }
+pub const META: Style = Style { size: 11.0, line: 16.0 }
+pub const SPEAKER: Style = Style { size: 11.0, line: 16.0, face: MEDIUM }
+pub const CODE: Style = Style { size: 12.0, line: 18.0, face: MONO }
+
+// ---- shape ----
+
+pub const TAG_R: f64 = 2.0
+pub const SMALL_R: f64 = 4.0
+pub const BUTTON_R: f64 = 6.0
+pub const CARD_R: f64 = 8.0
+pub const FOCUS: f64 = 2.0
+/// How far a menu's shadow reaches.
+pub const MENU_SHADOW: f64 = 18.0
+
+// ---- the window ----
+
+pub const SIDEBAR: f64 = 200.0
+/// The sidebar with icons alone, below this window width.
+pub const RAIL: f64 = 56.0
+pub const RAIL_BELOW: f64 = 720.0
+/// Between the panel and the window's edge.
+pub const GAP: f64 = 8.0
+pub const HEADER: f64 = 56.0
+pub const EDGE: f64 = 16.0
+pub const ROW_H: f64 = 44.0
+pub const ROW_TALL: f64 = 60.0
+pub const ITEM_H: f64 = 52.0
+pub const NAV_H: f64 = 32.0
+pub const MENU_ROW: f64 = 28.0
+pub const MENU_MAX: f64 = 296.0
+pub const BUTTON_H: f64 = 28.0
+pub const ICON: f64 = 16.0
+/// From an icon's left edge to the words beside it.
+pub const ICON_LEAD: f64 = 28.0
+pub const SECTION_GAP: f64 = 24.0
+pub const LABEL_H: f64 = 32.0
+pub const LIST_W: f64 = 320.0
+/// Below this width a page shows the list or the conversation, not both.
+pub const SPLIT_BELOW: f64 = 560.0
+/// Lines longer than this are hard to read.
+pub const READ_W: f64 = 720.0
+pub const PAGE_W: f64 = 880.0
+
+pub struct Theme {
+    pub ground: u32
+    pub panel: u32
+    pub panel_line: u32
+    pub card: u32
+    pub line: u32
+    pub nav_on: u32
+    pub nav_hover: u32
+    pub picked: u32
+    pub hover: u32
+    pub button: u32
+    pub button_hover: u32
+    pub button_line: u32
+    pub field: u32
+    pub field_line: u32
+    pub track: u32
+    pub thumb: u32
+    pub thumb_line: u32
+    pub menu: u32
+    pub menu_line: u32
+    pub switch_off: u32
+    pub switch_on: u32
+    pub knob: u32
+    pub key: u32
+    pub key_line: u32
+    pub text: u32
+    pub muted: u32
+    pub icon: u32
+    pub accent: u32
+    pub focus: u32
+    pub ok: u32
+    pub warn: u32
+    pub bad: u32
+    pub brand: u32
+    /// How dark a menu's shadow is, from 0 to 1.
+    pub shadow: f64
+}
+
+pub fn dark() -> Theme {
+    Theme {
+        ground: 0x080808, panel: 0x161616, panel_line: 0x282828, card: 0x1c1c1c, line: 0x2e2e2e,
+        nav_on: 0x212121, nav_hover: 0x161616, picked: 0x2e2e2e, hover: 0x222222,
+        button: 0x242424, button_hover: 0x2e2e2e, button_line: 0x444444,
+        field: 0x161616, field_line: 0x474747, track: 0x242424, thumb: 0x161616, thumb_line: 0x505050,
+        menu: 0x1c1c1c, menu_line: 0x3a3a3a, switch_off: 0x5d5d5d, switch_on: 0x4564f6, knob: 0xf8f8f8,
+        key: 0x2a2a2a, key_line: 0x3e3e3e,
+        text: 0xfafafa, muted: 0xaeaeae, icon: 0x808080, accent: 0xa2bcff, focus: 0x7d9bff,
+        ok: 0x30d158, warn: 0xf5a524, bad: 0xff6b62, brand: 0xe5142b, shadow: 0.5,
+    }
+}
+
+pub fn light() -> Theme {
+    Theme {
+        ground: 0xfafafa, panel: 0xffffff, panel_line: 0xdbdbdb, card: 0xf8f8f8, line: 0xe5e5e5,
+        nav_on: 0xe6e6e6, nav_hover: 0xf0f0f0, picked: 0xebebeb, hover: 0xf5f5f5,
+        button: 0xffffff, button_hover: 0xf2f2f2, button_line: 0xd2d2d2,
+        field: 0xffffff, field_line: 0xc6c6c6, track: 0xf0f0f0, thumb: 0xffffff, thumb_line: 0xc8c8c8,
+        menu: 0xffffff, menu_line: 0xdadada, switch_off: 0xc4c4c4, switch_on: 0x4564f6, knob: 0xffffff,
+        key: 0xffffff, key_line: 0xcfcfcf,
+        text: 0x161616, muted: 0x5c5c5c, icon: 0x808080, accent: 0x3b5cf6, focus: 0x4564f6,
+        ok: 0x14833b, warn: 0x9a5b00, bad: 0xc8232c, brand: 0xe5142b, shadow: 0.16,
+    }
+}
+
+// ---- the capsule ----
+
+pub const PLATE: u32 = 0x161616
+pub const RIM: u32 = 0x3a3a3a
+pub const WELL: u32 = 0x0c0c0c
+pub const WELL_LINE: u32 = 0x2e2e2e
+pub const HUD_TEXT: u32 = 0xfafafa
+pub const HUD_LABEL: u32 = 0xebebf0
+pub const HUD_MUTED: u32 = 0xaeaeae
+pub const HUD_BUTTON: u32 = 0x242424
+pub const HUD_BUTTON_HOVER: u32 = 0x333333
+pub const HUD_BUTTON_LINE: u32 = 0x3e3e3e
+pub const HUD_MAIN: u32 = 0xfafafa
+pub const HUD_MAIN_HOVER: u32 = 0xdedede
+pub const HUD_MAIN_TEXT: u32 = 0x111111
+/// The main button before it takes a click.
+pub const HUD_MAIN_EARLY: u32 = 0x7a7a7a
+pub const HUD_FOCUS: u32 = 0x5f7ff5
+
+pub const LISTENING: u32 = 0xff2a2d
+pub const LISTENING_CORE: u32 = 0xffb3a8
+pub const THINKING: u32 = 0x3b6cff
+pub const THINKING_CORE: u32 = 0xc4d4ff
+pub const ACTING: u32 = 0x8b5cf6
+pub const ACTING_CORE: u32 = 0xddd0ff
+pub const WAITING: u32 = 0xf5a524
+pub const DONE: u32 = 0x30d158
+pub const FAILED: u32 = 0xff453a
+/// What an annotation's highlight leaves in the dark, and how dark.
+pub const DIM: u32 = 0x000000
+pub const DIM_ALPHA: u8 = 140
+
+pub const CAPSULE: f64 = 420.0
+pub const CAPSULE_MAX: f64 = 480.0
+pub const CAPSULE_R: f64 = 14.0
+/// Buttons and wells sit this far in, with corners concentric to the capsule's.
+pub const INSET: f64 = 8.0
+/// Where the capsule's words start.
+pub const HUD_RAIL: f64 = 16.0
+pub const ISLAND_H: f64 = 40.0
+pub const MARKER_H: f64 = 32.0
+pub const HUD_BUTTON_H: f64 = 32.0
+pub const HUD_CLOSE: f64 = 28.0
+pub const HUD_SHADOW: f64 = 18.0
+pub const HUD_SHADE: f64 = 0.42
+/// The dot field: rows, and the distance between dots.
+pub const DOT_ROWS: u64 = 9
+pub const DOT_PITCH: f64 = 2.6
+/// Dots across while only listening, and beside words.
+pub const DOTS_WIDE: u64 = 43
+pub const DOTS: u64 = 21
+/// How bright a dot with no light on it is.
+pub const DOT_REST: f64 = 0.10

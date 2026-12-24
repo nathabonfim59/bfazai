@@ -16,7 +16,7 @@ const OPENCODE_BEST: str = "opencode-go/muse-ember-1.1"
 const DENY: str = "{\"action\":\"tool.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"plugin.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"skill.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"mcp.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"websearch.use\",\"resource\":\"*\",\"effect\":\"deny\"}"
 
 fn opencode_exe() -> str needs { std.sys.Host } fails { bfazai.Fail } {
-    let .Some(exe) = std.sys.which("opencode", .AllowScripts) else { fail bfazai.Fail { msg: "find opencode: not in PATH; install OpenCode and log in" } }
+    let exe: str = located("opencode", "install OpenCode and log in")?
     exe
 }
 

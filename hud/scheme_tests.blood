@@ -1,0 +1,39 @@
+namespace bfazai.scheme
+
+fn answer(n: i64) -> bfazai.bus.Msg { bfazai.bus.Msg { kind: 2, reply_to: 3, body: [bfazai.bus.any("v", bfazai.bus.any("u", .Int(n)))] } }
+
+test "only a preference for light makes the window light" {
+    let s: Scheme = none()
+    s.known = false
+    s.asked = 3
+    s.take(answer(1))
+    assert s.known && !s.light
+    s.take(answer(0))
+    assert !s.light
+    s.take(answer(2))
+    assert s.light
+    s.take(bfazai.bus.Msg { kind: 4, member: "SettingChanged", body: [bfazai.bus.text(SPACE), bfazai.bus.text("contrast"), .Int(1)] })
+    assert s.light
+    s.take(bfazai.bus.Msg { kind: 4, member: "SettingChanged", body: [bfazai.bus.text(SPACE), bfazai.bus.text(KEY), bfazai.bus.any("u", .Int(1))] })
+    assert !s.light
+}
+
+test "no portal means dark" {
+    let s: Scheme = none()
+    s.known = false
+    s.light = false
+    s.asked = 3
+    s.take(bfazai.bus.Msg { kind: 3, reply_to: 3, error: "org.freedesktop.DBus.Error.ServiceUnknown" })
+    assert s.known && !s.light
+}
+
+test "the greeting is taken off before the first message" {
+    let s: Scheme = none()
+    s.c.dead = ""
+    s.c.inbuf.push_str("OK 0123")
+    s.enter()
+    assert !s.inside
+    s.c.inbuf.push_str("\r\nl")
+    s.enter()
+    assert s.inside && s.c.dead == "" && s.c.inbuf.len() == 1
+}

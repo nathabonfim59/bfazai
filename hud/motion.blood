@@ -1,13 +1,13 @@
-/// How the capsule moves: its box springs to a new size, it fades in and out, and its dot breathes
-/// while the agent works. With animations turned off on the desktop it only fades.
+/// How the capsule moves: its box springs to a new size, it fades in and out, and its dot field moves
+/// and breathes while it listens or the agent works. With animations turned off on the desktop it only fades.
 namespace bfazai.motion
 
 const SPRING: u64 = 420_000_000
 const FADE: u64 = 120_000_000
 const FRAME: u64 = 16_000_000
 const BREATH: f64 = 1.8
-/// A breath is slow, so few pictures are enough for it.
-const BREATH_FRAME: u64 = 80_000_000
+/// The dot field is small and cheap to draw again, and smooth enough at this pace.
+const BREATH_FRAME: u64 = 40_000_000
 
 pub struct Motion {
     /// Off on the desktop.
@@ -51,7 +51,7 @@ pub fn Motion.toward(mut m: Motion, goal: bfazai.Rect, now: u64) -> Option<bfaza
     m.box(now)
 }
 
-/// Nothing but the dot changes.
+/// Nothing but the dot field changes.
 pub fn Motion.rests(m: Motion, now: u64) -> bool { m.shown_at != 0 && m.leaving_at == 0 && !m.moving(now) && now >= m.shown_at + FADE + FRAME }
 
 fn Motion.moving(m: Motion, now: u64) -> bool { m.from is .Some(_) && now < m.since + SPRING }
@@ -77,12 +77,15 @@ pub fn Motion.seen(m: Motion, now: u64) -> f64 {
     ((now - m.shown_at + FRAME).to_f64() / FADE.to_f64()).min(1.0)
 }
 
-/// How bright the dot is, from 0 to 1.
+/// How bright the dot field is, from 0 to 1.
 pub fn Motion.breath(mut m: Motion, works: bool, now: u64) -> f64 {
     m.breathing = works && !m.still
     if !m.breathing { return 1.0 }
     0.65 + 0.35 * std.f64.cos((now % 1_800_000_000).to_f64() / 1.0e9 / BREATH * 2.0 * std.f64.PI)
 }
+
+/// Seconds for the dot field to have moved, 0 while it stands still.
+pub fn Motion.clock(m: Motion, now: u64) -> f64 { if m.breathing { (now - m.shown_at).to_f64() / 1.0e9 } else { 0.0 } }
 
 /// When to draw again, 0 for not.
 pub fn Motion.due(m: Motion, now: u64) -> u64 {

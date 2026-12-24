@@ -22,3 +22,59 @@ test "bounds are cut to the window" {
     assert place(w, [300, 0, 5, 5]) == .None
     assert place(.None, [0, 0, 5, 5]) == .None
 }
+
+/// An application of a window with three buttons, the second of which stops answering after its name.
+/// Ends when the other side closes; answers how many calls it left unanswered.
+fn application(fd: i32) -> u64 needs { bfazai.sys.Sys } {
+    let c: bfazai.bus.Conn = bfazai.bus.over(fd)
+    let asked: u64 = 0
+    while c.dead == "" {
+        c.fill()
+        let idle: bool = true
+        while c.next() is .Some(m) {
+            idle = false
+            let what: str = if m.member == "Get" { m.body[1].as_text() ?? "" } else { m.member.clone() }
+            if m.path == "/2" && !["GetState", "GetRole", "Name"].any({ k => k == what }) {
+                asked += 1
+                continue
+            }
+            let showing: i64 = (1u64 << S_SHOWING | 1u64 << S_ENABLED).to_i64()
+            let (sig, v): (str, bfazai.bus.Value) = match what {
+                "GetState" => ("au", .List([.Int(showing), .Int(0)])),
+                "GetRole" => ("u", .Int(if m.path == "/w" { 23 } else { 43 })),
+                "Name" => ("v", bfazai.bus.any("s", bfazai.bus.text("b${m.path}"))),
+                "ChildCount" => ("v", bfazai.bus.any("i", .Int(if m.path == "/w" { 3 } else { 0 }))),
+                "GetChildren" => ("a(so)", .List([.List([bfazai.bus.text("a.b"), bfazai.bus.text("/1")]), .List([bfazai.bus.text("a.b"), bfazai.bus.text("/2")]), .List([bfazai.bus.text("a.b"), bfazai.bus.text("/3")])])),
+                _ => ("as", .List([])),
+            }
+            let _ = c.send(bfazai.bus.Msg { kind: 2, reply_to: m.serial, sig, body: [v] }) catch { bfazai.Fail { .. } => 0 }
+        }
+        if idle { let _ = bfazai.sys.wait_one(fd, bfazai.sys.POLLIN, 1000) }
+    }
+    c.close()
+    asked
+}
+
+test "an element that doesn't answer is left out, not the whole list" {
+    provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        bfazai.sys.ignore_sigpipe()
+        let (ours, theirs) = bfazai.sys.socket_pair()?
+        let names: str = ""
+        let cut: bool = false
+        let asked: u64 = 0
+        scope {
+            let t = fork { application(theirs) }
+            let w: Walk = Walk { c: bfazai.bus.over(ours), until: std.sys.Clock.now() + 8_000_000_000, call_time: 300, in_tree: true, seen: Set.new() }
+            let r: Result<(), bfazai.bus.Trouble> = try {
+                if w.fetch(Obj { dest: "a.b", path: "/w" }, true)? is .Some(root) { w.visit(root, 0, -1)? }
+            }
+            assert r is .Ok(_)
+            for n in w.out { names.push("${arg(std.json.Value.parse(n) catch { std.json.Bad { .. } => .Null }, "name")} ") }
+            cut = w.cut
+            w.c.close()
+            asked = std.tasks.Task.join_ok(move t)
+        }
+        assert names == "b/w b/1 b/3 "
+        assert cut && asked == 1
+    }
+}

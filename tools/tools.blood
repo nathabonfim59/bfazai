@@ -4,6 +4,9 @@ namespace bfazai.tools
 
 const PULSE_LEAD: u64 = 300_000_000
 const HELPER_TIME: u64 = 15
+/// How long to wait for xdg-open to fail. Where it doesn't know the desktop (niri, sway) it runs the
+/// browser itself and ends only with it, so one still running after this has found a browser.
+const OPENER_TIME: u64 = 3
 const CLIPBOARD_TIME: u64 = 5
 const CLIPBOARD_MAX: u64 = 65536
 const SNAPSHOT_MAX: u64 = 4194304
@@ -42,7 +45,14 @@ enum Act {
 }
 
 @derive(Copy, Eq)
-enum Program { Helper, Clipboard, Shell, Access }
+enum Program {
+    Helper
+    /// May itself become the application it opens, so it is waited for but never killed.
+    Opener
+    Clipboard
+    Shell
+    Access
+}
 
 enum Work {
     Capture { output: str, zoom: Option<bfazai.picture.Box>, rev: u64 }
@@ -121,6 +131,8 @@ pub struct Tools {
     /// How many calls that may have changed the screen are over.
     effects: u64 = 0
     pub browser: bfazai.browser.Bridge = bfazai.browser.Bridge {}
+    /// Openers left running; they only have to be reaped.
+    left: Vec<bfazai.sys.Child> = []
 }
 
 pub fn open() -> Tools needs { std.sys.Env } {
@@ -461,11 +473,11 @@ fn open_url(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
         detail: with_detail("open $url", a),
         mutates: true,
         work: .Run {
-            kind: .Helper,
+            kind: .Opener,
             name: "open_url",
             argv: ["xdg-open", url.clone()],
             input: "",
-            secs: HELPER_TIME,
+            secs: OPENER_TIME,
             hint: "; check that a default browser is configured",
             done: "Opened $url in the default browser.",
         },

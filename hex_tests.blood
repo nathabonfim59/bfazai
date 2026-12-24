@@ -44,3 +44,46 @@ test "the discovery file is checked" {
     }
     assert !path_safe("../x") && !path_safe("..") && path_safe("a-1_b:2")
 }
+
+fn dictation(stage: Stage, fd: i32) -> Dictation {
+    let d: Dictation = Dictation { stage, main: blank_call(), partials: blank_call(), levels: blank_call(), beat: blank_call(), farewell: blank_call(), server: Server { port: 1, token: "t" } }
+    d.farewell.done = true
+    d.partials.done = true
+    d.main.fd = fd
+    d.next_beat = std.u64.MAX
+    d
+}
+
+test "a level Hex leaves out is silence" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let (ours, theirs) = bfazai.sys.socket_pair()?
+        let d: Dictation = dictation(.Live, -1)
+        d.levels.fd = ours
+        let _ = bfazai.sys.write_some(theirs, std.bytes.of_str("HTTP/1.1 200 OK\r\n\r\ndata: {\"rmsDb\":-30}\n\ndata: {\"rmsDb\":null}\n\ndata: {\"peakDb\":0}\n\n"))
+        let heard: str = ""
+        for e in d.pump(1) { if e is .Level(x) { heard.push("$x ") } }
+        d.levels.finish("")
+        bfazai.sys.close(theirs)
+        assert heard == "0.5 0.0 0.0 "
+    }
+}
+
+test "cancelling takes back a start request, or the recording it began" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let (a, b) = bfazai.sys.socket_pair()?
+        let early: Dictation = dictation(.Asking, a)
+        early.main.out.push_str("POST")
+        early.cancel(1)
+        assert early.over()
+        bfazai.sys.close(b)
+        let (ours, theirs) = bfazai.sys.socket_pair()?
+        let late: Dictation = dictation(.Asking, ours)
+        late.cancel(1)
+        assert !late.over()
+        let _ = bfazai.sys.write_some(theirs, std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Length: 34\r\n\r\n{\"id\":\"late-1\",\"ownerToken\":\"own\"}"))
+        assert late.pump(1).is_empty()
+        assert late.stage == .Over && std.text.from_utf8_lossy(late.farewell.out.view_of()).starts_with("POST /dictations/late-1/cancel ")
+        late.farewell.finish("")
+        bfazai.sys.close(theirs)
+    }
+}

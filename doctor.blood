@@ -49,7 +49,7 @@ fn login_problem(answer: str) -> str {
 
 fn claude() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Check = Check { name: "Claude Code", ok: "Logged in with a Claude subscription", fix: "Run claude auth login and choose your Claude subscription." }
-    let .Some(exe) = std.sys.which("claude", .AllowScripts) else {
+    let .Some(exe) = bfazai.agent.find("claude") else {
         c.problem = "Claude Code isn't installed"
         c.fix = "Install Claude Code and make sure claude is on your PATH, then log in with claude auth login."
         return c

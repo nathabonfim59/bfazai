@@ -1,0 +1,32 @@
+namespace bfazai.visible
+
+test "a command shows what it hides" {
+    let plain: str = "ls -la ~/Área\n\tcat 'ação' 日本 👍"
+    assert command(plain) == plain
+    for (raw, want) in [
+        ("rm \u{202e}gpj.exe", "rm \u{fffd}gpj.exe"),
+        ("a\u{2066}b\u{2069}c", "a\u{fffd}b\u{fffd}c"),
+        ("cu\u{200b}rl", "cu\u{fffd}rl"),
+        ("cu\u{200d}rl", "cu\u{fffd}rl"),
+        ("cu\u{ad}rl", "cu\u{fffd}rl"),
+        ("ls\u{e0072}\u{e006d}", "ls\u{fffd}\u{fffd}"),
+        ("ls\u{fe0f}", "ls\u{fffd}"),
+        ("ls \u{3164}", "ls \u{fffd}"),
+        ("ls\u{2028}rm", "ls\u{fffd}rm"),
+        ("rm x\rls\u{1b}[0m", "rm x\u{fffd}ls\u{fffd}[0m"),
+    ] { assert command(raw) == want }
+}
+
+test "prose keeps its emoji" {
+    let emoji: str = "Send ❤️ to 👩‍💻"
+    assert prose(emoji) == emoji
+    assert prose("Delete \u{202e}txt.a") == "Delete \u{fffd}txt.a"
+}
+
+test "JSON for a terminal shows hidden characters and means the same" {
+    let was: str = "ls \u{202e}a\u{200b}\u{e0072} ação"
+    let said: str = json("{\"d\":${std.json.encode(was)}}")
+    assert said.contains("\\u202ea\\u200b\\udb40\\udc72 ação")
+    let back: std.json.Value = std.json.Value.parse(said)?
+    assert back.get_view("d") is .Some(d) && (d.as_str() ?? "") == was
+}

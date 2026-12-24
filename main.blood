@@ -111,6 +111,6 @@ fn ctl(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.
         fail Fail { msg: "unknown ctl command ${quote(what)}\n\n$USAGE" }
     }
     let got: std.json.Value = bfazai.ipc.call("ctl.$what", params, 5000)?
-    if what == "status" { std.sys.Stdio.write_out("${std.json.encode(got)}\n")? }
+    if what == "status" { std.sys.Stdio.write_out("${bfazai.visible.json(std.json.encode(got))}\n")? }
     if what == "yolo" && got.get_view("approvals") is .Some(a) { std.sys.Stdio.write_out("approvals: ${a.as_str() ?? ""}\n")? }
 }

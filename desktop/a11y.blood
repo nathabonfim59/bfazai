@@ -64,6 +64,12 @@ struct Walk {
     c: bfazai.bus.Conn
     until: u64
     late: u64 = 0
+    /// How long one call may take.
+    call_time: u64 = CALL_TIME
+    /// Whether single elements are being read. One that doesn't answer is then left out, and
+    /// `stuck` keeps it from being asked anything more.
+    in_tree: bool = false
+    stuck: bool = false
     max: u64 = 150
     filter: str = ""
     origin: Option<bfazai.Rect> = .None
@@ -180,10 +186,14 @@ fn closed(msg: str) -> bfazai.bus.Trouble { bfazai.bus.Trouble { msg: msg.clone(
 fn Walk.call(mut w: Walk, o: Obj, iface: str, member: str, sig: str, move body: Vec<bfazai.bus.Value>) -> bfazai.bus.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
     let now: u64 = std.sys.Clock.now()
     if now >= w.until { fail bfazai.bus.Trouble { msg: "the application took too long to answer", late: true, closed: true } }
-    let ms: u64 = std.num.min(CALL_TIME, (w.until - now) / bfazai.MS + 1)
+    if w.stuck { fail bfazai.bus.Trouble { msg: "the element is not answering", late: true } }
+    let ms: u64 = std.num.min(w.call_time, (w.until - now) / bfazai.MS + 1)
     let r: Vec<bfazai.bus.Value> = w.c.call(o.dest, o.path, iface, member, sig, move body, ms) catch {
         e => {
-            if e.late {
+            if e.late && w.in_tree {
+                w.stuck = true
+                w.cut = true
+            } else if e.late {
                 w.late += 1
                 // One lost answer may be one broken element; more mean a stuck application.
                 if w.late > 1 { fail closed("the application is not answering") }
@@ -269,6 +279,11 @@ fn soft<T>(move r: Result<T, bfazai.bus.Trouble>, move fallback: T) -> T fails {
 /// One element, or nothing when it is gone, off screen or unreadable.
 fn Walk.fetch(mut w: Walk, o: Obj, root: bool) -> Option<Node> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.bus.Trouble } {
     let got: Option<Node> = soft(try { .Some(w.read(o, root)?) }, .None)?
+    if w.stuck {
+        // What it did answer is not enough to act on.
+        w.stuck = false
+        return .None
+    }
     if got is .Some(n) && (has_state(n.states, S_DEFUNCT) || has_state(n.states, S_STALE) || (!root && !on_screen(n.states))) { return .None }
     got
 }
@@ -357,7 +372,9 @@ fn Walk.visit(mut w: Walk, n: Node, depth: u64, parent: i64) needs { bfazai.sys.
         w.cut = true
         return
     }
-    for k in soft(try w.kids(n.obj, n.children, MAX_CHILDREN), [])? {
+    let kids: Vec<Obj> = soft(try w.kids(n.obj, n.children, MAX_CHILDREN), [])?
+    w.stuck = false
+    for k in kids {
         if w.out.len() >= w.max || w.visits >= MAX_VISITS {
             w.cut = true
             return
@@ -480,7 +497,9 @@ fn snapshot(mut w: Walk, q: std.json.Value) -> str needs { bfazai.sys.Sys, std.s
     let app: str = clean(soft(try { w.prop(root.app, ACCESSIBLE, "Name")?.as_text() ?? "" }, "")?, TEXT_LIMIT)
     w.origin = origin_of(all, pid, root, wins.count({ x => on_screen(x.states) }))
     let _ = w.seen.insert("${root.obj.dest} ${root.obj.path}")
+    w.in_tree = true
     let end: Result<(), bfazai.bus.Trouble> = try w.visit(root, 0, -1)
+    w.in_tree = false
     match end {
         .Ok(_) => {},
         // What was read so far is still true.

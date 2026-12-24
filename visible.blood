@@ -1,0 +1,59 @@
+/// Text the user is asked to approve. Characters that draw nothing, or that reorder their
+/// neighbours, show as U+FFFD, so that a command can't hold more than it seems to. What runs is
+/// always the original text.
+namespace bfazai.visible
+
+/// Control and format characters, line and paragraph separators, variation selectors, and the other
+/// code points Unicode lets a font leave out.
+const HIDDEN: [(u32, u32); 27] = [
+    (0x0, 0x1f), (0x7f, 0x9f), (0xad, 0xad), (0x34f, 0x34f), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd),
+    (0x70f, 0x70f), (0x890, 0x891), (0x8e2, 0x8e2), (0x115f, 0x1160), (0x17b4, 0x17b5), (0x180b, 0x180f),
+    (0x200b, 0x200f), (0x2028, 0x202e), (0x2060, 0x206f), (0x3164, 0x3164), (0xfe00, 0xfe0f), (0xfeff, 0xfeff),
+    (0xffa0, 0xffa0), (0xfff0, 0xfffb), (0x110bd, 0x110bd), (0x110cd, 0x110cd), (0x13430, 0x1343f),
+    (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0xe0fff),
+]
+
+fn hidden(c: u32) -> bool {
+    for (from, to) in HIDDEN { if c >= from && c <= to { return true } }
+    false
+}
+
+/// Whether ordinary emoji are made with it: a joiner or a variation selector.
+fn joins(c: u32) -> bool { c == 0x200d || (c >= 0x180b && c <= 0x180f && c != 0x180e) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xe0100 && c <= 0xe01ef) }
+
+fn show(s: str, emoji: bool) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        let keep: bool = c == '\n' || c == '\t' || !hidden(c) || (emoji && joins(c))
+        if keep { std.text.push_char(mut out, c) } else { out.push("\u{fffd}") }
+    }
+    out
+}
+
+/// For text that runs or is typed exactly as written: only line feeds and tabs keep their meaning.
+pub fn command(s: str) -> str { show(s, false) }
+
+/// For titles and explanations, where emoji are ordinary.
+pub fn prose(s: str) -> str { show(s, true) }
+
+/// JSON with those characters as escapes, for a terminal. It still means the same.
+pub fn json(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        let v: u32 = c
+        if !hidden(v) || v == 10 { std.text.push_char(mut out, c) } else if v < 0x10000 { out.push(unit(v)) } else {
+            out.push("${unit(0xd800 + ((v - 0x10000) >> 10))}${unit(0xdc00 + (v - 0x10000 & 0x3ff))}")
+        }
+    }
+    out
+}
+
+fn unit(v: u32) -> str {
+    let digits: str = "0123456789abcdef"
+    let out: str = "\\u"
+    for by in [12u32, 8, 4, 0] {
+        let d: u64 = (v >> by & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}

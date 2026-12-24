@@ -6,7 +6,9 @@ const PULSE_TIME: u64 = 450_000_000
 const FRAME: u64 = 33_000_000
 /// How long the compositor may take to take the capsule away before a screenshot.
 const SETTLE: u64 = 400_000_000
-const MARGIN: i32 = 12
+/// From the capsule to the edge of the screen: at its top, and at its bottom.
+const MARGIN: f64 = 12.0
+const MARGIN_LOW: f64 = 24.0
 const ENTRY_MAX: u64 = 8000
 const RING: f64 = 28.0
 /// Room around an annotation's box for its strokes.
@@ -74,7 +76,9 @@ pub struct Hud {
     panes: Vec<Pane> = []
     box: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     buttons: Vec<bfazai.view.Button> = []
+    /// The buffers of everything but the capsule.
     buffers: Set<u32>
+    shelf: Shelf = Shelf {}
     /// Taken away for a screenshot.
     hidden: bool = false
     through: bool = false
@@ -115,9 +119,9 @@ pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
 }
 
 fn Hud.connect(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let font: Option<bfazai.font.Font> = bfazai.font.load()
-    if font is .None { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
-    h.letters = bfazai.paint.letters(move font)
+    let faces: Vec<bfazai.font.Font> = bfazai.font.load()
+    if faces.is_empty() { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
+    h.letters = bfazai.paint.typeface(move faces)
     h.motion.still = (bfazai.doctor.output(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], bfazai.tools.clean_env()) ?? "").trim() == "false"
     h.conn = bfazai.wl.dial()?
     h.registry = h.conn.new_id()
@@ -213,8 +217,11 @@ fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) needs { bfazai.sys.Sys } {
         h.key_event(mut m)
         return
     }
+    if h.shelf.event(m) {
+        if h.capsule.is_empty() { h.shelf.sweep(mut h.conn, 0, 0) }
+        return
+    }
     if h.buffers.contains(m.obj) {
-        // Released: the compositor has its own copy or is done with it.
         h.conn.send(m.obj, 0, bfazai.wl.args())
         let _ = h.buffers.remove(m.obj)
         return
@@ -320,17 +327,20 @@ fn Hud.pointed(mut h: Hud, mut m: bfazai.wl.Msg) {
             h.over = !h.capsule.is_empty() && m.u32() == h.capsule[0].surface
             h.x = m.fixed()
             h.y = m.fixed()
+            h.hover()
             // The arrow.
             if h.shape != 0 { h.conn.send(h.shape, 1, bfazai.wl.args().u32(serial).u32(1)) }
         },
         1 => {
             h.over = false
             h.pressed = .None
+            h.hover()
         },
         2 => {
             let _ = m.u32()
             h.x = m.fixed()
             h.y = m.fixed()
+            h.hover()
         },
         3 => {
             let _ = m.u32()
@@ -343,10 +353,23 @@ fn Hud.pointed(mut h: Hud, mut m: bfazai.wl.Msg) {
     }
 }
 
+fn Hud.under(h: Hud) -> Option<bfazai.view.Press> {
+    let hit: Option<bfazai.view.Press> = .None
+    if h.over { for b in h.buttons { if b.at.contains(bfazai.Point { x: h.x, y: h.y }) { hit = .Some(b.press) } } }
+    hit
+}
+
+/// Draws the capsule again when the pointer reached another button.
+fn Hud.hover(mut h: Hud) {
+    let at: Option<bfazai.view.Press> = h.under()
+    if at == h.view.hover { return }
+    h.view.hover = at
+    h.touch()
+}
+
 /// A button counts when it is pressed and let go of on the same one.
 fn Hud.click(mut h: Hud, down: bool) {
-    let hit: Option<bfazai.view.Press> = .None
-    for b in h.buttons { if b.at.contains(bfazai.Point { x: h.x, y: h.y }) { hit = .Some(b.press) } }
+    let hit: Option<bfazai.view.Press> = h.under()
     if down {
         h.pressed = if hit is .Some(.Allow) && !h.view.armed(h.now) { .None } else { hit }
         return
@@ -399,26 +422,86 @@ fn take_clicks(mut c: bfazai.wl.Conn, compositor: u32, surface: u32, box: Option
     c.send(id, 0, bfazai.wl.args())
 }
 
+/// Shows a picture once on a small surface; its buffer goes when the compositor releases it.
 fn Hud.present(mut h: Hud, surface: u32, c: bfazai.paint.Canvas) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
-    let b: u32 = show_picture(mut h.conn, h.shm, surface, c, (0, 0, c.w.to_i32(), c.h.to_i32()))?
-    let _ = h.buffers.insert(b)
+    let once: Shelf = Shelf {}
+    once.show(mut h.conn, h.shm, surface, c, c.whole())?
+    for b in once.all { let _ = h.buffers.insert(b.buffer) }
+    once.close()
 }
 
-/// Shows a picture on a surface, `changed` being the pixels that differ from before; answers its buffer, which is to be destroyed once released.
-pub fn show_picture(mut conn: bfazai.wl.Conn, shm: u32, surface: u32, c: bfazai.paint.Canvas, changed: (i32, i32, i32, i32)) -> u32 needs { bfazai.sys.Sys } fails { bfazai.Fail } {
-    let size: u64 = c.px.len()
-    let fd: i32 = bfazai.sys.memfd("bfazai-hud", size) catch { e => fail bfazai.Fail { msg: e.text() } }
-    defer bfazai.sys.close(fd)
-    bfazai.sys.pwrite_all(fd, c.px, 0) catch { e => fail bfazai.Fail { msg: e.text() } }
-    let pool: u32 = conn.new_id()
-    conn.send_fd(shm, 0, bfazai.wl.args().u32(pool).i32(size.to_i32()), fd)?
-    let buffer: u32 = conn.new_id()
-    conn.send(pool, 0, bfazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
-    conn.send(pool, 1, bfazai.wl.args())
-    conn.send(surface, 1, bfazai.wl.args().u32(buffer).i32(0).i32(0))
-    conn.send(surface, 9, bfazai.wl.args().i32(changed.0).i32(changed.1).i32(changed.2).i32(changed.3))
+/// Pictures kept in the compositor's reach and used again, so that a small change costs only the rows
+/// it is in. They all belong to one surface.
+pub struct Shelf {
+    all: Vec<Sheet> = []
+}
+
+@derive(Copy)
+struct Sheet {
+    buffer: u32
+    fd: i32
+    w: u64
+    h: u64
+    /// The compositor is done with it.
+    free: bool
+    /// What changed on the surface since this one was written.
+    stale: bfazai.paint.Area
+}
+
+/// Shows a picture on a surface, `changed` being the pixels that differ from the one before.
+pub fn Shelf.show(mut s: Shelf, mut conn: bfazai.wl.Conn, shm: u32, surface: u32, c: bfazai.paint.Canvas, changed: bfazai.paint.Area) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    for i in 0..s.all.len() { s.all[i].stale = s.all[i].stale.join(changed) }
+    s.sweep(mut conn, c.w, c.h)
+    let use: Option<u64> = s.all.find_index { b => b.free && b.w == c.w && b.h == c.h }
+    if use is .None {
+        let size: u64 = c.px.len()
+        let fd: i32 = bfazai.sys.memfd("bfazai-hud", size) catch { e => fail bfazai.Fail { msg: e.text() } }
+        errdefer bfazai.sys.close(fd)
+        let pool: u32 = conn.new_id()
+        conn.send_fd(shm, 0, bfazai.wl.args().u32(pool).i32(size.to_i32()), fd)?
+        let buffer: u32 = conn.new_id()
+        conn.send(pool, 0, bfazai.wl.args().u32(buffer).i32(0).i32(c.w.to_i32()).i32(c.h.to_i32()).i32((c.w * 4).to_i32()).u32(0))
+        conn.send(pool, 1, bfazai.wl.args())
+        s.all.push(Sheet { buffer, fd, w: c.w, h: c.h, free: true, stale: c.whole() })
+        use = .Some(s.all.len() - 1)
+    }
+    let .Some(i) = use else { return }
+    let from: u64 = s.all[i].stale.y0 * c.w * 4
+    let to: u64 = s.all[i].stale.y1 * c.w * 4
+    if to > from { bfazai.sys.pwrite_all(s.all[i].fd, c.px.view_of()[from..to], from) catch { e => fail bfazai.Fail { msg: e.text() } } }
+    s.all[i].stale = bfazai.paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 }
+    s.all[i].free = false
+    conn.send(surface, 1, bfazai.wl.args().u32(s.all[i].buffer).i32(0).i32(0))
+    conn.send(surface, 9, bfazai.wl.args().i32(changed.x0.to_i32()).i32(changed.y0.to_i32()).i32((changed.x1 - changed.x0).to_i32()).i32((changed.y1 - changed.y0).to_i32()))
     conn.send(surface, 6, bfazai.wl.args())
-    buffer
+}
+
+/// Lets go of the free pictures that are not of this size.
+pub fn Shelf.sweep(mut s: Shelf, mut conn: bfazai.wl.Conn, w: u64, h: u64) needs { bfazai.sys.Sys } {
+    for b in s.all {
+        if b.free && (b.w != w || b.h != h) {
+            conn.send(b.buffer, 0, bfazai.wl.args())
+            bfazai.sys.close(b.fd)
+        }
+    }
+    s.all.retain { b => !b.free || (b.w == w && b.h == h) }
+}
+
+/// Whether the message was about one of these pictures.
+pub fn Shelf.event(mut s: Shelf, m: bfazai.wl.Msg) -> bool {
+    for i in 0..s.all.len() {
+        if s.all[i].buffer == m.obj {
+            s.all[i].free = true
+            return true
+        }
+    }
+    false
+}
+
+/// Closes what is left once the connection is gone.
+pub fn Shelf.close(mut s: Shelf) needs { bfazai.sys.Sys } {
+    for b in s.all { bfazai.sys.close(b.fd) }
+    s.all.clear()
 }
 
 fn whole_scale(s: f64) -> i32 { std.num.clamp(s.ceil().to_i32(), 1, 4) }
@@ -452,7 +535,7 @@ pub fn Hud.annotate(mut h: Hud, a: Annotation) -> Option<str> {
     let at: bfazai.Rect = match a.kind {
         "highlight" => screen,
         "arrow" => around(a.from, a.to),
-        "label" => bfazai.Rect { x: a.from.x, y: a.from.y, w: (h.letters.width(a.text, 14.0) + 24.0).ceil(), h: 32.0 },
+        "label" => bfazai.Rect { x: a.from.x, y: a.from.y, w: (h.letters.width(a.text, bfazai.theme.TITLE) + 24.0).ceil(), h: 32.0 },
         _ => bfazai.Rect { x: a.rect.x - ROOM, y: a.rect.y - ROOM, w: a.rect.w + 2.0 * ROOM, h: a.rect.h + 2.0 * ROOM },
     }
     at = bfazai.Rect { x: at.x.floor(), y: at.y.floor(), w: at.w.ceil().max(1.0), h: at.h.ceil().max(1.0) }
@@ -520,6 +603,7 @@ fn Hud.drop_capsule(mut h: Hud) {
     h.capsule.clear()
     h.buttons.clear()
     h.over = false
+    h.view.hover = .None
     h.focused = false
     h.held = .None
 }
@@ -529,6 +613,7 @@ fn Hud.wait_done(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } { h.round()
 fn Hud.lost(mut h: Hud, why: str) needs { bfazai.sys.Sys } {
     if h.conn.dead == "" { h.conn.dead = why.clone() }
     h.on = false
+    h.shelf.close()
     h.conn.close()
 }
 
@@ -546,6 +631,11 @@ pub fn Hud.news(mut h: Hud, n: bfazai.News, now: u64) {
     if !h.on { return }
     h.view.news(n, now)
     if n is .Asked(_) { h.pressed = .None }
+    if n is .Level(_) && h.view.moves() && h.settled && !h.capsule.is_empty() && !h.capsule[0].dirty {
+        // Only the dot field shows it, with its next picture.
+        if h.frame == 0 { h.frame = std.num.max(now, 1) }
+        return
+    }
     h.touch()
 }
 
@@ -601,7 +691,7 @@ pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sy
     out
 }
 
-fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     let _ = h.conn.fill(0)
     while h.conn.next() is .Some(m) {
         let e: bfazai.wl.Msg = m.clone()
@@ -617,7 +707,7 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Clock } fai
         let scale: i32 = 1
         for o in h.outputs { scale = std.num.max(scale, whole_scale(o.scale)) }
         let anchor: u32 = if h.bottom { 2 } else { 1 }
-        let p: Pane = h.pane(0, bfazai.Rect { x: 0.0, y: 0.0, w: bfazai.view.WIDTH, h: bfazai.view.HEIGHT }, scale, anchor, (if h.bottom { MARGIN * 2 } else { MARGIN }, 0))
+        let p: Pane = h.pane(0, bfazai.Rect { x: 0.0, y: 0.0, w: bfazai.view.WIDTH, h: bfazai.view.HEIGHT }, scale, anchor, ((if h.bottom { MARGIN_LOW - bfazai.view.BELOW } else { MARGIN - bfazai.view.ABOVE }).to_i32(), 0))
         h.capsule.push(p)
     }
     if h.view.visible() { h.motion.enter(now) } else if !h.capsule.is_empty() {
@@ -652,17 +742,17 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
         old.fade(h.motion.seen(now))
         h.buttons.clear()
         take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, .None)
-        h.present(h.capsule[0].surface, old)?
+        h.shelf.show(mut h.conn, h.shm, h.capsule[0].surface, old, old.whole())?
         return
     }
-    h.view.dot = h.motion.breath(h.view.works(), now)
+    h.view.dot = h.motion.breath(h.view.moves(), now)
+    h.view.clock = h.motion.clock(now)
     if !h.capsule[0].dirty && h.motion.rests(now) && h.settled {
-        if std.mem.replace(mut h.last, .None) is .Some(kept) {
-            let again: bfazai.paint.Canvas = kept.clone()
-            let at: bfazai.Rect = h.view.redot(mut again, h.box)
-            let b: u32 = show_picture(mut h.conn, h.shm, h.capsule[0].surface, again, again.pixels(at))?
-            let _ = h.buffers.insert(b)
-            h.last = .Some(again)
+        if h.last is .Some(_) {
+            let kept: bfazai.paint.Canvas = std.mem.replace(mut h.last, .None) ?? bfazai.paint.canvas(0.0, 0.0, 1.0)
+            let at: bfazai.Rect = h.view.redot(mut kept, h.box)
+            h.shelf.show(mut h.conn, h.shm, h.capsule[0].surface, kept, kept.pixels(at))?
+            h.last = .Some(kept)
             return
         }
     }
@@ -673,12 +763,18 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
         bfazai.view.reshape(mut c, on_the_way)
         h.settled = false
     } else { bfazai.view.edge(mut c, box) }
-    h.last = .Some(c.clone())
-    c.fade(h.motion.seen(now))
     h.box = box
     h.buttons = buttons.clone()
     take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, if h.through { .None } else { .Some(box) })
-    h.present(h.capsule[0].surface, c)?
+    let part: f64 = h.motion.seen(now)
+    if part >= 1.0 {
+        h.shelf.show(mut h.conn, h.shm, h.capsule[0].surface, c, c.whole())?
+        h.last = .Some(c)
+        return
+    }
+    h.last = .Some(c.clone())
+    c.fade(part)
+    h.shelf.show(mut h.conn, h.shm, h.capsule[0].surface, c, c.whole())?
 }
 
 fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
@@ -708,8 +804,7 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.
         }
         let c: bfazai.paint.Canvas = bfazai.paint.canvas(at.w, at.h, scale)
         let r: f64 = 3.0 + (RING - 3.0) * (1.0 - (1.0 - t) * (1.0 - t))
-        let color: bfazai.paint.Color = bfazai.paint.rgb(0x8b5cf6)
-        color.a = (255.0 * (1.0 - t * t)).to_u8()
+        let color: bfazai.paint.Color = bfazai.paint.faint(bfazai.theme.ACTING, 1.0 - t * t)
         c.ellipse(bfazai.Rect { x: at.w / 2.0 - r, y: at.h / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, 3.0, color)
         h.present(h.panes[i].surface, c)?
     }
@@ -718,16 +813,17 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.
 
 fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type) {
     let color: bfazai.paint.Color = bfazai.paint.rgb(match n.color {
-        "warn" => 0xf5a524,
-        "ok" => 0x30d158,
-        _ => 0x8b5cf6,
+        "warn" => bfazai.theme.WAITING,
+        "ok" => bfazai.theme.DONE,
+        _ => bfazai.theme.ACTING,
     })
     let r: bfazai.Rect = bfazai.Rect { x: n.rect.x - at.x, y: n.rect.y - at.y, w: n.rect.w, h: n.rect.h }
     match n.kind {
         "circle" => c.ellipse(bfazai.Rect { x: r.x - 6.0, y: r.y - 6.0, w: r.w + 12.0, h: r.h + 12.0 }, 3.0, color),
-        "rect" => c.outline(bfazai.Rect { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }, 8.0, 3.0, color),
+        "rect" => c.outline(bfazai.Rect { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }, bfazai.theme.CARD_R, 3.0, color),
         "highlight" => {
-            let dim: bfazai.paint.Color = bfazai.paint.Color { r: 0, g: 0, b: 0, a: 140 }
+            let dim: bfazai.paint.Color = bfazai.paint.rgb(bfazai.theme.DIM)
+            dim.a = bfazai.theme.DIM_ALPHA
             c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: r.y }, 0.0, dim)
             c.fill(bfazai.Rect { x: 0.0, y: r.y + r.h, w: at.w, h: at.h - r.y - r.h }, 0.0, dim)
             c.fill(bfazai.Rect { x: 0.0, y: r.y, w: r.x, h: r.h }, 0.0, dim)
@@ -744,9 +840,9 @@ fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: 
             for side in [-0.6f64, 0.6] { c.line(b, bfazai.Point { x: b.x - back * (ux - side * uy), y: b.y - back * (uy + side * ux) }, 3.5, color) }
         },
         _ => {
-            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, 10.0, bfazai.paint.rgb(0x0a0a0a))
-            c.outline(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, 10.0, 1.5, color)
-            c.write(mut t, n.text, 12.0, 21.0, 14.0, bfazai.paint.rgb(0xfafafa))
+            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, bfazai.theme.CARD_R, bfazai.paint.rgb(bfazai.theme.PLATE))
+            c.outline(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, bfazai.theme.CARD_R, 1.5, color)
+            c.write(mut t, n.text, 12.0, at.h / 2.0, bfazai.theme.TITLE, bfazai.paint.rgb(bfazai.theme.HUD_TEXT))
         },
     }
 }
@@ -754,5 +850,6 @@ fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: 
 pub fn Hud.close(mut h: Hud) needs { bfazai.sys.Sys } {
     if !h.on { return }
     h.on = false
+    h.shelf.close()
     h.conn.close()
 }

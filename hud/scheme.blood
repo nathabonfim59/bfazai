@@ -1,0 +1,94 @@
+/// Whether the desktop prefers light windows, asked of its settings portal over the session bus.
+/// Everything is sent at once and read as it comes, so nothing ever waits for an answer.
+namespace bfazai.scheme
+
+const DESKTOP: str = "org.freedesktop.portal.Desktop"
+const PATH: str = "/org/freedesktop/portal/desktop"
+const IFACE: str = "org.freedesktop.portal.Settings"
+const SPACE: str = "org.freedesktop.appearance"
+const KEY: str = "color-scheme"
+const LIGHT: i64 = 2
+const GREETING_MAX: u64 = 4096
+
+pub struct Scheme {
+    c: bfazai.bus.Conn
+    /// The bus let us in; until then its answer is a line of text.
+    inside: bool = false
+    asked: u32 = 0
+    /// The answer came, or none will.
+    pub known: bool = false
+    pub light: bool = false
+}
+
+/// No bus: the window stays dark.
+pub fn none() -> Scheme { Scheme { c: bfazai.bus.Conn { fd: -1, dead: "none", inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }, known: true } }
+
+/// Connects and asks, without waiting.
+pub fn open() -> Scheme needs { bfazai.sys.Sys, std.sys.Env } {
+    let addr: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    if addr == "" { addr = "unix:path=${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/${bfazai.sys.my_uid()}"}/bus" }
+    let path: str = bfazai.bus.socket_path(addr)
+    if path == "" { return none() }
+    let fd: i32 = bfazai.sys.unix_connect(path) catch { _ => return none() }
+    let s: Scheme = Scheme { c: bfazai.bus.Conn { fd, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() } }
+    s.greet() catch { bfazai.Fail { .. } => s.give_up() }
+    s
+}
+
+fn Scheme.greet(mut s: Scheme) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    let id: str = "${bfazai.sys.my_uid()}"
+    let hex: str = ""
+    for i in 0..id.len() { hex.push("3${id[i..i + 1]}") }
+    s.c.out.push_byte(0)
+    s.c.out.push_str("AUTH EXTERNAL $hex\r\nBEGIN\r\n")
+    let bus: str = "org.freedesktop.DBus"
+    let _ = s.c.send(bfazai.bus.Msg { dest: bus.clone(), path: "/org/freedesktop/DBus", iface: bus.clone(), member: "Hello" })?
+    let _ = s.c.send(bfazai.bus.Msg { dest: bus.clone(), path: "/org/freedesktop/DBus", iface: bus, member: "AddMatch", sig: "s", body: [bfazai.bus.text("type='signal',path='$PATH',interface='$IFACE',member='SettingChanged',arg0='$SPACE'")] })?
+    s.asked = s.c.send(bfazai.bus.Msg { dest: DESKTOP.clone(), path: PATH.clone(), iface: IFACE.clone(), member: "Read", sig: "ss", body: [bfazai.bus.text(SPACE), bfazai.bus.text(KEY)] })?
+    s.c.fill()
+}
+
+fn Scheme.give_up(mut s: Scheme) needs { bfazai.sys.Sys } {
+    s.c.close()
+    s.known = true
+}
+
+pub fn Scheme.watch(s: Scheme, mut fds: Vec<bfazai.sys.PollFd>) {
+    if s.c.fd >= 0 { fds.push(bfazai.sys.PollFd { fd: s.c.fd, events: if s.c.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
+}
+
+/// Reads what is there; true when the preference became known or changed.
+pub fn Scheme.pump(mut s: Scheme) -> bool needs { bfazai.sys.Sys } {
+    if s.c.fd < 0 { return false }
+    let known: bool = s.known
+    let light: bool = s.light
+    s.c.fill()
+    if !s.inside { s.enter() }
+    if s.inside { while s.c.next() is .Some(m) { s.take(m) } }
+    if s.c.dead != "" { s.give_up() }
+    s.known != known || s.light != light
+}
+
+/// Takes the line that lets us in off the front of what came.
+fn Scheme.enter(mut s: Scheme) {
+    let end: u64 = 0
+    let n: u64 = s.c.inbuf.len()
+    while end + 1 < n && !(s.c.inbuf.byte(end) == '\r' && s.c.inbuf.byte(end + 1) == '\n') { end += 1 }
+    if end + 1 >= n {
+        if n > GREETING_MAX { s.c.dead = "greeting" }
+        return
+    }
+    let line: str = std.text.from_utf8_lossy(s.c.inbuf.view_range(0, end))
+    if !line.starts_with("OK ") { s.c.dead = "refused" }
+    s.c.inbuf.consume(end + 2)
+    s.inside = true
+}
+
+fn Scheme.take(mut s: Scheme, m: bfazai.bus.Msg) {
+    if m.reply_to != 0 && m.reply_to == s.asked {
+        s.known = true
+        if m.kind == 2 && !m.body.is_empty() { s.light = m.body[0].as_int() == .Some(LIGHT) }
+        return
+    }
+    if m.kind == 4 && m.member == "SettingChanged" && m.body.len() == 3 && m.body[0].as_text() == .Some(SPACE) && m.body[1].as_text() == .Some(KEY) { s.light = m.body[2].as_int() == .Some(LIGHT) }
+}

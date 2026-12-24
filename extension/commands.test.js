@@ -953,6 +953,40 @@ test('selector wait timeout cancels at the wait timeout and awaits the terminal 
   }
 });
 
+test('selector wait never cancels before the clock reaches the timeout', async () => {
+  const chrome = makeChrome({ tabs: [tab(10, 'https://example.test/')] });
+  const contentReply = deferred();
+  const realNow = Date.now;
+  let lag = 0;
+  let deadline = 0;
+  let canceledAt = 0;
+  chrome.state.onSendMessage = (entry) => {
+    if (entry.message.type === 'bfazai-cancel') {
+      canceledAt = Date.now();
+      contentReply.resolve({ result: { text: 'visible' } });
+      return Promise.resolve(undefined);
+    }
+    deadline = entry.message.deadline_ms;
+    // From here the clock runs behind the timer, which therefore fires early.
+    setTimeout(() => {
+      lag = 20;
+    }, 10);
+    return contentReply.promise;
+  };
+  Date.now = () => realNow() - lag;
+  try {
+    await assert.rejects(dispatch(chrome, 'wait', {
+      tab_id: 10,
+      selector: '#ready',
+      timeout_ms: 60,
+    }, context()), /Timed out/);
+    assert.ok(canceledAt >= deadline, `canceled ${deadline - canceledAt} ms early`);
+  } finally {
+    Date.now = realNow;
+    contentReply.resolve(undefined);
+  }
+});
+
 test('cancelled tab mutation awaits rejection and reports an unknown outcome', async () => {
   const chrome = makeChrome({ tabs: [tab(10, 'https://example.test/')] });
   let rejectMutation;

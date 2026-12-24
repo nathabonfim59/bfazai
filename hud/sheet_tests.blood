@@ -1,0 +1,24 @@
+namespace bfazai.paint
+
+/// Puts pictures side by side on grey and writes them as one PNG, each cut to `height` pixels.
+fn sheet(path: str, cells: Vec<Canvas>, cols: u64, height: u64) needs { std.sys.Host } fails { std.sys.IoError } {
+    let w: u64 = 0
+    for c in cells { w = std.num.max(w, c.w) }
+    let rows: u64 = (cells.len() + cols - 1) / cols
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(w * cols * height * rows * 3)
+    for y in 0..height * rows {
+        for x in 0..w * cols {
+            let i: u64 = y / height * cols + x / w
+            let px: u64 = x % w
+            let py: u64 = y % height
+            let on: bool = i < cells.len() && px < cells[i].w && py < cells[i].h
+            for k in [2u64, 1, 0] {
+                let at: u64 = (py * if on { cells[i].w } else { 0 } + px) * 4
+                let a: u64 = if on { cells[i].px[at + 3].to_u64() } else { 0 }
+                let v: u64 = if on { cells[i].px[at + k].to_u64() } else { 0 }
+                out.push_byte((v + 120 * (255 - a) / 255).to_u8())
+            }
+        }
+    }
+    std.sys.Fs.write(path, bfazai.picture.png(out, w * cols, height * rows).view_of().to_vec())?
+}

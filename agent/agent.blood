@@ -36,7 +36,7 @@ pub fn missing(k: Kind) -> str needs { std.sys.Host } {
         .Codex => ("codex", "Codex"),
         .OpenCode => ("opencode", "OpenCode"),
     }
-    if std.sys.which(program, .AllowScripts) is .Some(_) { "" } else { "$name isn't installed" }
+    if find(program) is .Some(_) { "" } else { "$name isn't installed" }
 }
 
 pub fn Kind.name(k: Kind) -> str {
@@ -182,7 +182,7 @@ pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
 pub fn start(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if c.kind == .Codex { return start_codex(c)? }
     if c.kind == .OpenCode { return start_opencode(c)? }
-    let .Some(exe) = std.sys.which("claude", .AllowScripts) else { fail bfazai.Fail { msg: "find claude: not in PATH; install Claude Code and log in" } }
+    let exe: str = located("claude", "install Claude Code and log in")?
     let env: Vec<str> = clean_env()
     let secrets: Vec<str> = [c.capability.clone()]
     for k in ENV_SECRET { if std.sys.Env.var(k) is .Some(v) && v != "" { secrets.push(v) } }

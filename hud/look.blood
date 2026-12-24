@@ -1,0 +1,650 @@
+/// How the window looks: Hex's sidebar, raised panel, cards of rows and controls. Everything that
+/// can be clicked or reached with the keyboard says so where it is drawn.
+namespace bfazai.pages
+
+struct Brush {
+    c: bfazai.paint.Canvas
+    k: bfazai.theme.Theme
+    w: f64
+    h: f64
+    /// The page's panel.
+    panel: bfazai.Rect
+    /// Where drawing shows right now; clicks land nowhere else.
+    view: bfazai.Rect
+}
+
+fn box(x: f64, y: f64, w: f64, h: f64) -> bfazai.Rect { bfazai.Rect { x, y, w, h } }
+
+fn overlap(a: bfazai.Rect, b: bfazai.Rect) -> bfazai.Rect {
+    let x: f64 = a.x.max(b.x)
+    let y: f64 = a.y.max(b.y)
+    box(x, y, ((a.x + a.w).min(b.x + b.w) - x).max(0.0), ((a.y + a.h).min(b.y + b.h) - y).max(0.0))
+}
+
+fn Brush.look(mut b: Brush, r: bfazai.Rect) {
+    b.view = r
+    b.c.clip(r)
+}
+
+fn Brush.everywhere(mut b: Brush) {
+    b.view = box(0.0, 0.0, b.w, b.h)
+    b.c.unclip()
+}
+
+fn Brush.fill(mut b: Brush, r: bfazai.Rect, radius: f64, color: u32) { b.c.fill(r, radius, bfazai.paint.rgb(color)) }
+
+fn Brush.outline(mut b: Brush, r: bfazai.Rect, radius: f64, width: f64, color: u32) { b.c.outline(r, radius, width, bfazai.paint.rgb(color)) }
+
+/// A filled box with a hairline.
+fn Brush.plate(mut b: Brush, r: bfazai.Rect, radius: f64, color: u32, line: u32) {
+    b.fill(r, radius, color)
+    b.outline(r, radius, 1.0, line)
+}
+
+fn Brush.rule(mut b: Brush, x: f64, y: f64, w: f64, color: u32) { b.fill(box(x, y, w, 1.0), 0.0, color) }
+
+/// Writes a line whose middle is at `y`.
+fn Brush.write(mut b: Brush, mut t: bfazai.paint.Type, s: str, x: f64, y: f64, style: bfazai.theme.Style, color: u32) { b.c.write(mut t, s, x, y, style, bfazai.paint.rgb(color)) }
+
+/// Writes lines downwards from `y`; answers where they end.
+fn Brush.lines(mut b: Brush, mut t: bfazai.paint.Type, all: Vec<str>, x: f64, y: f64, style: bfazai.theme.Style, color: u32) -> f64 {
+    let at: f64 = y
+    for l in all {
+        b.write(mut t, l, x, at + style.line / 2.0, style, color)
+        at += style.line
+    }
+    at
+}
+
+/// Draws an icon centred on a point.
+fn Brush.icon(mut b: Brush, mut t: bfazai.paint.Type, path: str, x: f64, y: f64, size: f64, color: u32) { b.c.icon(mut t, path, x - size / 2.0, y - size / 2.0, size, bfazai.paint.rgb(color)) }
+
+/// Makes a box clickable and reachable with the keyboard, and rings it when the keyboard is there.
+fn Pages.reach(mut p: Pages, mut b: Brush, r: bfazai.Rect, radius: f64, what: Do, group: u64, moves: bool) {
+    let seen: bfazai.Rect = overlap(r, b.view)
+    if seen.w > 0.0 && seen.h > 0.0 { p.hits.push((seen, what)) }
+    p.stops.push(Stop { at: r, what, group, moves })
+    if p.ring && p.focus == .Some(what) && p.menu is .None {
+        let f: f64 = bfazai.theme.FOCUS
+        b.outline(box(r.x - f, r.y - f, r.w + 2.0 * f, r.h + 2.0 * f), radius + f, f, b.k.focus)
+    }
+}
+
+/// The groups of the keyboard, in the order of the page.
+const NAV: u64 = 0
+const HEAD: u64 = 1
+const ITEMS: u64 = 2
+const DETAIL: u64 = 3
+/// The first of the settings, one group each.
+const FIELDS: u64 = 10
+
+fn button_width(t: bfazai.paint.Type, s: str) -> f64 { (t.width(s, bfazai.theme.STRONG) + 24.0).ceil() }
+
+/// A push button, its right edge at `right`; answers where the next one to its left may end.
+fn Pages.button(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, s: str, right: f64, y: f64, color: u32, what: Do, group: u64) -> f64 {
+    let w: f64 = button_width(t, s)
+    let r: bfazai.Rect = box(right - w, y, w, bfazai.theme.BUTTON_H)
+    b.plate(r, bfazai.theme.BUTTON_R, if p.hover == .Some(what) { b.k.button_hover } else { b.k.button }, b.k.button_line)
+    b.write(mut t, s, r.x + 12.0, y + r.h / 2.0, bfazai.theme.STRONG, color)
+    p.reach(mut b, r, bfazai.theme.BUTTON_R, what, group, false)
+    r.x - 8.0
+}
+
+/// An icon that is a button, centred on a point.
+fn Pages.icon_button(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, path: str, x: f64, y: f64, what: Do, group: u64) {
+    let r: bfazai.Rect = box(x - 14.0, y - 14.0, 28.0, 28.0)
+    let over: bool = p.hover == .Some(what)
+    if over { b.fill(r, bfazai.theme.BUTTON_R, b.k.picked) }
+    b.icon(mut t, path, x, y, bfazai.theme.ICON, if over { b.k.text } else { b.k.muted })
+    p.reach(mut b, r, bfazai.theme.BUTTON_R, what, group, false)
+}
+
+/// Draws the window; `now` is wall-clock time.
+pub fn Pages.draw(mut p: Pages, w: f64, h: f64, scale: f64, mut t: bfazai.paint.Type, now: i64) -> bfazai.paint.Canvas {
+    let c: bfazai.paint.Canvas = bfazai.paint.canvas(w, h, scale)
+    p.paint(mut c, w, h, mut t, now)
+    let list: f64 = p.list_at.min(p.list_end)
+    let body: f64 = p.body_at.min(p.body_end)
+    if list != p.list_at || body != p.body_at {
+        // The page got shorter than it was scrolled.
+        p.list_at = list
+        p.body_at = body
+        p.paint(mut c, w, h, mut t, now)
+    }
+    c
+}
+
+/// Draws the part of the window that the canvas lets be drawn.
+pub fn Pages.paint(mut p: Pages, mut c: bfazai.paint.Canvas, w: f64, h: f64, mut t: bfazai.paint.Type, now: i64) {
+    p.hits.clear()
+    p.stops.clear()
+    let side: f64 = if w < bfazai.theme.RAIL_BELOW { bfazai.theme.RAIL } else { bfazai.theme.SIDEBAR }
+    let gap: f64 = bfazai.theme.GAP
+    let all: bfazai.Rect = box(0.0, 0.0, w, h)
+    let b: Brush = Brush { c: std.mem.replace(mut c, bfazai.paint.canvas(0.0, 0.0, 1.0)), k: if p.light { bfazai.theme.light() } else { bfazai.theme.dark() }, w, h, panel: box(side, gap, w - side - gap, h - 2.0 * gap), view: all }
+    b.fill(all, 0.0, b.k.ground)
+    p.sidebar(mut b, mut t, side)
+    b.plate(b.panel, bfazai.theme.CARD_R, b.k.panel, b.k.panel_line)
+    match p.tab {
+        0 => p.conversations(mut b, mut t, now),
+        1 => p.options(mut b, mut t),
+        _ => p.setup(mut b, mut t),
+    }
+    b.everywhere()
+    if p.menu is .Some(m) { p.open_menu(mut b, mut t, m) }
+    c = b.c
+}
+
+fn Pages.sidebar(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, side: f64) {
+    let thin: bool = side < 100.0
+    b.icon(mut t, bfazai.icons.MARK, if thin { side / 2.0 } else { 25.0 }, 36.0, 22.0, b.k.brand)
+    if !thin { b.write(mut t, "bfazai", 42.0, 36.0, bfazai.theme.HEADING, b.k.text) }
+    let icons: [str; 3] = [bfazai.icons.CHAT, bfazai.icons.SLIDERS, bfazai.icons.CHECKLIST]
+    for i in 0..3 {
+        let r: bfazai.Rect = box(8.0, 62.0 + i.to_f64() * (bfazai.theme.NAV_H + 2.0), side - 16.0, bfazai.theme.NAV_H)
+        let on: bool = p.tab == i
+        if on { b.fill(r, bfazai.theme.BUTTON_R, b.k.nav_on) } else if p.hover == .Some(.Tab(i)) { b.fill(r, bfazai.theme.BUTTON_R, b.k.nav_hover) }
+        let middle: f64 = r.y + r.h / 2.0
+        b.icon(mut t, icons[i], if thin { side / 2.0 } else { 24.0 }, middle, bfazai.theme.ICON, if on { b.k.accent } else { b.k.icon })
+        if !thin { b.write(mut t, TABS[i], 40.0, middle, if on { bfazai.theme.STRONG } else { bfazai.theme.ROW }, if on { b.k.text } else { b.k.muted }) }
+        p.reach(mut b, r, bfazai.theme.BUTTON_R, .Tab(i), NAV, false)
+    }
+    if thin || b.h < 260.0 { return }
+    b.rule(0.0, b.h - 57.0, side, b.k.panel_line)
+    b.write(mut t, "v${bfazai.VERSION}", 16.0, b.h - 38.0, bfazai.theme.META, b.k.muted)
+    let runs: str = "Runs on "
+    b.write(mut t, runs, 16.0, b.h - 19.0, bfazai.theme.META, b.k.muted)
+    b.write(mut t, AGENT_NAMES[std.num.min(index(AGENTS.to_vec(), agent_of(p.settings)), 2)], 16.0 + t.width(runs, bfazai.theme.META), b.h - 19.0, bfazai.theme.SPEAKER, b.k.muted)
+}
+
+/// The page's title and the line under it; answers what is left for the page.
+fn Brush.header(mut b: Brush, mut t: bfazai.paint.Type, title: str, x: f64) -> bfazai.Rect {
+    let h: f64 = bfazai.theme.HEADER
+    b.write(mut t, title, x, b.panel.y + h / 2.0, bfazai.theme.DISPLAY, b.k.text)
+    b.rule(b.panel.x + 1.0, b.panel.y + h, b.panel.w - 2.0, b.k.panel_line)
+    box(b.panel.x + 1.0, b.panel.y + h + 1.0, b.panel.w - 2.0, b.panel.h - h - 2.0)
+}
+
+/// Shows that a scrolled part goes on: it fades out at the bottom, and a thumb says where it is.
+fn Brush.more(mut b: Brush, view: bfazai.Rect, at: f64, end: f64) {
+    if end <= 0.5 { return }
+    if at < end - 0.5 { b.c.veil(box(view.x + 8.0, view.y + view.h - 24.0, view.w - 16.0, 24.0), b.k.panel) }
+    let h: f64 = (view.h * view.h / (view.h + end)).max(24.0)
+    b.fill(box(view.x + view.w - 7.0, view.y + 4.0 + (view.h - 8.0 - h) * std.f64.clamp(at / end, 0.0, 1.0), 4.0, h), 2.0, b.k.line)
+}
+
+/// A page with nothing on it yet: an icon, a heading and a line in its middle.
+fn Brush.nothing(mut b: Brush, mut t: bfazai.paint.Type, view: bfazai.Rect, icon: str, title: str, line: str) {
+    let x: f64 = view.x + view.w / 2.0
+    let text: Vec<str> = t.wrap(line, bfazai.theme.ROW, (view.w - 48.0).min(300.0))
+    let y: f64 = view.y + ((view.h - 96.0 - text.len().to_f64() * bfazai.theme.ROW.line) / 2.0).max(16.0)
+    b.plate(box((x - 20.0).floor(), y.floor(), 40.0, 40.0), bfazai.theme.CARD_R, b.k.card, b.k.line)
+    b.icon(mut t, icon, (x - 20.0).floor() + 20.0, y.floor() + 20.0, 18.0, b.k.muted)
+    b.write(mut t, title, x - t.width(title, bfazai.theme.TITLE) / 2.0, y + 64.0, bfazai.theme.TITLE, b.k.text)
+    let at: f64 = y + 90.0
+    for l in text {
+        b.write(mut t, l, x - t.width(l, bfazai.theme.ROW) / 2.0, at, bfazai.theme.ROW, b.k.muted)
+        at += bfazai.theme.ROW.line
+    }
+}
+
+// ---- conversations ----
+
+fn titled(o: bfazai.config.Old) -> str { if o.title.trim() == "" { "Untitled conversation" } else { o.title.clone() } }
+
+/// What a conversation came to, for the list.
+fn gist(o: bfazai.config.Old) -> str {
+    let i: u64 = o.lines.len()
+    while i > 0 {
+        i -= 1
+        if o.lines[i].0 == "assistant" && o.lines[i].1.trim() != "" { return o.lines[i].1.trim() }
+    }
+    steps(o)
+}
+
+fn steps(o: bfazai.config.Old) -> str {
+    let n: u64 = 0
+    for l in o.lines { if l.0 == "step" { n += 1 } }
+    if n == 0 { "No steps" } else if n == 1 { "1 step" } else { "$n steps" }
+}
+
+fn Pages.conversations(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, now: i64) {
+    let edge: f64 = bfazai.theme.EDGE
+    let x: f64 = b.panel.x + edge
+    p.narrow = b.panel.w < bfazai.theme.SPLIT_BELOW
+    if p.olds.is_empty() {
+        let view: bfazai.Rect = b.header(mut t, TABS[0], x)
+        b.nothing(mut t, view, bfazai.icons.CHAT, "No conversations yet", "Ask bfazai something and the conversation shows up here.")
+        p.note_line(mut b, mut t, x, view.y + 20.0, view.w - 2.0 * edge)
+        return
+    }
+    if !p.narrow { p.reading = false }
+    if p.narrow && p.reading {
+        let view: bfazai.Rect = b.header(mut t, TABS[0], x + 24.0)
+        p.icon_button(mut b, mut t, bfazai.icons.BACK, x + 6.0, b.panel.y + bfazai.theme.HEADER / 2.0, .Back, HEAD)
+        p.conversation(mut b, mut t, view, edge, now)
+        return
+    }
+    let view: bfazai.Rect = b.header(mut t, TABS[0], x)
+    if p.narrow {
+        p.list(mut b, mut t, view, now)
+        return
+    }
+    let w: f64 = std.f64.clamp((view.w * 0.42).floor(), 240.0, bfazai.theme.LIST_W)
+    p.list(mut b, mut t, box(view.x, view.y, w, view.h), now)
+    b.fill(box(view.x + w, view.y, 1.0, view.h), 0.0, b.k.panel_line)
+    p.conversation(mut b, mut t, box(view.x + w + 1.0, view.y, view.w - w - 1.0, view.h), 24.0, now)
+}
+
+fn Pages.list(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, view: bfazai.Rect, now: i64) {
+    let row: f64 = bfazai.theme.ITEM_H
+    let inset: f64 = if view.w < 300.0 { 8.0 } else { 14.0 }
+    p.list_view = view
+    p.list_end = (p.olds.len().to_f64() * row + 20.0 - view.h).max(0.0)
+    b.look(view)
+    for i in 0..p.olds.len() {
+        let r: bfazai.Rect = box(view.x + inset, view.y + 10.0 + i.to_f64() * row - p.list_at, view.w - 2.0 * inset, row)
+        if b.c.shows(r) {
+            let on: bool = i == p.picked && !p.narrow
+            if on { b.fill(r, bfazai.theme.BUTTON_R, b.k.picked) } else if p.hover == .Some(.Pick(i)) { b.fill(r, bfazai.theme.BUTTON_R, b.k.hover) }
+            let when: str = briefly(now - p.olds[i].updated)
+            let when_w: f64 = t.width(when, bfazai.theme.META)
+            let x: f64 = r.x + 10.0
+            let style: bfazai.theme.Style = if on { bfazai.theme.STRONG } else { bfazai.theme.ROW }
+            b.write(mut t, t.fit(titled(p.olds[i]), style, r.w - 32.0 - when_w), x, r.y + 18.0, style, b.k.text)
+            b.write(mut t, when, r.x + r.w - 10.0 - when_w, r.y + 18.0, bfazai.theme.META, b.k.muted)
+            if p.olds[i].id == p.current {
+                b.fill(box(x, r.y + 33.0, 6.0, 6.0), 3.0, b.k.ok)
+                b.write(mut t, t.fit("Current conversation", bfazai.theme.META, r.w - 32.0), x + 12.0, r.y + 36.0, bfazai.theme.META, b.k.muted)
+            } else { b.write(mut t, t.fit(gist(p.olds[i]), bfazai.theme.META, r.w - 20.0), x, r.y + 36.0, bfazai.theme.META, b.k.muted) }
+        }
+        p.reach(mut b, r, bfazai.theme.BUTTON_R - 2.0, .Pick(i), ITEMS, true)
+    }
+    b.more(view, p.list_at, p.list_end)
+    b.everywhere()
+}
+
+/// What went wrong, where there is no other place for it.
+fn Pages.note_line(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, x: f64, y: f64, w: f64) { if p.note != "" { b.write(mut t, t.fit(p.note, bfazai.theme.SMALL, w), x, y, bfazai.theme.SMALL, if p.bad { b.k.bad } else { b.k.muted }) } }
+
+fn Pages.conversation(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, view: bfazai.Rect, pad: f64, now: i64) {
+    let o: view bfazai.config.Old = p.olds[p.picked]
+    let x: f64 = view.x + pad
+    let right: f64 = view.x + view.w - bfazai.theme.EDGE
+    let w: f64 = right - x
+    let title: str = titled(o)
+    let meta: str = "${ago(now - o.updated)} · ${steps(o)}"
+    let mine: bool = o.id == p.current
+    let top: f64 = view.y + 12.0
+    let head: f64 = 60.0
+    if p.sure {
+        b.write(mut t, t.fit("Delete this conversation?", bfazai.theme.DISPLAY, w - 150.0), x, top + 12.0, bfazai.theme.DISPLAY, b.k.text)
+        b.write(mut t, t.fit(title, bfazai.theme.SMALL, w - 150.0), x, top + 34.0, bfazai.theme.SMALL, b.k.muted)
+        let next: f64 = p.button(mut b, mut t, "Delete", right, top + 8.0, b.k.bad, .Sure, DETAIL)
+        let _ = p.button(mut b, mut t, "Keep", next, top + 8.0, b.k.text, .Keep, DETAIL + 1)
+    } else {
+        b.write(mut t, t.fit(title, bfazai.theme.DISPLAY, w - if mine { 0.0 } else { 40.0 }), x, top + 12.0, bfazai.theme.DISPLAY, b.k.text)
+        if p.note != "" { p.note_line(mut b, mut t, x, top + 34.0, w - 40.0) } else { b.write(mut t, t.fit(if mine { "Current conversation · ${steps(o)}" } else { meta }, bfazai.theme.SMALL, w - 40.0), x, top + 34.0, bfazai.theme.SMALL, b.k.muted) }
+        if !mine { p.icon_button(mut b, mut t, bfazai.icons.TRASH, right - 12.0, top + 12.0, .Delete, DETAIL) }
+    }
+    let body: bfazai.Rect = box(view.x, view.y + head, view.w, view.h - head)
+    p.body_view = body
+    if p.body_at > 0.0 { b.rule(view.x, body.y - 1.0, view.w, b.k.line) }
+    b.look(body)
+    let y: f64 = body.y + 6.0 - p.body_at
+    let wide: f64 = w.min(bfazai.theme.READ_W)
+    let before: str = ""
+    for l in p.olds[p.picked].lines {
+        let step: bool = l.0 == "step"
+        if before != "" { y += if step && before == "step" { 2.0 } else { 14.0 } }
+        before = l.0.clone()
+        if step {
+            let failed: bool = l.1.ends_with("(failed)") || l.1.ends_with("(denied)")
+            let from: f64 = y
+            y = b.lines(mut t, t.wrap(l.1, bfazai.theme.SMALL, wide - 20.0), x + 20.0, y, bfazai.theme.SMALL, b.k.muted)
+            if failed { b.icon(mut t, bfazai.icons.FAILED, x + 6.0, from + 9.0, 13.0, b.k.bad) } else { b.icon(mut t, bfazai.icons.CHECK, x + 6.0, from + 9.0, 12.0, b.k.icon) }
+            continue
+        }
+        b.write(mut t, if l.0 == "user" { "You" } else { "bfazai" }, x, y + 8.0, bfazai.theme.SPEAKER, b.k.muted)
+        y = b.lines(mut t, t.wrap(l.1, bfazai.theme.BODY, wide), x, y + 18.0, bfazai.theme.BODY, b.k.text)
+    }
+    p.body_end = (y + p.body_at + 28.0 - body.y - body.h).max(0.0)
+    b.more(body, p.body_at, p.body_end)
+    b.everywhere()
+}
+
+// ---- cards ----
+
+/// What stands at the end of a row.
+enum Control { Nothing, Switch(u64), Segments(u64), Value(u64), Typing, Keys(Vec<str>) }
+
+struct Line {
+    icon: str
+    tone: u32
+    title: str
+    hint: str
+    hint_tone: u32
+    /// A second paragraph: how to fix it.
+    fix: str = ""
+    tag: str = ""
+    control: Control = .Nothing
+}
+
+fn segment(t: bfazai.paint.Type, s: str) -> f64 { (t.width(s, bfazai.theme.STRONG) + 24.0).ceil() }
+
+/// How wide a row's control is in a card this wide.
+fn Pages.control_width(p: Pages, t: bfazai.paint.Type, c: Control, card: f64) -> f64 {
+    match c {
+        .Nothing => 0.0,
+        .Switch(_) => 24.0,
+        .Segments(i) => {
+            let w: f64 = 4.0
+            for o in fields(p)[i].options { w += segment(t, o) }
+            w
+        },
+        .Value(i) => (t.width(value(fields(p)[i]), bfazai.theme.STRONG) + 24.0).min(card * 0.45).ceil(),
+        .Typing => (card * 0.5).min(280.0).floor(),
+        .Keys(all) => {
+            let w: f64 = 4.0
+            for k in all { w += key_width(t, k) + 4.0 }
+            w
+        },
+    }
+}
+
+fn key_width(t: bfazai.paint.Type, k: str) -> f64 { (t.width(k, bfazai.theme.META) + 14.0).ceil() }
+
+/// The chosen value in words.
+fn value(f: Field) -> str { if f.at < f.options.len() { f.options[f.at].clone() } else { f.other.clone() } }
+
+/// Draws a card of rows from `y`; answers where it ends.
+fn Pages.card(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, x: f64, y: f64, w: f64, rows: Vec<Line>) -> f64 {
+    let lead: f64 = bfazai.theme.EDGE + bfazai.theme.ICON_LEAD
+    let hints: Vec<Vec<str>> = []
+    let fixes: Vec<Vec<str>> = []
+    let heights: Vec<f64> = []
+    let all: f64 = 0.0
+    for r in rows {
+        let control: f64 = p.control_width(t, r.control, w)
+        let room: f64 = w - lead - bfazai.theme.EDGE - if control > 0.0 { control + 20.0 } else { 0.0 }
+        let hint: Vec<str> = if r.hint == "" { [] } else { t.wrap(r.hint, bfazai.theme.SMALL, room) }
+        let fix: Vec<str> = if r.fix == "" { [] } else { t.wrap(r.fix, bfazai.theme.SMALL, room) }
+        let n: u64 = hint.len() + fix.len()
+        let h: f64 = if n == 0 { bfazai.theme.ROW_H } else { bfazai.theme.ROW_TALL + (n - 1).to_f64() * bfazai.theme.SMALL.line + if hint.is_empty() || fix.is_empty() { 0.0 } else { 4.0 } }
+        hints.push(hint)
+        fixes.push(fix)
+        heights.push(h)
+        all += h
+    }
+    b.plate(box(x, y, w, all), bfazai.theme.CARD_R, b.k.card, b.k.line)
+    let at: f64 = y
+    for i in 0..rows.len() {
+        let r: Line = rows[i].clone()
+        let h: f64 = heights[i]
+        if i > 0 { b.rule(x + 1.0, at, w - 2.0, b.k.line) }
+        let first: f64 = at + if h == bfazai.theme.ROW_H { h / 2.0 } else { 21.0 }
+        b.icon(mut t, r.icon, x + bfazai.theme.EDGE + 8.0, first, bfazai.theme.ICON, r.tone)
+        let control: f64 = p.control_width(t, r.control, w)
+        let tag: f64 = if r.tag == "" { 0.0 } else { t.width(r.tag, bfazai.theme.SPEAKER) + 20.0 }
+        let title: str = t.fit(r.title, bfazai.theme.ROW, w - lead - bfazai.theme.EDGE - control - tag - 16.0)
+        b.write(mut t, title, x + lead, first, bfazai.theme.ROW, b.k.text)
+        if r.tag != "" {
+            let from: f64 = x + lead + t.width(title, bfazai.theme.ROW) + 8.0
+            b.plate(box(from.floor(), first - 9.0, tag - 8.0, 18.0), bfazai.theme.TAG_R, b.k.track, b.k.line)
+            b.write(mut t, r.tag, from.floor() + 6.0, first, bfazai.theme.SPEAKER, b.k.muted)
+        }
+        let next: f64 = b.lines(mut t, hints[i], x + lead, first + 11.0, bfazai.theme.SMALL, r.hint_tone)
+        if !fixes[i].is_empty() { let _ = b.lines(mut t, fixes[i], x + lead, next + if hints[i].is_empty() { 0.0 } else { 4.0 }, bfazai.theme.SMALL, b.k.text) }
+        p.control(mut b, mut t, r.control, box(x, at, w, h), control)
+        at += h
+    }
+    at
+}
+
+fn Pages.control(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, c: Control, row: bfazai.Rect, w: f64) {
+    let right: f64 = row.x + row.w - bfazai.theme.EDGE
+    let middle: f64 = (row.y + row.h / 2.0).floor()
+    match c {
+        .Nothing => {},
+        .Switch(i) => {
+            let on: bool = fields(p)[i].at == 0
+            let r: bfazai.Rect = box(right - 24.0, middle - 8.0, 24.0, 16.0)
+            b.fill(r, bfazai.theme.SMALL_R, if on { b.k.switch_on } else { b.k.switch_off })
+            b.fill(box(if on { r.x + 10.0 } else { r.x + 2.0 }, r.y + 2.0, 12.0, 12.0), bfazai.theme.TAG_R, b.k.knob)
+            let what: Do = .Set(i, if on { 1 } else { 0 })
+            // The whole row switches it; the ring goes around the switch.
+            let seen: bfazai.Rect = overlap(row, b.view)
+            if seen.h > 0.0 { p.hits.push((seen, what)) }
+            if p.hover == .Some(what) { b.outline(r, bfazai.theme.SMALL_R, 1.0, b.k.muted) }
+            if p.ring && p.focus is .Some(.Set(f, _)) && f == i { p.focus = .Some(what) }
+            p.reach(mut b, r, bfazai.theme.SMALL_R, what, FIELDS + i, true)
+        },
+        .Segments(i) => {
+            let f: Field = fields(p)[i].clone()
+            let track: bfazai.Rect = box(right - w, middle - 14.0, w, 28.0)
+            b.plate(track, bfazai.theme.BUTTON_R, b.k.track, b.k.line)
+            let at: f64 = track.x + 2.0
+            for k in 0..f.options.len() {
+                let r: bfazai.Rect = box(at, track.y + 2.0, segment(t, f.options[k]), 24.0)
+                let on: bool = k == f.at
+                if on { b.plate(r, bfazai.theme.SMALL_R, b.k.thumb, b.k.thumb_line) }
+                b.write(mut t, f.options[k], r.x + 12.0, middle, bfazai.theme.STRONG, if on || p.hover == .Some(.Set(i, k)) { b.k.text } else { b.k.muted })
+                p.reach(mut b, r, bfazai.theme.SMALL_R, .Set(i, k), FIELDS + i, true)
+                at += r.w
+            }
+        },
+        .Value(i) => {
+            // The words end at the row's edge; the button around them reaches a little past it.
+            let r: bfazai.Rect = box(right - w - 8.0, middle - 14.0, w + 16.0, 28.0)
+            if p.hover == .Some(.Open(i)) || p.menu == .Some(i) { b.fill(r, bfazai.theme.SMALL_R, b.k.picked) }
+            b.write(mut t, t.fit(value(fields(p)[i]), bfazai.theme.STRONG, w - 22.0), right - w, middle, bfazai.theme.STRONG, b.k.text)
+            b.icon(mut t, bfazai.icons.DOWN, right - 6.0, middle, 12.0, b.k.muted)
+            if p.menu == .Some(i) { p.menu_from = r }
+            p.reach(mut b, r, bfazai.theme.SMALL_R, .Open(i), FIELDS + i, true)
+        },
+        .Typing => {
+            let r: bfazai.Rect = box(right - w, middle - 14.0, w, 28.0)
+            b.fill(r, bfazai.theme.BUTTON_R, b.k.field)
+            b.outline(r, bfazai.theme.BUTTON_R, bfazai.theme.FOCUS, b.k.focus)
+            let typed: str = p.edit.clone() ?? ""
+            // A long name shows its end, where the typing is.
+            while t.width(typed, bfazai.theme.ROW) > w - 24.0 && typed != "" { typed = typed[typed.floor_char_boundary(1)..typed.len()].clone() }
+            b.write(mut t, typed, r.x + 10.0, middle, bfazai.theme.ROW, b.k.text)
+            b.fill(box(r.x + 11.0 + t.width(typed, bfazai.theme.ROW), middle - 8.0, 1.5, 16.0), 0.0, b.k.focus)
+            p.reach(mut b, r, bfazai.theme.BUTTON_R, .Still, FIELDS + MODEL, true)
+        },
+        .Keys(all) => {
+            let track: bfazai.Rect = box(right - w, middle - 13.0, w, 26.0)
+            b.plate(track, bfazai.theme.BUTTON_R, b.k.track, b.k.line)
+            let at: f64 = track.x + 4.0
+            for k in all {
+                let r: bfazai.Rect = box(at, track.y + 3.0, key_width(t, k), 20.0)
+                b.plate(r, bfazai.theme.SMALL_R, b.k.key, b.k.key_line)
+                b.write(mut t, k, r.x + 7.0, middle, bfazai.theme.META, b.k.text)
+                at += r.w + 4.0
+            }
+        },
+    }
+}
+
+fn Pages.open_menu(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, m: u64) {
+    let f: Field = fields(p)[m].clone()
+    let row: f64 = bfazai.theme.MENU_ROW
+    let names: Vec<str> = f.options.clone()
+    if m == MODEL { names.push("Other…") }
+    let w: f64 = p.menu_from.w
+    for n in names { w = w.max(t.width(n, bfazai.theme.ROW) + 52.0) }
+    w = w.min(b.panel.w - 32.0).ceil()
+    let below: f64 = b.panel.y + b.panel.h - 8.0 - p.menu_from.y - p.menu_from.h - 4.0
+    let above: f64 = p.menu_from.y - 4.0 - b.panel.y - 8.0
+    let want: f64 = (names.len().to_f64() * row + 8.0).min(bfazai.theme.MENU_MAX)
+    let up: bool = below < want && above > below
+    let h: f64 = want.min(if up { above } else { below }).max(row + 8.0)
+    let r: bfazai.Rect = box(p.menu_from.x + p.menu_from.w - w, if up { p.menu_from.y - 4.0 - h } else { p.menu_from.y + p.menu_from.h + 4.0 }, w, h)
+    p.menu_box = r
+    p.menu_end = (names.len().to_f64() * row + 8.0 - h).max(0.0)
+    if p.menu_fresh {
+        p.menu_fresh = false
+        p.menu_follow()
+    }
+    p.menu_at = std.f64.clamp(p.menu_at, 0.0, p.menu_end)
+    p.hits.push((box(0.0, 0.0, b.w, b.h), .Shut))
+    p.hits.push((r, .Still))
+    b.c.shade(r, bfazai.theme.CARD_R, bfazai.theme.MENU_SHADOW, b.k.shadow)
+    b.plate(r, bfazai.theme.CARD_R, b.k.menu, b.k.menu_line)
+    b.look(box(r.x + 4.0, r.y + 4.0, r.w - 8.0, r.h - 8.0))
+    for i in 0..names.len() {
+        let at: bfazai.Rect = box(r.x + 4.0, r.y + 4.0 + i.to_f64() * row - p.menu_at, r.w - 8.0, row)
+        let seen: bfazai.Rect = overlap(at, b.view)
+        if seen.h <= 0.0 { continue }
+        let what: Do = if m == MODEL && i + 1 == names.len() { .Edit } else { .Set(m, i) }
+        if p.hover == .Some(what) || p.ring && p.menu_on == i { b.fill(at, bfazai.theme.SMALL_R, b.k.picked) }
+        let on: bool = i == f.at
+        b.write(mut t, t.fit(names[i], bfazai.theme.ROW, at.w - 40.0), at.x + 10.0, at.y + row / 2.0, if on { bfazai.theme.STRONG } else { bfazai.theme.ROW }, b.k.text)
+        if on { b.icon(mut t, bfazai.icons.CHECK, at.x + at.w - 14.0, at.y + row / 2.0, 14.0, b.k.muted) }
+        p.hits.push((seen, what))
+    }
+    if p.menu_end > 0.5 {
+        let seen: f64 = b.view.h
+        let thumb: f64 = (seen * seen / (seen + p.menu_end)).max(20.0)
+        b.fill(box(r.x + r.w - 7.0, r.y + 4.0 + (seen - thumb) * p.menu_at / p.menu_end, 3.0, thumb), 1.5, b.k.menu_line)
+    }
+    b.everywhere()
+}
+
+// ---- settings ----
+
+/// The page's column in a view: its left edge and its width.
+fn column(view: bfazai.Rect) -> (f64, f64) {
+    let w: f64 = (view.w - 2.0 * bfazai.theme.EDGE + 2.0).min(bfazai.theme.PAGE_W)
+    (view.x + ((view.w - w) / 2.0).floor(), w)
+}
+
+fn Brush.section(mut b: Brush, mut t: bfazai.paint.Type, s: str, x: f64, y: f64) -> f64 {
+    b.write(mut t, s, x + bfazai.theme.EDGE, y + 12.0, bfazai.theme.STRONG, b.k.muted)
+    y + bfazai.theme.LABEL_H
+}
+
+/// The control a field gets: choices side by side where there is room, a menu where there is not.
+fn Pages.control_of(p: Pages, t: bfazai.paint.Type, i: u64, f: Field, card: f64) -> Control {
+    if i == MODEL && p.edit is .Some(_) { return .Typing }
+    if f.flag { return .Switch(i) }
+    if f.menu || p.control_width(t, .Segments(i), card) > card * 0.56 { .Value(i) } else { .Segments(i) }
+}
+
+fn Pages.options(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
+    let view: bfazai.Rect = b.header(mut t, TABS[1], b.panel.x + bfazai.theme.EDGE)
+    let (x, w) = column(view)
+    if p.note != "" && !p.bad {
+        let right: f64 = b.panel.x + b.panel.w - bfazai.theme.EDGE
+        let nw: f64 = t.width(p.note, bfazai.theme.SMALL)
+        b.write(mut t, p.note, right - nw, b.panel.y + bfazai.theme.HEADER / 2.0, bfazai.theme.SMALL, b.k.ok)
+        b.icon(mut t, bfazai.icons.CHECK, right - nw - 11.0, b.panel.y + bfazai.theme.HEADER / 2.0, 12.0, b.k.ok)
+    }
+    p.body_view = view
+    b.look(view)
+    let y: f64 = view.y + 12.0 - p.body_at
+    if p.bad && p.note != "" {
+        y = p.card(mut b, mut t, x, y + 4.0, w, [Line { icon: bfazai.icons.FAILED, tone: b.k.bad, title: "The change wasn't saved", hint: p.note.clone(), hint_tone: b.k.muted }]) + 12.0
+    }
+    let all: Vec<Field> = fields(p)
+    for g in GROUPS {
+        y = b.section(mut t, g.0, x, y)
+        let rows: Vec<Line> = []
+        for i in g.1..g.2 {
+            let f: Field = all[i].clone()
+            let loud: bool = i == APPROVALS && f.at == 3
+            rows.push(Line {
+                icon: f.icon.clone(), tone: if loud { b.k.warn } else { b.k.icon }, title: f.title.clone(),
+                hint: if i == MODEL && p.edit is .Some(_) { "Enter saves it, Esc keeps the old one" } else { f.hint.clone() },
+                hint_tone: if loud { b.k.warn } else { b.k.muted },
+                control: p.control_of(t, i, f, w),
+            })
+        }
+        y = p.card(mut b, mut t, x, y, w, rows) + bfazai.theme.SECTION_GAP
+    }
+    p.body_end = (y + p.body_at - view.y - view.h).max(0.0)
+    b.more(view, p.body_at, p.body_end)
+    b.everywhere()
+}
+
+// ---- setup ----
+
+/// One check of the doctor's report.
+struct Finding {
+    mark: str
+    name: str
+    said: str
+    fix: str = ""
+}
+
+/// The checks in a report, and everything else it says.
+fn findings(report: Vec<str>) -> (Vec<Finding>, str) {
+    let all: Vec<Finding> = []
+    let rest: str = ""
+    for l in report {
+        if l.len() < 8 || !l.starts_with("  ") {
+            if l.trim() != "" && !l.starts_with("bfazai doctor") { rest = if rest == "" { l.trim() } else { "$rest ${l.trim()}" } }
+            continue
+        }
+        let mark: str = l[l.floor_char_boundary(2)..l.floor_char_boundary(6)].trim()
+        if mark == "" {
+            // How to fix the check above it.
+            if !all.is_empty() {
+                let last: u64 = all.len() - 1
+                all[last].fix = "${all[last].fix} ${l.trim()}".trim()
+            }
+            continue
+        }
+        let from: u64 = l.floor_char_boundary(8)
+        let end: u64 = l.floor_char_boundary(std.num.min(22, l.len()))
+        all.push(Finding { mark, name: l[from..end].trim(), said: l[end..l.len()].trim() })
+    }
+    (all, rest)
+}
+
+/// The wheel that turns while bfazai checks, centred on a point.
+fn Brush.spinner(mut b: Brush, x: f64, y: f64, turn: u64) {
+    for i in 0..8 {
+        let a: f64 = i.to_f64() * std.f64.PI / 4.0
+        let late: u64 = (turn + 8 - i % 8) % 8
+        b.c.disc(x + 6.0 * std.f64.sin(a), y - 6.0 * std.f64.cos(a), 1.2, bfazai.paint.faint(b.k.text, 1.0 - 0.11 * late.to_f64()))
+    }
+}
+
+/// Where the wheel is while it turns, so that nothing else has to be drawn for it.
+pub fn Pages.wheel_box(p: Pages) -> bfazai.Rect { box(p.body_view.x, p.body_view.y, p.body_view.w, (90.0 - p.body_at).max(0.0)) }
+
+fn Pages.setup(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
+    let view: bfazai.Rect = b.header(mut t, TABS[2], b.panel.x + bfazai.theme.EDGE)
+    if !p.checking { let _ = p.button(mut b, mut t, "Check again", b.panel.x + b.panel.w - bfazai.theme.EDGE, b.panel.y + 14.0, b.k.text, .Check, HEAD) }
+    let (x, w) = column(view)
+    p.body_view = view
+    b.look(view)
+    let y: f64 = view.y + 16.0 - p.body_at
+    let (all, rest) = findings(p.report)
+    let broken: bool = all.is_empty() || all.any({ f => f.mark == "fail" })
+    let state: Line = if p.checking { Line { icon: "", tone: b.k.icon, title: "Checking…", hint: "What bfazai needs to work", hint_tone: b.k.muted } } else if p.report.is_empty() { Line { icon: bfazai.icons.INFO, tone: b.k.icon, title: "Not checked yet", hint: "What bfazai needs to work", hint_tone: b.k.muted } } else if all.is_empty() { Line { icon: bfazai.icons.FAILED, tone: b.k.bad, title: "The check didn't work", hint: rest, hint_tone: b.k.muted } } else { Line { icon: if broken { bfazai.icons.WARN } else { bfazai.icons.DONE }, tone: if broken { b.k.warn } else { b.k.ok }, title: if rest == "" { "Checked" } else if rest.ends_with(".") { rest[0..rest.len() - 1].clone() } else { rest }, hint: "What bfazai needs to work", hint_tone: b.k.muted } }
+    let from: f64 = y
+    y = p.card(mut b, mut t, x, y, w, [state])
+    if p.checking { b.spinner(x + bfazai.theme.EDGE + 8.0, from + 21.0, p.spin) }
+    y += bfazai.theme.SECTION_GAP
+    if !all.is_empty() {
+        y = b.section(mut t, "Checks", x, y)
+        let rows: Vec<Line> = []
+        for f in all {
+            let (icon, tone) = if f.mark == "ok" { (bfazai.icons.DONE, b.k.ok) } else if f.mark == "warn" { (bfazai.icons.WARN, b.k.warn) } else { (bfazai.icons.FAILED, b.k.bad) }
+            rows.push(Line { icon: icon.clone(), tone, title: f.name.clone(), hint: f.said.clone(), hint_tone: b.k.muted, fix: f.fix.clone(), tag: if f.mark == "warn" { "Optional" } else { "" } })
+        }
+        y = p.card(mut b, mut t, x, y, w, rows) + bfazai.theme.SECTION_GAP
+    }
+    y = b.section(mut t, "Shortcuts", x, y)
+    y = p.card(mut b, mut t, x, y, w, [
+        Line { icon: bfazai.icons.MIC, tone: b.k.icon, title: "Listen, and send", hint: "", hint_tone: b.k.muted, control: .Keys(["Mod", "Alt", "Space"]) },
+        Line { icon: bfazai.icons.KEYBOARD, tone: b.k.icon, title: "Type a request", hint: "", hint_tone: b.k.muted, control: .Keys(["Mod", "Alt", "Return"]) },
+        Line { icon: bfazai.icons.INFO, tone: b.k.icon, title: "Add them to niri", hint: "Copy the lines from packaging/niri-binds.kdl (in a package, /usr/share/doc/bfazai/niri-binds.kdl) into the binds section of your niri config.", hint_tone: b.k.muted },
+    ]) + bfazai.theme.SECTION_GAP
+    p.body_end = (y + p.body_at - view.y - view.h).max(0.0)
+    b.more(view, p.body_at, p.body_end)
+    b.everywhere()
+}

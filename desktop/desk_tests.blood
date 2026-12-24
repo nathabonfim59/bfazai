@@ -1,0 +1,142 @@
+namespace bfazai.desk
+
+/// The displayed letters of a two-row picture whose buffer rows are `rows`.
+fn turned(rows: Vec<str>, t: u32) -> str {
+    let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+    for r in rows { for i in 0..r.len() { raw.push_bytes([r.byte(i), 0, 0, 0]) } }
+    let bw: u64 = rows[0].len()
+    let img: Image = convert(raw.view_of(), bw, rows.len(), bw * 4, false, false, t)
+    let out: str = ""
+    for i in 0..img.w * img.h {
+        if i > 0 && i % img.w == 0 { out.push("/") }
+        std.text.push_char(mut out, std.text.Char(img.px.byte(i * 4).to_u32()))
+    }
+    out
+}
+
+// Each buffer is what wlroots and niri hand out for a screen that shows ABC over DEF.
+test "a capture of a turned screen is upright" {
+    let buffers: Vec<Vec<str>> = [["ABC", "DEF"], ["CF", "BE", "AD"], ["FED", "CBA"], ["DA", "EB", "FC"], ["CBA", "FED"], ["AD", "BE", "CF"], ["DEF", "ABC"], ["FC", "EB", "DA"]]
+    for t in 0..8 { assert turned(buffers[t], t.to_u32()) == "ABC/DEF" }
+}
+
+/// The compositor's side of one connection, until the other side closes it: one seat, one screen of
+/// 100 by 100 and virtual devices. Answers the states of the left button it was told, with "!" for a
+/// request to nobody.
+fn compositor(fd: i32) -> str needs { bfazai.sys.Sys } {
+    let c: bfazai.wl.Conn = bfazai.wl.over(fd)
+    let told: str = ""
+    let registry: u32 = 0
+    while c.dead == "" {
+        let _ = c.fill(1000)
+        while c.inbuf.len() >= 8 {
+            let obj: u32 = std.bytes.load_u32_le(c.inbuf.view_of(), 0)
+            let word: u32 = std.bytes.load_u32_le(c.inbuf.view_of(), 4)
+            let len: u64 = (word >> 16).to_u64()
+            if c.inbuf.len() < len { break }
+            let body: std.bytes.Bytes = std.bytes.Bytes.new()
+            body.push_bytes(c.inbuf.view_range(8, len))
+            c.inbuf.consume(len)
+            let m: bfazai.wl.Msg = bfazai.wl.Msg { obj, op: (word & 0xffff).to_u16(), body, at: 0 }
+            if obj == 0 { told.push("!") }
+            let first: u32 = m.u32()
+            if obj == bfazai.wl.DISPLAY && m.op == 0 { c.send(first, 0, bfazai.wl.args().u32(0)) }
+            if obj == bfazai.wl.DISPLAY && m.op == 1 {
+                registry = first
+                let name: u32 = 1
+                for iface in ["wl_seat", "wl_output", "zwlr_virtual_pointer_manager_v1", "zwp_virtual_keyboard_manager_v1"] {
+                    c.send(registry, 0, bfazai.wl.args().u32(name).text(iface).u32(2))
+                    name += 1
+                }
+            }
+            if obj == registry && m.op == 0 && m.text() == "wl_output" {
+                let _ = m.u32()
+                c.send(m.u32(), 1, bfazai.wl.args().u32(1).i32(100).i32(100).i32(60000))
+            }
+            if m.op == 2 && m.u32() == LEFT { told.push("${m.u32()}") }
+        }
+        let sent: bool = try { c.flush()?; true } catch { bfazai.Fail { .. } => false }
+        if !sent { break }
+    }
+    c.close()
+    told
+}
+
+/// Presses the left button in the middle of a drag.
+fn hold(mut d: Desk, fd: i32) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    connect(mut d, bfazai.wl.over(fd), 3000)?
+    d.motion(bfazai.Point { x: 10.0, y: 10.0 })?
+    d.button(LEFT, true)?
+    d.confirm()?
+}
+
+test "a drag cut short lets go of the button" {
+    provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        bfazai.sys.ignore_sigpipe()
+        for global in [false, true] {
+            let (ours, theirs) = bfazai.sys.socket_pair()?
+            let told: str = ""
+            scope {
+                let t = fork { compositor(theirs) }
+                let d: Desk = closed(global)
+                let ok: bool = try { hold(mut d, ours)?; release_held(mut d)?; true } catch { bfazai.Fail { .. } => false }
+                assert ok && d.held_buttons.is_empty() && d.let_go.is_empty()
+                d.close()
+                told = std.tasks.Task.join_ok(move t)
+            }
+            assert told == "10"
+        }
+    }
+}
+
+test "a button held by a lost session is let go of on the next" {
+    provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        bfazai.sys.ignore_sigpipe()
+        for global in [false, true] {
+            let (ours, theirs) = bfazai.sys.socket_pair()?
+            let (again, other) = bfazai.sys.socket_pair()?
+            let (last, gone) = bfazai.sys.socket_pair()?
+            bfazai.sys.close(gone)
+            let told: str = ""
+            scope {
+                let a = fork { compositor(theirs) }
+                let b = fork { compositor(other) }
+                let d: Desk = closed(global)
+                // Let go of, but nobody confirmed it before the session was lost.
+                let ok: bool = try { hold(mut d, ours)?; d.button(LEFT, false)?; true } catch { bfazai.Fail { .. } => false }
+                assert ok
+                d.conn.dead = "lost"
+                ok = try { release_over(mut d, bfazai.wl.over(last))?; true } catch { bfazai.Fail { .. } => false }
+                assert !ok && d.held_buttons == [LEFT]
+                // The pointer's screen may be gone by then.
+                d.cursor = .Some(bfazai.Point { x: 900.0, y: 10.0 })
+                ok = try { release_over(mut d, bfazai.wl.over(again))?; true } catch { bfazai.Fail { .. } => false }
+                assert ok && d.held_buttons.is_empty() && d.let_go.is_empty()
+                d.close()
+                told = "${std.tasks.Task.join_ok(move a)} ${std.tasks.Task.join_ok(move b)}"
+            }
+            assert told == "1 0"
+        }
+    }
+}
+
+test "the next action first lets go of what is still held" {
+    provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        bfazai.sys.ignore_sigpipe()
+        let (ours, theirs) = bfazai.sys.socket_pair()?
+        let told: str = ""
+        scope {
+            let t = fork { compositor(theirs) }
+            let d: Desk = closed(false)
+            d.held_buttons.push(LEFT)
+            // Without an environment it can't reach a real compositor.
+            let ok: bool = provide { std.sys.Env.Empty } {
+                try { connect(mut d, bfazai.wl.over(ours), 3000)?; d.arm()?; true } catch { bfazai.Fail { .. } => false }
+            }
+            assert ok && d.held_buttons.is_empty()
+            d.close()
+            told = std.tasks.Task.join_ok(move t)
+        }
+        assert told == "0"
+    }
+}

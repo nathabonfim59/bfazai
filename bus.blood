@@ -404,12 +404,15 @@ fn socket_path(addrs: str) -> str {
     ""
 }
 
+/// A connection over a socket that is past its greeting.
+pub fn over(fd: i32) -> Conn { Conn { fd, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() } }
+
 /// Connects to a bus by address and says hello.
 pub fn dial(addrs: str) -> Conn needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let path: str = socket_path(addrs)
     if path == "" { fail bfazai.Fail { msg: "bus: unsupported bus address ${bfazai.quote(addrs)}" } }
     let fd: i32 = bfazai.sys.unix_connect(path) catch { e => fail bfazai.Fail { msg: "bus: ${e.text()}" } }
-    let c: Conn = Conn { fd, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }
+    let c: Conn = over(fd)
     let why: str = try { hello(mut c)?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" {
         c.close()

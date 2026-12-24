@@ -230,11 +230,11 @@ fn Font.parts(f: Font, at: u64, m: [f64; 6], depth: u64, mut out: Vec<Vec<Spot>>
 
 fn signed(b: u64) -> f64 { if b >= 128 { b.to_f64() - 256.0 } else { b.to_f64() } }
 
-/// Draws a glyph at `size` pixels per em.
-pub fn Font.draw(f: Font, glyph: u64, size: f64) -> Glyph {
+/// Draws a glyph at `size` pixels per em, moved right by a part of a pixel.
+pub fn Font.draw(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph {
     let k: f64 = size / f.units
     let lines: Vec<Vec<Spot>> = []
-    f.contours(glyph, [k, 0.0, 0.0, -k, 0.0, 0.0], 0, mut lines)
+    f.contours(glyph, [k, 0.0, 0.0, -k, shift, 0.0], 0, mut lines)
     let x0: f64 = 1.0e9
     let y0: f64 = 1.0e9
     let x1: f64 = -1.0e9
@@ -347,12 +347,24 @@ fn edge(ax: f64, ay: f64, bx: f64, by: f64, mut acc: Vec<f64>, w: u64) {
 
 fn add(mut acc: Vec<f64>, at: u64, v: f64) { if at < acc.len() { acc[at] = acc[at] + v } }
 
-/// The user's sans-serif font, as fontconfig knows it, else one from the usual places.
-pub fn load() -> Option<Font> needs { bfazai.sys.Sys, std.sys.Host } {
-    let paths: Vec<str> = []
-    let asked: Option<str> = bfazai.doctor.output(["fc-match", "-f", "%{file}", "sans:fontformat=TrueType"], bfazai.tools.clean_env())
-    if asked is .Some(p) { paths.push(p.trim()) }
-    for p in ["noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Regular.ttf", "TTF/DejaVuSans.ttf", "truetype/dejavu/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "liberation/LiberationSans-Regular.ttf"] { paths.push("/usr/share/fonts/$p") }
+/// The user's fonts in the order of `theme`: sans-serif in three weights, then monospace. Inter comes
+/// first where it is installed. Empty when there is no sans-serif at all.
+pub fn load() -> Vec<Font> needs { bfazai.sys.Sys, std.sys.Host } {
+    let out: Vec<Font> = []
+    let usual: Vec<str> = []
+    for p in ["noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Regular.ttf", "TTF/DejaVuSans.ttf", "truetype/dejavu/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "liberation/LiberationSans-Regular.ttf"] { usual.push("/usr/share/fonts/$p") }
+    // One file that holds every weight can only be drawn in its first, so it is not asked for.
+    for want in ["Inter,sans:regular", "Inter,sans:medium", "Inter,sans:semibold", "monospace"] {
+        let asked: Option<str> = bfazai.doctor.output(["fc-match", "-f", "%{file}", "$want:fontformat=TrueType:variable=false"], bfazai.tools.clean_env())
+        let paths: Vec<str> = [(asked ?? "").trim()]
+        if out.is_empty() { for p in usual { paths.push(p.clone()) } }
+        let found: Option<Font> = read(paths)
+        if found is .Some(f) { out.push(f.clone()) } else if out.is_empty() { return out } else { out.push(out[0].clone()) }
+    }
+    out
+}
+
+fn read(paths: Vec<str>) -> Option<Font> needs { std.sys.Host } {
     for p in paths {
         if p == "" { continue }
         let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(p, FONT_MAX) catch { _ => continue }
