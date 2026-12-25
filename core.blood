@@ -25,7 +25,7 @@ pub fn Rect.contains(r: Rect, p: Point) -> bool {
     r.w > 0.0 && r.h > 0.0 && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h
 }
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.2.0"
 
 /// Nanoseconds in a millisecond.
 pub const MS: u64 = 1_000_000
