@@ -3,7 +3,8 @@ namespace bfazai.config
 test "present fields replace the defaults, unknown ones are ignored" {
     let s: Settings = parse(r#"{"approvals":"yolo","need_takeover":false,"continue_within":0,"new":1}"#)?
     assert s.approvals == .Yolo && !s.need_takeover && s.continue_within == 0
-    assert s.show_overlay && s.hud_edge == "top"
+    assert s.show_overlay && s.hud_edge == "top" && s.theme == ""
+    assert parse(show(parse(r#"{"theme":"light"}"#)?))?.theme == "light"
     assert show(parse(show(s))?) == show(s)
 }
 
@@ -15,6 +16,7 @@ test "bad settings are refused with the reason" {
         (r#"{"continue_within":-1}"#, "continue_within must be a number of nanoseconds, 0 or more"),
         (r#"{"model":"-x"}"#, "model \"-x\" is not a model name"),
         (r#"{"model":"a b"}"#, "model \"a b\" is not a model name"),
+        (r#"{"theme":"blue"}"#, "theme \"blue\" is not light, dark or empty"),
         (r#"{"show_overlay":1}"#, "show_overlay must be true or false"),
     ] {
         let got: str = try { show(parse(raw)?) } catch { bfazai.Fail { msg } => msg }

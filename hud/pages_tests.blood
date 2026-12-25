@@ -215,6 +215,18 @@ test "times in words" {
     assert ago(-5) == "just now" && ago(m) == "1 minute ago" && ago(119 * m) == "1 hour ago" && ago(3000 * m) == "2 days ago"
 }
 
+test "a chosen theme beats the desktop's" {
+    let p: Pages = Pages { tab: 1 }
+    for desktop in [false, true] {
+        p.light = desktop
+        p.settings.theme = ""
+        assert p.is_light() == desktop
+        assert p.act(.Set(8, 1)) is .Save && p.settings.theme == "light" && p.is_light()
+        assert p.act(.Set(8, 2)) is .Save && p.settings.theme == "dark" && !p.is_light()
+        assert p.act(.Set(8, 0)) is .Save && p.settings.theme == "" && p.is_light() == desktop
+    }
+}
+
 /// Draws the pages into PNGs when BFAZAI_WINDOW_SHEETS names a directory.
 test "every page can be drawn" {
     provide { bfazai.sys.Sys, std.sys.Host } {
@@ -258,6 +270,9 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         all.push(("conversations-empty", p.clone(), 980.0, 760.0))
         p.tab = 1
         all.push(("settings", p.clone(), 980.0, 760.0))
+        p.body_at = 10000.0
+        all.push(("settings-end", p.clone(), 980.0, 760.0))
+        p.body_at = 0.0
         p.menu = .Some(MODEL)
         p.hover = .Some(.Set(1, 2))
         p.settings.approvals = .Yolo

@@ -31,6 +31,8 @@ pub struct Settings {
     pub show_overlay: bool = true
     pub hud_edge: str = "top"
     pub speak_replies: bool = false
+    /// The window's look: "light", "dark", or "" to follow the desktop.
+    pub theme: str = ""
 }
 
 pub fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
@@ -63,6 +65,7 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.effort = text(v, "effort", s.effort)?
     s.language = text(v, "language", s.language)?
     s.hud_edge = text(v, "hud_edge", s.hud_edge)?
+    s.theme = text(v, "theme", s.theme)?
     s.approvals = parse_approvals(text(v, "approvals", "consequential")?)?
     s.need_takeover = flag(v, "need_takeover", s.need_takeover)?
     s.show_overlay = flag(v, "show_overlay", s.show_overlay)?
@@ -91,6 +94,7 @@ fn validate(s: Settings) fails { bfazai.Fail } {
     if !["", "claude", "codex", "opencode"].any({ a => a == s.agent }) { fail wrong("agent ${bfazai.quote(s.agent)} is not one of claude, codex, opencode") }
     if !["", "low", "medium", "high", "xhigh", "max"].any({ e => e == s.effort }) { fail wrong("effort ${bfazai.quote(s.effort)} is not one of low, medium, high, xhigh, max") }
     if s.hud_edge != "top" && s.hud_edge != "bottom" { fail wrong("hud_edge ${bfazai.quote(s.hud_edge)} is not top or bottom") }
+    if !["", "light", "dark"].any({ t => t == s.theme }) { fail wrong("theme ${bfazai.quote(s.theme)} is not light, dark or empty") }
     if junk(s.model, true) || s.model.starts_with("-") { fail wrong("model ${bfazai.quote(s.model)} is not a model name") }
     if junk(s.language, false) { fail wrong("language ${bfazai.quote(s.language)} contains control characters") }
 }
@@ -115,6 +119,7 @@ pub fn show(s: Settings) -> str {
     o.flag("show_overlay", s.show_overlay)
     o.text("hud_edge", s.hud_edge)
     o.flag("speak_replies", s.speak_replies)
+    o.text("theme", s.theme)
     o.end()
 }
 

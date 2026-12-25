@@ -121,7 +121,7 @@ pub fn Pages.paint(mut p: Pages, mut c: bfazai.paint.Canvas, w: f64, h: f64, mut
     let side: f64 = if w < bfazai.theme.RAIL_BELOW { bfazai.theme.RAIL } else { bfazai.theme.SIDEBAR }
     let gap: f64 = bfazai.theme.GAP
     let all: bfazai.Rect = box(0.0, 0.0, w, h)
-    let b: Brush = Brush { c: std.mem.replace(mut c, bfazai.paint.canvas(0.0, 0.0, 1.0)), k: if p.light { bfazai.theme.light() } else { bfazai.theme.dark() }, w, h, panel: box(side, gap, w - side - gap, h - 2.0 * gap), view: all }
+    let b: Brush = Brush { c: std.mem.replace(mut c, bfazai.paint.canvas(0.0, 0.0, 1.0)), k: if p.is_light() { bfazai.theme.light() } else { bfazai.theme.dark() }, w, h, panel: box(side, gap, w - side - gap, h - 2.0 * gap), view: all }
     b.fill(all, 0.0, b.k.ground)
     p.sidebar(mut b, mut t, side)
     b.plate(b.panel, bfazai.theme.CARD_R, b.k.panel, b.k.panel_line)

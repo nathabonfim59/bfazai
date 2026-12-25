@@ -66,6 +66,9 @@ settings of its own it uses fazai's, **including `"approvals": "yolo"`**. `bfaza
 With `BFAZAI_TRACE_DIR` set to a directory, the daemon writes there when each step began and ended,
 never what was said or seen.
 
+The window follows your desktop's light or dark look. **Theme** in its settings picks one for good; the
+capsule is always dark.
+
 ## Screenshots
 
 A screenshot is at most 1280 pixels on its long edge, below Claude's limits: 8000 pixels, or 3000

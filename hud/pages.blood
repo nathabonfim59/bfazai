@@ -88,6 +88,7 @@ pub struct Pages {
 }
 
 pub const TABS: [str; 3] = ["Conversations", "Settings", "Setup"]
+const THEMES: [str; 3] = ["", "light", "dark"]
 const EFFORTS: [str; 6] = ["", "low", "medium", "high", "xhigh", "max"]
 const MINUTE: u64 = 60_000_000_000
 const WINDOWS: [u64; 5] = [0, 1, 3, 10, 60]
@@ -165,11 +166,15 @@ fn fields(p: Pages) -> Vec<Field> {
         Field { title: "Follow-up window", hint: "Requests within this time continue the same conversation", icon: bfazai.icons.CLOCK, options: ["Never", "1 min", "3 min", "10 min", "1 hour"], at: within, other: if s.continue_within < MINUTE { "Under 1 min" } else { "${s.continue_within / MINUTE} min" } },
         Field { title: "Show markers and annotations", hint: "Mark where bfazai is about to click, and draw the circles and arrows it adds", icon: bfazai.icons.POINTER, options: ["On", "Off"], at: yes(s.show_overlay), flag: true },
         Field { title: "Capsule position", hint: "The edge of the screen the capsule appears on", icon: bfazai.icons.EDGE, options: ["Top", "Bottom"], at: if s.hud_edge == "bottom" { 1 } else { 0 } },
+        Field { title: "Theme", hint: "How this window looks. The capsule is always dark", icon: bfazai.icons.THEME, options: ["System", "Light", "Dark"], at: index(THEMES.to_vec(), s.theme) },
     ]
 }
 
+/// Whether the window is light: as chosen, else as the desktop is.
+pub fn Pages.is_light(p: Pages) -> bool { if p.settings.theme == "" { p.light } else { p.settings.theme == "light" } }
+
 /// The headings of the settings page and the fields under each.
-const GROUPS: [(str, u64, u64); 3] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 8)]
+const GROUPS: [(str, u64, u64); 3] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 9)]
 
 fn Pages.set(mut p: Pages, field: u64, at: u64) {
     let models: Vec<str> = p.choices()
@@ -192,6 +197,7 @@ fn Pages.set(mut p: Pages, field: u64, at: u64) {
         5 => s.continue_within = WINDOWS[at] * MINUTE,
         6 => s.show_overlay = at == 0,
         7 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
+        8 => s.theme = THEMES[at].clone(),
         _ => {},
     }
     p.settings = s
