@@ -119,7 +119,7 @@ test "the plugins that come with bfazai run at once" {
         let bad: Vec<str> = []
         for r in p.records { if r.problem != "" { bad.push("${r.id}: ${r.problem}") } }
         std.r#test.assert_eq("problems", std.text.join(bad, "; "), "")
-        assert p.records.len() == 6 && p.outside() is .None && p.list_json().contains("browser_open")
+        assert p.records.len() == 7 && p.outside() is .None && p.list_json().contains("browser_open")
         p.turn_off("canvas")?
         assert !p.tools().any({ o => o.name.starts_with("canvas") }) && refused(try p.uninstall("canvas")).contains("comes with bfazai")
         p.turn_on("canvas", "", .None)?

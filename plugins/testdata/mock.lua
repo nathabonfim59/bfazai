@@ -107,8 +107,8 @@ local function words(s)
 end
 
 -- Loads the plugin in dir and returns what drives it.
-function M.load(dir)
-  local h = { tools = {}, phrases = {}, on = {}, timers = {}, store = {}, notified = {}, calls = {}, view = nil, asked = {}, slept = 0, clock = 1000 }
+function M.load(dir, opts)
+  local h = { tools = {}, phrases = {}, on = {}, timers = {}, store = {}, notified = {}, calls = {}, view = nil, asked = {}, slept = 0, clock = 1000, offset = 0, woken = {}, aloud = {} }
   local fazai = { home = "/home/ana", os = "linux", data_dir = "/data", plugin_dir = dir, json = json }
 
   function fazai.tool(d)
@@ -152,11 +152,48 @@ function M.load(dir)
   function fazai.close(id) if h.view and h.view.id == id then h.view = nil end end
   function fazai.view() return h.view and h.view.id end
   function fazai.ask(s) h.asked[#h.asked + 1] = s return true end
-  function fazai.notify(s) assert(utf8.len(s) <= 201) h.notified[#h.notified + 1] = s end
+  function fazai.notify(s, o)
+    assert(utf8.len(s) <= 201)
+    h.notified[#h.notified + 1] = s
+    if o and o.speak and h.speech then h.aloud[#h.aloud + 1] = s end
+  end
+  function fazai.speech() if h.speech then return true end return false, "it is off" end
+  function fazai.wake(id) assert(h.on.wake) h.woken[#h.woken + 1] = id end
+  function fazai.language() return h.language or "en" end
   function fazai.sleep(s) h.slept = h.slept + s h.clock = h.clock + s end
   function fazai.log() end
 
-  local clock = { time = function() return math.floor(h.clock) end, date = os.date, clock = os.clock }
+  -- A clock h.offset seconds ahead of UTC.
+  local function days_of(y, m, d)
+    y, m = y + math.floor((m - 1) / 12), (m - 1) % 12 + 1
+    if m <= 2 then y = y - 1 end
+    local era = math.floor(y / 400)
+    local yoe = y - era * 400
+    local doy = math.floor((153 * ((m + 9) % 12) + 2) / 5) + d - 1
+    return era * 146097 + yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy - 719468
+  end
+  local function time(t)
+    if not t then return math.floor(h.clock) end
+    return days_of(t.year, t.month, t.day) * 86400 + (t.hour or 12) * 3600 + (t.min or 0) * 60 + (t.sec or 0) - h.offset
+  end
+  local function date(form, at)
+    if form ~= "*t" and form ~= "!*t" then return os.date(form, at) end
+    at = (at or time()) + (form == "*t" and h.offset or 0)
+    local days = math.floor(at / 86400)
+    local s = at - days * 86400
+    local z = days + 719468
+    local era = math.floor(z / 146097)
+    local doe = z - era * 146097
+    local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524) - math.floor(doe / 146096)) / 365)
+    local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+    local mp = math.floor((5 * doy + 2) / 153)
+    local m = mp < 10 and mp + 3 or mp - 9
+    return { year = yoe + era * 400 + (m <= 2 and 1 or 0), month = m, day = doy - math.floor((153 * mp + 2) / 5) + 1,
+      hour = math.floor(s / 3600), min = math.floor(s / 60) % 60, sec = s % 60, wday = (days + 4) % 7 + 1 }
+  end
+  local clock = { time = time, date = date, clock = os.clock }
+  h.time, h.date = time, date
+  if opts then for k, v in pairs(opts) do h[k] = v end end
   local loaded, need = {}, nil
   local function run(name) return assert(modules[dir:match("[^/]+$") .. "/" .. name .. ".lua"], name)(fazai, need, clock) end
   function need(name)
@@ -166,12 +203,13 @@ function M.load(dir)
   run("main")
 
   -- Says something: returns the answer and true, or nil and false when no phrase takes it.
-  function h.say(said)
-    local w = words(said)
-    -- What is captured keeps its accents.
-    local raw = {}
-    for x in said:gsub("[?!.,]", " "):gmatch("%S+") do raw[#raw + 1] = x end
-    if #raw ~= #w then raw = w end
+  function h.say(said, by)
+    -- What is captured is the text between two words, as it was said.
+    local w, at = {}, {}
+    for from, x, to in said:gmatch("()([%w\x80-\xFF'’]+)()") do
+      local plain = words(x)[1]
+      if plain then w[#w + 1], at[#at + 1] = plain, { from, to - 1 } end
+    end
     local function try(pattern)
       local p, caps = {}, {}
       for a, b in (pattern .. "{}"):gmatch("(.-){([%w_]*)}") do
@@ -182,7 +220,7 @@ function M.load(dir)
         if i > #p then return j > #w end
         if type(p[i]) == "table" then
           for k = j + 1, #w + 1 do
-            if go(i + 1, k) then caps[p[i][1]] = table.concat(raw, " ", j, k - 1) return true end
+            if go(i + 1, k) then caps[p[i][1]] = said:sub(at[j][1], at[k - 1][2]) return true end
           end
           return false
         end
@@ -198,7 +236,7 @@ function M.load(dir)
           if type(list) == "string" then list = { list } end
           for _, m in ipairs(list) do
             local caps = try(m)
-            if caps then return d.run(caps, said), true end
+            if caps then return d.run(caps, said, by or "user"), true end
           end
         end
       end

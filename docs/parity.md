@@ -49,7 +49,7 @@ What doesn't exist there, from the unresolved symbols:
 | Lua | yes, 5.1 with parts of newer ones | yes | yes | L | lua 8,766 |
 | Permissions, folders, secrets, settings, zip, `plugin` commands | yes | yes | yes | L | plugin 11,252 |
 | Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | yes | yes | yes | L | stage 3,578, canvas 1,478 |
-| Browser, ttb, gallery, canvas, automations, notes | yes | yes | part: their tests pass; the app itself showed two test plugins, not these | S once the rest is there: they are Lua | plugins 3,808 |
+| Browser, ttb, gallery, canvas, automations, notes, and reminders, which fazai doesn't have | yes | yes | part: their tests pass; the app itself showed two test plugins, not these | S once the rest is there: they are Lua | plugins 3,808 |
 | HTML pages (off by default) | yes, with `webkitgtk-6.0` and `gtk4-layer-shell` | yes | yes | L | webview 3,598 |
 | **Speech** (off by default) | | | | | |
 | What is said, and when | yes | yes | yes | S | speech 1,330 |
@@ -78,7 +78,8 @@ Smaller differences that are left on Linux:
 
 What was made, but not seen to work where it says:
 
-- **Linux:** the portal's file chooser, a real screen reader, two plugins' panels at once, and HTML pages with the installed package.
+- **Linux:** the portal's file chooser, a real screen reader, two plugins' panels at once, and HTML pages with the installed package. `fazai.wake` can't know whether the screen is locked, so it goes only by when a hand was last seen.
+- **Everywhere:** reminders in the running app: the panel over a full-screen app, the voice, a sleep in between, a press on **Open** by a hand, and an agent in ttb that ends.
 - **Windows:** sound, the real Hex, several monitors, Codex and OpenCode, takeover by a real hand, a click on the tray's icon by a hand, clicking and filling in the browser. After those checks the loops of our own windows, the notice of a page that hangs and how a missing copy of the settings is asked about changed, and so did what happens when a command ends its own keeper: that was only compiled for Windows.
 - **macOS:** sound by ear, `fazai-voice`, the real Hex, the real Claude, Codex and OpenCode, the bundled plugins in the running app, VoiceOver, several or finer screens, Intel, the permission questions answered by a person, and the app signed with a certificate.
 

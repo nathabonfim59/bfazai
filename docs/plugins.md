@@ -4,7 +4,7 @@ Plugins run on Linux, Windows and macOS. [parity.md](./parity.md) says what was 
 
 A plugin adds something to bfazai: tools for the agent, phrases that run right away, and screens of its own. Plugins work the same with Claude Code, Codex and OpenCode.
 
-bfazai comes with six. You can install others from a zip, or make your own, by hand or by asking for one.
+bfazai comes with seven. You can install others from a zip, or make your own, by hand or by asking for one.
 
 ## The ones that come with bfazai
 
@@ -16,6 +16,7 @@ bfazai comes with six. You can install others from a zip, or make your own, by h
 | [Canvas](#canvas) | shows a screen the agent makes for you |
 | [Automations](#automations) | runs saved steps again without the agent |
 | [Notes for apps](#notes-for-apps) | remembers how you want things done in an app |
+| [Reminders](#reminders) | reminds you at a time, or when an agent in ttb is done |
 
 They are ordinary plugins. They use the same functions and permissions as any other, so you can copy the source of one, from [`plugins/`](../plugins), as a starting point. The one exception is Browser, whose tools are part of bfazai itself.
 
@@ -124,6 +125,30 @@ Tell bfazai once how you want things done in an app or on a site.
 
 The notes go to the agent with every request, and it decides which ones apply. You can keep notes for 10 apps, 5 for each, 200 characters at most. They are preferences: a note never skips an approval. The agent can also save one when you ask it to, and you see the note first.
 
+### Reminders
+
+Tells you something later, in a small panel that stays until you put it away.
+
+| say | |
+|---|---|
+| “remind me in five minutes to call Ana” / “me lembra em cinco minutos de ligar para a Ana” | a time from now |
+| “remind me tomorrow at 9 to pay rent” / “me lembra amanhã às 9 de pagar a conta” | a time of the day |
+| “remind me every weekday at 9 to stand up” / “me lembra todo dia às 8 de tomar o remédio” | again and again, at least 5 minutes apart |
+| “tell me in 15 minutes”, “set a timer for ten minutes” / “timer de dez minutos” | only that it is time |
+| “in five minutes open example.com” / “daqui a cinco minutos abre example.com” | opens an address, or a file by its path, then |
+| “tell me when Codex is done” / “me avisa quando o Codex terminar” | waits for an agent in ttb, for a day at most |
+| “my reminders” / “meus lembretes” | the list, with their numbers |
+| “cancel reminder two”, “cancel all reminders” / “cancela o lembrete dois” | |
+| “done”, “ten more minutes” / “feito”, “mais dez minutos” | while the panel is open |
+
+- The answer repeats the time it understood. *“At 3”* is the next 3 o'clock, and *“tomorrow at 3”* is in the afternoon.
+- What the phrases can't read goes to the agent, which can set one too: also to open an app, or for when a script runs `bfazai plugin send reminders NAME`. **The agent's reminders ask you every time, in yolo mode too**, because it also reads pages and screens, which must never set one.
+- To hear them, turn on **Read reminders and plugins aloud** under **Voice**.
+- Asking for something to be opened at a time is your yes to opening it then, [if you are there](#what-turning-one-on-means). Otherwise the panel says why it wasn't opened and keeps the button.
+- **Nothing comes while bfazai isn't running or the computer sleeps.** What was missed is shown afterwards with its time, and opens nothing by itself. Let bfazai start with your computer if you rely on this.
+- bfazai can't start the agent at a time, or watch the screen, a page or a download for you.
+- The texts are kept in the plugin's store, unencrypted.
+
 ## Installing one
 
 ```
@@ -149,7 +174,8 @@ You can do all of this but the install without a terminal too: on the **Plugins*
 A plugin can do nothing outside itself unless its list says so. The list is in plain words: which sites it reaches, which commands it runs, which folders it reads or changes, which of bfazai's tools it uses. Turning it on means yes to that whole list.
 
 - What is on the list happens **without asking again**. If the list says it runs `ffmpeg -i`, it can run that at any time while it is on.
-- bfazai's own tools still ask as they do for the agent. A plugin that clicks **Send** follows your approval setting, and `run_command` asks every time. Yolo mode turns these questions off, except those about something that stays: installing a plugin, and letting one read another folder.
+- bfazai's own tools still ask as they do for the agent. A plugin that clicks **Send** follows your approval setting, and `run_command` asks every time. Yolo mode turns these questions off, except those about something that stays: installing a plugin, letting one read another folder, and a reminder that the agent sets.
+- A plugin with *“Open apps, links and files by itself at a later time”* on its list can do that without you asking just then. It only opens things: it can't click, type, run commands or start the agent. It waits until your hands were still for 3 seconds, and does nothing when nobody touched the computer for 10 minutes, when takeover can't be detected, or, on Windows and macOS, when the screen is locked. A step that would need your yes isn't done. Touching anything stops it.
 - When you touch the mouse or keyboard, or press Esc, what the plugin is doing for your request stops.
 - A plugin's tools can also ask first, and then you see what they are about to do. The text in that question comes from the plugin. The last line, with the tool's name and what it was given, comes from bfazai.
 - Every plugin that is on can see what you ask bfazai and what it answers.

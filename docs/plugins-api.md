@@ -46,6 +46,8 @@ A plugin is a folder, or a `.zip` of one, with a `plugin.json` and Lua code. The
 | `tools` | Calling these bfazai tools with `fazai.call`. `"*"` allows all of them, those of other plugins too. `plugin:notes` allows the tools of the plugin `notes`. Approvals and takeover work as for the agent. |
 | `ui` | Showing views. |
 | `html` | Showing its own HTML pages, with `ui`. The user also has to turn on *Custom HTML screens* in the settings; it is off by default. |
+| `speak` | Having `fazai.notify` read aloud, when the user turned that on. |
+| `wake` | Opening apps, links and files later, with [`fazai.wake`](#opening-something-later). |
 | `ask` | Starting a request to the agent with `fazai.ask`, after the user did something in this plugin's view. |
 
 The plugins that come with bfazai use this same file, the same permissions and the same functions as any other. The one exception is `browser`, whose tools are part of bfazai itself.
@@ -148,7 +150,7 @@ fazai.tool {
     seconds = { type = "integer", description = "Length, 1 to 10" },
   },
   title = "Making a video",           -- what the capsule shows; or function(args) return "…" end
-  approval = "always",                -- "always", "consequential" or "never" (default)
+  approval = "always",                -- "always", "lasting", "consequential" or "never" (default)
   detail = function(args) return args.prompt end, -- shown when asking; required with an approval
   run = function(args)
     return "Saved to …"               -- text for the agent, or nil, or { text = "…", image = "path.png" }
@@ -158,7 +160,7 @@ fazai.tool {
 
 - The agent sees the plugin's id with `_` for `-`, then `_`, then `name`. `name` is `a-z`, `0-9` and `_`. A name that starts with the prefix already isn't given it twice. The whole name, with the prefix, has 48 characters at most.
 - `type` is `string`, `number`, `integer`, `boolean`, `array` (of strings), or `object` (any JSON, a list too). A `string` can have `choices = { "a", "b" }`: anything else is refused. The arguments of one call may be 3 MB.
-- `approval = "always"` asks each time, as `run_command` does. `"consequential"` follows the user's approval setting.
+- `approval = "always"` asks each time, as `run_command` does. `"lasting"` does too, and also in yolo mode: for what stays or acts later. `"consequential"` follows the user's approval setting.
 - `title` can also be read aloud, when the user turned that on: one line, 60 characters at most, without anything that looks like a password, an address or a long number. Don't put private text in it; `detail` is never read aloud.
 - `error("text")` tells the agent what went wrong.
 - With `needs = "html"` the tool is listed only while HTML pages can be shown.
@@ -172,7 +174,7 @@ Something the user can say or type that runs right away, without an agent and wi
 fazai.phrase {
   match = { "next", "next one", "próximo" },
   when = "view",                      -- only while this plugin has a view open; default: always
-  run = function(captures, text)
+  run = function(captures, text, by)
     return "Done"                     -- shown in the capsule; nil shows nothing
   end,
 }
@@ -185,6 +187,7 @@ fazai.phrase {
 - The whole request has to match. Upper case, accents, punctuation and extra spaces don't matter. `{name}` stands for one or more words, kept as the user said them. `~` and `~/x` count as words, so a path can be captured.
 - **What no phrase matches goes to the agent, and uses the user's quota.** List the ways people say a thing, in each language you support, and see what matches with `bfazai plugin test`.
 - A phrase needs at least one word outside `{…}`. One that is only `{text}` is refused, since it would take every request.
+- `by` is who said it: `"user"`, `"plugin"` for `fazai.ask`, which a page the agent wrote can reach too, or `"program"` for `bfazai ctl ask`. Do what needs the user's own words only for `"user"`, and return `{ ask = text }` otherwise.
 - `language = "pt"` says which language a phrase is in, for `fazai.language()`.
 - Returning `{ ask = "…" }` hands the turn to the agent with that text.
 - Phrases with `when = "view"` win over others, and among them those of the plugin whose view was opened last, or drawn again by a tool or phrase. Otherwise, between plugins, the ones that come with bfazai win, then the order of the ids.
@@ -209,13 +212,38 @@ Text for the agent's instructions, at most 2 KB: when to use this plugin's tools
 | `message` | `{ text = "…" }` from another program on this computer, see below. What `fn` returns is the answer. |
 | `view` | `{ view = "main", kind = "key", key = "right" }`, `kind = "select"` with `index`, `kind = "press"` with `item`, `kind = "message"` with `data`, or `kind = "closed"`, see [Views](#views) |
 | `settings` | `{ key = "count" }`: the user changed this [setting](#settings). |
+| `wake` | `{ id = "…" }`: what [`fazai.wake`](#opening-something-later) asked for may run now. |
+| `wake_missed` | `{ id = "…", why = "…" }`: it didn't run, or not to its end. |
 | `html_changed` | `{ available = true }`: HTML pages can or can't be shown from now on. For plugins with the `html` permission. |
 
-Events run after the fact, with 10 seconds, and can't use `fazai.call`.
+Events run after the fact, with 10 seconds, and can't use `fazai.call`, except `wake`.
 
 ### fazai.every(seconds, fn)
 
 Runs `fn` again and again while the plugin is on, at least 1 second apart, with the rules of an event. Returning `false` stops it. It can also be called later, from a tool or an event, for example to follow a long job and update a panel. At most 8 at a time.
+
+The clock behind it stops while the computer sleeps. For a time of the day, compare `os.time()` in a short timer. A timer that fails 5 times in a row is taken away. When the plugin's process ends by itself, bfazai starts it again after a pause, and `main.lua` runs from the start.
+
+### Opening something later
+
+`fazai.call` needs a tool or a phrase, so a timer can't use it. With the permission `wake` it can ask for a moment in which it may open something:
+
+```lua
+fazai.every(15, function()
+  if os.time() >= due then fazai.wake("timesheet") return false end
+end)
+fazai.on("wake", function(e)
+  fazai.call("open_url", { url = "https://example.com/timesheet" })
+end)
+fazai.on("wake_missed", function(e) fazai.notify("Not opened: " .. e.why) end)
+```
+
+- The handler has 30 seconds and can only use `open_url`, `open_file` and `launch_app`, which `permissions.tools` has to name. What it returns is ignored: it can't start the agent.
+- bfazai waits until nothing else runs and the user's hands were still for 3 seconds. After 2 minutes it gives up. It never runs when nobody touched the computer for 10 minutes, when takeover can't be detected, or when the screen is known to be locked, which it isn't on Linux.
+- Nothing asks the user. A step that would need a yes is refused, and yolo mode counts as *consequential*.
+- When the user touches the computer it stops, and `wake_missed` says `stopped`.
+- `fazai.wake` can't be used while the plugin loads. At most 8 wait at a time. The id has 200 characters at most.
+- The store is written when an event ends, and `wake` is a later event. So save that you are about to open something before `fazai.wake`; if it is still so after a restart, it may have been opened.
 
 ### Messages from other programs
 
@@ -253,7 +281,9 @@ Unless it says otherwise, a function that fails raises an error; use `pcall` to 
 | `fazai.post(id, data)` | Sends any JSON value, 1 MB at most, to the open [HTML page](#html-pages) with that id. Without one it does nothing and raises no error: the user may have closed it a moment ago. |
 | `fazai.html()` | Whether HTML pages can be shown now: true, or false and the reason. |
 | `fazai.ask(text)` | Starts a request to the agent as if the user had said `text`. Only while handling a `key`, `select`, `press` or `message` event of this plugin's view, and only when nothing else is running; returns whether it started. A phrase of the plugin works too: that is how a button can use a tool. From `message` events, once in 10 seconds. |
-| `fazai.notify(text)` | A line in the capsule, at most 200 characters. |
+| `fazai.notify(text, opts)` | A line in the capsule, at most 200 characters. With `{ speak = true, language = "en" }` it is read aloud too, if the user turned on *Read reminders and plugins aloud*; `language` is `en` or `pt`, and is guessed when left out. Only the first sentence is read, nothing that looks like a password or a path, and not while the user talks. |
+| `fazai.speech()` | Whether that would be heard: true, or false and the reason. |
+| `fazai.wake(id)` | See [Opening something later](#opening-something-later). |
 | `fazai.sleep(seconds)` | Waits, 60 at most. |
 | `fazai.log(...)` | Writes to bfazai's log, marked with the plugin's id. |
 | `fazai.id`, `fazai.tool_name("make")` | This plugin's id, and a tool's name as the agent sees it (`video_maker_make`). |
@@ -450,6 +480,8 @@ expect 2 of 2
 | `event <name> [json]` | `turn_started`, `turn_done`, `turn_failed` or `step_done`. `say` already sends the first two for a phrase. |
 | `wait <seconds>` | Lets `fazai.every` run; time is real. |
 | `restart` | Loads the plugin again, with its store and data. |
+| `speech on`, `speech off` | Whether what the plugin says is read aloud, off at first. |
+| `away on`, `away off` | Whether nobody is at the computer, so that `fazai.wake` runs nothing; off at first. |
 | `html on`, `html off` | The setting for HTML pages, off at first. |
 | `language <code>` | The user's language. |
 | `answer yes`, `answer no` | To the next question; several words answer several. Without one the answer is no. |

@@ -46,7 +46,7 @@ test "every plugin that comes with bfazai has a good plugin.json" {
         assert "${manifest(f.1, true)?.id}/plugin.json" == f.0
         seen += 1
     }
-    assert seen == 6
+    assert seen == 7
 }
 
 test "what was agreed to covers less, never more" {

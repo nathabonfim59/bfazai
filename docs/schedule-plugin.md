@@ -1,6 +1,11 @@
 # Reminders and "tell me when"
 
-A study of 26 December 2026, on bfazai 0.3.0 (6b63452). Nothing of it is built. It asks how a plugin that comes with bfazai
+**Steps 1, 2 and 3 are built**, as the plugin [Reminders](./plugins.md#reminders). **Step 4, the agent starting by itself, is left out for safety**: a reminder
+can only show, speak and open. What follows is the study as it was written before that. What came out differently: the agent has
+no `snooze` tool, since the button and the phrase do; the agent's request as an action isn't offered, not even behind a button;
+and a panel that opens something by itself only does so with `open_url`, `open_file` and `launch_app`.
+
+A study of 26 December 2026, on bfazai 0.3.0 (6b63452). It asks how a plugin that comes with bfazai
 could do *"remind me in five minutes"*, *"tell me when Codex is done"* and *"at six, open the timesheet"*.
 
 **Answer: most of it works with today's plugin functions, if firing means a panel with buttons.** Speaking needs a small core
