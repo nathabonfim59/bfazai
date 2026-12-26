@@ -8,8 +8,8 @@ Yes, with Blood 0.0.23.
 
 - ttb, a Blood program with windows of its own and no C, released 0.2.5 for Windows and macOS on x86-64 and arm64 with it. Its checks run on GitHub's Windows and macOS machines.
 - Windows: compiled to objects on Linux, linked on a Windows machine (`scripts/windows-objects.sh` and `scripts/windows-link.ps1` in ttb). macOS: built on a Mac.
-- bfazai's code compiles to objects for both. It was not linked or run on either.
-- Calls through a COM table compile for Windows (`@indirect`). They were not run.
+- bfazai's code compiles to objects for both. The Windows program was linked and run on a real Windows Server 2025, in a development and an optimised build. Nothing was run on macOS.
+- Calls through a COM table compile for Windows (`@indirect`). They run: UI Automation, WebView2, the file dialog and the voice use them.
 
 What doesn't exist there, from the unresolved symbols:
 
@@ -27,34 +27,34 @@ What doesn't exist there, from the unresolved symbols:
 | feature | bfazai on Linux | Windows | macOS | size | fazai's lines |
 |---|---|---|---|---|---|
 | **Base** | | | | | |
-| Processes, pipes, socket, one wait for all | yes | no | no | M | winsys 3,764 |
-| Screenshots, mouse, keys, windows | yes; window list on niri, sway and through `wlr-foreign-toplevel` | no | no | L | win32 2,991, macos 2,872 |
-| Elements by name | yes | no | no | L | uia 1,608, ax 2,692 |
-| Takeover, Esc | yes | no | no | M | takeover 2,267 |
-| Agents: Claude, Codex, OpenCode | yes | no | no | M | agent 13,833 |
-| Capsule, markers, prompt, tray | yes | no | no | L | winhud 28,747 with the windows and screens, cocoa 6,355 |
-| Browser extension | yes | no | no | S | extension 8,910 |
-| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | no | no | M | |
+| Processes, pipes, socket, one wait for all | yes | yes | no | M | winsys 3,764 |
+| Screenshots, mouse, keys, windows | yes; window list on niri, sway and through `wlr-foreign-toplevel` | yes | no | L | win32 2,991, macos 2,872 |
+| Elements by name | yes | yes | no | L | uia 1,608, ax 2,692 |
+| Takeover, Esc | yes | part: made, only programs' input could be tried, which it rightly ignores | no | M | takeover 2,267 |
+| Agents: Claude, Codex, OpenCode | yes | part: Claude's command line with a stand-in; Codex and OpenCode made, not run | no | M | agent 13,833 |
+| Capsule, markers, prompt, tray | yes | yes | no | L | winhud 28,747 with the windows and screens, cocoa 6,355 |
+| Browser extension | yes | yes | no | S | extension 8,910 |
+| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | yes | no | M | |
 | **Safety** | | | | | |
-| A command can't approve, ask or use the tools | yes | no | no | M | proctree 491, ownproc 539, ipc 850 |
-| What a command leaves running is ended | yes | no | no | M | fazai-keeper |
-| Settings changed from outside are asked about | yes, at the next start | no | no | S | |
-| A command can't stand in for the browser | yes | no | no | S | |
+| A command can't approve, ask or use the tools | yes | yes | no | M | proctree 491, ownproc 539, ipc 850 |
+| What a command leaves running is ended | yes | yes | no | M | fazai-keeper |
+| Settings changed from outside are asked about | yes, at the next start | yes | no | S | |
+| A command can't stand in for the browser | yes | yes | no | S | |
 | **Windows** | | | | | |
-| Conversations, Settings, Plugins, Setup, light and dark | yes | no | no | M | |
-| Answers by keyboard | yes | no | no | S | |
-| Read the whole reply, select, copy | yes | no | no | S | |
-| Screen readers | yes, read only as in fazai | no | no | M | |
+| Conversations, Settings, Plugins, Setup, light and dark | yes | yes | no | M | |
+| Answers by keyboard | yes | yes | no | S | |
+| Read the whole reply, select, copy | yes | yes | no | S | |
+| Screen readers | yes, read only as in fazai | yes | no | M | |
 | **Plugins** | | | | | |
-| Lua | yes, 5.1 with parts of newer ones | no | no | L | lua 8,766 |
-| Permissions, folders, secrets, settings, zip, `plugin` commands | yes | no | no | L | plugin 11,252 |
-| Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | yes | no | no | L | stage 3,578, canvas 1,478 |
-| Browser, ttb, gallery, canvas, automations, notes | yes | no | no | S once the rest is there: they are Lua | plugins 3,808 |
-| HTML pages (off by default) | yes, with `webkitgtk-6.0` and `gtk4-layer-shell` | no | no | L | webview 3,598 |
+| Lua | yes, 5.1 with parts of newer ones | yes | no | L | lua 8,766 |
+| Permissions, folders, secrets, settings, zip, `plugin` commands | yes | yes | no | L | plugin 11,252 |
+| Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | yes | yes | no | L | stage 3,578, canvas 1,478 |
+| Browser, ttb, gallery, canvas, automations, notes | yes | yes | no | S once the rest is there: they are Lua | plugins 3,808 |
+| HTML pages (off by default) | yes, with `webkitgtk-6.0` and `gtk4-layer-shell` | yes | no | L | webview 3,598 |
 | **Speech** (off by default) | | | | | |
-| What is said, and when | yes | no | no | S | speech 1,330 |
-| The system's voice | yes | no | no | M | system 1,980 |
-| The local voice | yes, with `fazai-voice` installed | no | no | S | local 1,064, and `fazai-voice` in Rust |
+| What is said, and when | yes | yes | no | S | speech 1,330 |
+| The system's voice | yes | part: made, not heard, as the test machine has no sound | no | M | system 1,980 |
+| The local voice | yes, with `fazai-voice` installed | part: made, `fazai-voice` wasn't there to try | no | S | local 1,064, and `fazai-voice` in Rust |
 
 HTML pages are in `stage/`: `pages.blood` has the rules, the same for every engine, and `web.blood` with `gtk.blood` is the process that shows one, which opens GTK 4 and WebKitGTK 6 while it runs. bfazai itself still needs only libc. A test page couldn't reach the network, this computer's own ports, files, the clipboard, other windows or another address.
 
