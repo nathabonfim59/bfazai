@@ -379,7 +379,7 @@ test "talking silences the step that is being read" {
     if !std.os.linux() { return }
     provide { bfazai.sys.Sys, std.sys.Host } {
         if bfazai.keeper.stood_in() { return }
-        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-steer-aloud")?
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("steer-aloud")?
         let dir: str = t.path().clone()
         defer std.r#test.TempDir.close_quiet(move t)
         let p: std.sys.EnvPatch = bfazai.speech.alone(dir)?

@@ -1,0 +1,21 @@
+# Checks and tests on Linux, on both processors. macOS has mac.yml.
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+permissions: { contents: read }
+concurrency: { group: "ci-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix: { on: [ubuntu-24.04, ubuntu-24.04-arm] }
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/blood.sh fontconfig fonts-dejavu-core
+      - run: blood pkg fetch
+      - run: blood check
+      - run: python3 scripts/bundle.py --check
+      - run: blood test

@@ -25,7 +25,8 @@ pub const ENOTDIR: i32 = 20
 const EISDIR: i32 = 21
 const EINVAL: i32 = 22
 
-fn arm() -> bool { std.os.host_arch_raw() is .Some(a) && a == .Aarch64 }
+/// The processor is an ARM one.
+pub fn arm() -> bool { std.os.host_arch_raw() is .Some(a) && a == .Aarch64 }
 
 /// These two differ between the architectures.
 fn o_directory() -> i32 { if std.os.macos() { M_FOLDER } else if arm() { 0x4000 } else { 0x10000 } }

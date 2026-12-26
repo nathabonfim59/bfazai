@@ -2,6 +2,7 @@
 # Makes bfazai.app from a built program, and with --zip an archive of it. It needs the Command Line Tools
 # and never opens or installs the app.
 #   scripts/macos/app.sh bin/bfazai dist [--zip]
+# The archive's name says which processor the program is for: arm64 or x86_64.
 # The signature is an ad-hoc one unless BFAZAI_SIGN_IDENTITY names a certificate. With an ad-hoc one macOS
 # asks for the permissions again after each new version.
 set -euo pipefail
@@ -32,4 +33,7 @@ xattr -cr "$app"
 codesign --force --options runtime --timestamp=none --sign "${BFAZAI_SIGN_IDENTITY:--}" "$app"
 codesign --verify --strict --deep "$app"
 echo "$app"
-if [ "$zip" = --zip ]; then ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$app" "$out/bfazai-$ver-macos-arm64.zip"; echo "$out/bfazai-$ver-macos-arm64.zip"; fi
+if [ "$zip" = --zip ]; then
+  name=bfazai-$ver-macos-$(lipo -archs "$program").zip
+  ditto -c -k --norsrc --noextattr --noqtn --noacl --keepParent "$app" "$out/$name"; echo "$out/$name"
+fi
