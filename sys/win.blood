@@ -4,6 +4,8 @@ namespace bfazai.sys
 
 const SOCKET_ERROR: u32 = 0xffff_ffff
 const NO_HANDLE: u64 = 0xffff_ffff_ffff_ffff
+/// Stands for this thread's window messages among descriptors.
+pub const MESSAGES: i32 = -2
 /// What a killed program ends with.
 const KILLED: u32 = 0xc000_0009
 
@@ -76,8 +78,10 @@ fn w_wait(mut fds: Vec<PollFd>, ms: i32) -> i32 needs { Sys } {
         let socks: Vec<u64> = []
         let which: Vec<u64> = []
         let others: Vec<u64> = []
+        let told: Option<u64> = .None
         for i in 0..fds.len() {
             fds[i].revents = 0
+            if fds[i].fd == MESSAGES { told = .Some(i) }
             if fds[i].fd < 0 { continue }
             if w_socket(fds[i].fd) {
                 socks.push(fds[i].fd.to_u64())
@@ -93,11 +97,16 @@ fn w_wait(mut fds: Vec<PollFd>, ms: i32) -> i32 needs { Sys } {
                 fds[i].revents = w_ready(fds[i].fd, fds[i].events)
                 if fds[i].revents != 0 { ready += 1 }
             }
+            if told is .Some(i) && Sys.u_await(0, [0], 0, 0x4ff, 4) == 0 {
+                fds[i].revents = POLLIN
+                ready += 1
+            }
             let now: u64 = Sys.w_ticks()
             let left: u64 = if ready > 0 { 0 } else { end.saturating_sub(now) }
-            let nap: u64 = if others.is_empty() { std.num.min(left, 0x7fff_0000) } else { std.num.min(left, step) }
+            // Messages and sockets can't be waited for together either.
+            let nap: u64 = if others.is_empty() && (told is .None || which.is_empty()) { std.num.min(left, 0x7fff_0000) } else { std.num.min(left, step) }
             step = std.num.min(step * 2, 16u64)
-            if which.is_empty() { if nap > 0 { Sys.w_sleep(nap.to_u32()) } } else {
+            if which.is_empty() { if nap > 0 { if told is .Some(_) { let _ = Sys.u_await(0, [0], nap.to_u32(), 0x4ff, 4) } else { Sys.w_sleep(nap.to_u32()) } } } else {
                 let n: u64 = socks.len()
                 let got: u32 = Sys.w_poll(mut socks.items.slice_mut(0, n), which.len().to_u32(), nap.to_i32())
                 if got != SOCKET_ERROR && got > 0 { for k in 0..which.len() {

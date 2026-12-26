@@ -15,6 +15,10 @@ pub fn none() -> Clip { Clip { left: std.bytes.Bytes.new() } }
 
 pub fn Clip.put(mut c: Clip, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
     if text == "" { return }
+    if std.os.windows() {
+        if !bfazai.sys.copy_text(text) { c.problem = "Couldn't copy to the clipboard" }
+        return
+    }
     // A copy that is still on its way is out of date.
     if c.child is .Some(old) {
         let last: bfazai.sys.Child = old

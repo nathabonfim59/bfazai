@@ -213,19 +213,25 @@ fn Room.mode(r: Room) -> str { if r.scene is .Some(s) { s.view.mode.clone() } el
 // ---- surfaces ----
 
 /// The screen it is on, or the one it is likely to get.
-fn Room.screen(r: Room) -> bfazai.Rect {
+fn Room.screen(r: Room) -> bfazai.Rect needs { bfazai.sys.Sys } {
+    if std.os.windows() {
+        // There a screen is told in pixels.
+        let (o, by) = (r.conn.home_of(r.surface), r.conn.dots(r.surface))
+        return boxed(0.0, 0.0, o.w.to_f64() / by, o.h.to_f64() / by)
+    }
     for o in r.outputs { if o.obj == r.on && o.rect.w > 0.0 { return o.rect } }
     for o in r.outputs { if o.rect.w > 0.0 { return o.rect } }
     boxed(0.0, 0.0, 1280.0, 800.0)
 }
 
-fn Room.scale(r: Room) -> i32 {
+fn Room.scale(r: Room) -> f64 needs { bfazai.sys.Sys } {
+    if std.os.windows() { return r.conn.dots(r.surface) }
     let s: f64 = 1.0
     for o in r.outputs { if o.obj == r.on || r.on == 0 { s = s.max(o.scale) } }
-    std.num.clamp(s.ceil().to_i32(), 1, 4)
+    s.ceil().min(4.0)
 }
 
-fn Room.first_size(mut r: Room) {
+fn Room.first_size(mut r: Room) needs { bfazai.sys.Sys } {
     let o: bfazai.Rect = r.screen()
     match r.mode() {
         "fullscreen" => {
@@ -360,10 +366,10 @@ fn Room.step_in(mut r: Room, mut s: Scene, now: u64) needs { bfazai.sys.Sys, std
         let k: bfazai.typing.Key = r.keys.press(code)
         if !r.keys.commands() { s.key(k, true, now) }
     }
-    let scale: i32 = r.scale()
+    let scale: f64 = r.scale()
     s.set_light(r.scheme.light)
     s.tallest = r.screen().h * 0.45
-    s.resize(r.w, r.h, scale.to_f64())
+    s.resize(r.w, r.h, scale)
     s.arrange(r.letters, now)
     s.tick(now)
     if s.view.mode == "panel" && s.h != r.told_h {
@@ -382,7 +388,7 @@ fn Room.step_in(mut r: Room, mut s: Scene, now: u64) needs { bfazai.sys.Sys, std
         }
         let changed: bfazai.paint.Area = s.paint(mut c, mut r.letters, now)
         if !changed.is_empty() {
-            r.conn.send(r.surface, 8, bfazai.wl.args().i32(scale))
+            r.conn.send(r.surface, 8, bfazai.wl.scale_args(scale))
             r.shelf.show(mut r.conn, r.shm, r.surface, c, changed)?
         }
         r.shown = .Some(c)

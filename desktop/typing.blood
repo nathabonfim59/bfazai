@@ -47,7 +47,20 @@ pub fn keyboard(cedilla: bool) -> Keyboard {
             code = 0
         }
     }
-    Keyboard { keys: Map.new(), symbols, numbered, cedilla }
+    let k: Keyboard = Keyboard { keys: Map.new(), symbols, numbered, cedilla }
+    if std.os.target() is .Windows { k.usual() }
+    k
+}
+
+/// The keys that type nothing and the letters, for shortcuts. Windows itself makes the rest into text.
+fn Keyboard.usual(mut k: Keyboard) {
+    let codes: Vec<u32> = [1, 14, 15, 28, 96, 102, 103, 104, 105, 106, 107, 108, 109, 111]
+    let names: Vec<str> = ["Escape", "BackSpace", "Tab", "Return", "KP_Enter", "Home", "Up", "Prior", "Left", "Right", "End", "Down", "Next", "Delete"]
+    for i in 0..codes.len() { k.keys.insert(codes[i], [[names[i].clone()]]) }
+    k.keys.insert(15, [["Tab", "ISO_Left_Tab"]])
+    for row in [(16u32, "qwertyuiop"), (30, "asdfghjkl"), (44, "zxcvbnm")] {
+        for i in 0..row.1.len() { k.keys.insert(row.0 + i.to_u32(), [[row.1[i..i + 1].clone()]]) }
+    }
 }
 
 fn between(s: str, open: str, close: str) -> str {
@@ -225,6 +238,9 @@ fn Keyboard.join(k: Keyboard, a: Accent, c: str) -> str {
 
 /// What pressing a key means.
 pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
+    if code >= bfazai.wl.TEXT_KEY {
+        return if k.commands() { .Nothing } else { .Text(std.text.from_scalar(code - bfazai.wl.TEXT_KEY)) }
+    }
     let name: str = k.symbol(code)
     let control: bool = k.mods & CONTROL != 0
     match name {

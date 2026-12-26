@@ -120,10 +120,11 @@ fn Window.global(mut w: Window, name: u32, iface: str, version: u32) {
     }
 }
 
-fn Window.scale(w: Window) -> i32 {
+fn Window.scale(w: Window) -> f64 needs { bfazai.sys.Sys } {
+    if std.os.windows() { return w.conn.dots(w.surface) }
     let s: i32 = 1
     for o in w.outputs.keys_view() { s = std.num.max(s, w.outputs.lookup(o) ?? 1) }
-    std.num.clamp(s, 1, 4)
+    std.num.clamp(s, 1, 4).to_f64()
 }
 
 fn Window.do(mut w: Window, j: bfazai.pages.Job) {
@@ -318,7 +319,7 @@ fn Window.show(mut w: Window) {
 }
 
 fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
-    let s: i32 = w.scale()
+    let s: f64 = w.scale()
     let now: i64 = std.sys.Clock.wall().ns
     let part: Option<bfazai.paint.Canvas> = if w.dirty { .None } else { std.mem.replace(mut w.shown, .None) }
     let c: bfazai.paint.Canvas = part ?? bfazai.paint.canvas(0.0, 0.0, 1.0)
@@ -326,7 +327,7 @@ fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bf
     if w.dirty {
         w.pages.date(now)
         w.pages.light = w.scheme.light
-        c = w.pages.draw(w.w, w.h, s.to_f64(), mut w.letters, now)
+        c = w.pages.draw(w.w, w.h, s, mut w.letters, now)
         changed = c.whole()
     } else {
         for r in w.spots { changed = changed.join(c.pixels(r)) }
@@ -337,7 +338,7 @@ fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bf
     w.spots.clear()
     w.dirty = false
     if !changed.is_empty() {
-        w.conn.send(w.surface, 8, bfazai.wl.args().i32(s))
+        w.conn.send(w.surface, 8, bfazai.wl.scale_args(s))
         w.shelf.show(mut w.conn, w.shm, w.surface, c, changed)?
     }
     w.shown = .Some(c)
@@ -578,6 +579,10 @@ fn Window.again_wanted(mut w: Window, x: bfazai.single.Wanted) needs { bfazai.sy
     if x.page != "" && x.page != "window" && tab_of(x.page) is .Some(t) && t != w.pages.tab {
         w.do(w.pages.go(t))
         w.dirty = true
+    }
+    if std.os.windows() {
+        w.conn.come_forward(w.surface)
+        return
     }
     if x.token != "" && w.activation != 0 { w.conn.send(w.activation, 2, bfazai.wl.args().text(x.token).u32(w.surface)) }
     // Without that word some compositors only mark it as urgent, but the user's own tools may.

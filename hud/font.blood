@@ -351,6 +351,15 @@ fn add(mut acc: Vec<f64>, at: u64, v: f64) { if at < acc.len() { acc[at] = acc[a
 /// first where it is installed. Empty when there is no sans-serif at all.
 pub fn load() -> Vec<Font> needs { bfazai.sys.Sys, std.sys.Host } {
     let out: Vec<Font> = []
+    if std.os.windows() {
+        let dir: str = "${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\Fonts"
+        // Segoe has no weight between the first and the third.
+        for files in [["segoeui.ttf", "arial.ttf"], ["seguisb.ttf", "segoeuib.ttf"], ["seguisb.ttf", "segoeuib.ttf"], ["consola.ttf", "cour.ttf"]] {
+            let found: Option<Font> = read(["$dir\\${files[0]}", "$dir\\${files[1]}"])
+            if found is .Some(f) { out.push(f.clone()) } else if out.is_empty() { return out } else { out.push(out[0].clone()) }
+        }
+        return out
+    }
     let usual: Vec<str> = []
     for p in ["noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Regular.ttf", "TTF/DejaVuSans.ttf", "truetype/dejavu/DejaVuSans.ttf", "dejavu-sans-fonts/DejaVuSans.ttf", "liberation/LiberationSans-Regular.ttf"] { usual.push("/usr/share/fonts/$p") }
     // One file that holds every weight can only be drawn in its first, so it is not asked for.

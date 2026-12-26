@@ -1,0 +1,407 @@
+/// Our own windows on Windows, for `desktop/glass.blood`: some with a frame, and see-through ones that
+/// lie over everything. Everywhere else these do nothing. The first of it is from ttb.
+namespace bfazai.sys
+
+/// Numbers a window keeps: the size of its picture, the least size it may have, whether it was closed.
+const KEPT_SIZE: i32 = 0
+const KEPT_LEAST: i32 = 8
+const KEPT_CLOSED: i32 = 16
+const USERDATA: i32 = -21
+/// Only wakes the loop, which then looks at everything.
+const WAKE: u32 = 0x8010
+/// The tray's own message, and the same once more in the queue.
+const TRAY: u32 = 0x8001
+pub const TOLD_TRAY: u32 = 0x8002
+
+/// One message from the queue.
+@derive(Copy)
+pub struct Told {
+    pub win: u64
+    pub what: u32
+    pub w: u64
+    pub l: u64
+    raw: [u64; 6]
+}
+
+/// What Windows tells a window directly, also while the user drags its edge and nobody reads the queue.
+@c_fn("bfazai_window")
+pub fn window_told(win: u64, what: u32, w: u64, l: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .Windows {
+        match what {
+            // WM_CLOSE.
+            16 => {
+                let _ = Sys.u_set_long(win, KEPT_CLOSED, 1)
+                let _ = Sys.u_post(win, WAKE, 0, 0)
+                return 0
+            },
+            // A new size, the keyboard coming or going, other settings or monitors.
+            5 | 7 | 8 | 26 | 0x7e => { let _ = Sys.u_post(win, WAKE, what.to_u64(), 0) },
+            0x8001 => {
+                let _ = Sys.u_post(win, TOLD_TRAY, w, l)
+                return 0
+            },
+            // WM_ERASEBKGND: everything is painted anyway.
+            20 => return 1,
+            // WM_MOUSEACTIVATE: a click on what lies over the desktop takes the keyboard from nobody.
+            0x21 => if Sys.u_get_long(win, -20) & 0x0800_0000 != 0 { return 3 },
+            // WM_GETMINMAXINFO: the least size is the fourth pair of numbers.
+            36 => {
+                let least: u64 = Sys.u_get_long(win, KEPT_LEAST)
+                if least != 0 {
+                    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+                    b.push_u64_le(least)
+                    let _ = Sys.u_poke(l + 24, b.view_of(), 8)
+                }
+                return 0
+            },
+            // WM_DPICHANGED: the size it should have now.
+            0x02e0 => {
+                let r: Vec<u32> = [0, 0, 0, 0]
+                let _ = Sys.u_peek32(mut r.items.slice_mut(0, 4), l, 16)
+                let b: Box = box_of(r, 0)
+                let _ = Sys.u_set_pos(win, 0, b.x, b.y, b.w, b.h, 0x14)
+                return 0
+            },
+            15 => {
+                let ps: Vec<u64> = std.Vec.filled(10, 0u64)
+                let to: u64 = Sys.u_begin_paint(win, mut ps.items.slice_mut(0, 10))
+                blit(win, to)
+                let _ = Sys.u_end_paint(win, ps)
+                return 0
+            },
+            _ => {},
+        }
+        return Sys.u_default(win, what, w, l)
+    }
+    0
+} }
+
+/// Copies the picture into the window; what is wider or lower than it gets the color of its edge.
+fn blit(win: u64, to: u64) needs { Sys } { if std.os.target() is .Windows {
+    let from: u64 = Sys.u_get_long(win, USERDATA)
+    if from == 0 { return }
+    let size: u64 = Sys.u_get_long(win, KEPT_SIZE)
+    let (w, h) = ((size & 0xffff_ffff).to_i32(), (size >> 32).to_i32())
+    let (cw, ch) = client_size(win)
+    let _ = Sys.u_blit(to, 0, 0, w, h, from, 0, 0, 0x00cc_0020)
+    if cw > w { let _ = Sys.u_stretch(to, w, 0, cw - w, ch, from, 1, 1, 1, 1, 0x00cc_0020) }
+    if ch > h { let _ = Sys.u_stretch(to, 0, h, cw, ch - h, from, 1, 1, 1, 1, 0x00cc_0020) }
+} }
+
+/// The size of what is inside the frame.
+pub fn client_size(win: u64) -> (i32, i32) needs { Sys } {
+    if std.os.target() is .Windows {
+        let r: Vec<u32> = [0, 0, 0, 0]
+        let _ = Sys.u_client_rect(win, mut r.items.slice_mut(0, 4))
+        return (r[2].to_i32(), r[3].to_i32())
+    }
+    (0, 0)
+}
+
+const FRAMED: u32 = 0x00cf_0000
+
+/// A window that isn't shown yet: with a frame, or one that lies over everything, takes no keyboard and
+/// is on no taskbar. 0 when this session has no desktop.
+pub fn new_window(framed: bool, title: str, at: Box) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        let me: u64 = Sys.u_module(0)
+        let name: Vec<u16> = wide(if framed { "bfazai.window" } else { "bfazai.glass" })
+        let n: u64 = name.len()
+        let where: u64 = Sys.w_address16(mut name.items.slice_mut(0, n), NUL, 0)
+        // Redrawn when its size changes, room for three numbers, our icon and the arrow.
+        let c: Vec<u64> = [80 | (3u64 << 32), Sys.window_cb().raw(), 24u64 << 32, me, Sys.u_icon(me, 1), Sys.u_cursor(0, 32512), 0, 0, where, 0]
+        // The second time it is there already.
+        let _ = Sys.u_class(c)
+        return Sys.u_create(if framed { 0 } else { 0x0808_0088u32 }, name, wide(title), if framed { FRAMED } else { 0x8000_0000u32 }, at.x, at.y, at.w, at.h, 0, 0, me, 0)
+    }
+    0
+}
+
+pub fn destroy_window(win: u64) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_destroy(win) } }
+
+pub fn title_window(win: u64, title: str) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_say_title(win, wide(title)) } }
+
+/// Whether the user closed it since the last time this was asked.
+pub fn window_closed(win: u64) -> bool needs { Sys } {
+    if std.os.target() is .Windows { return Sys.u_get_long(win, KEPT_CLOSED) != 0 && Sys.u_set_long(win, KEPT_CLOSED, 0) != 0 }
+    false
+}
+
+/// The outside of a framed window for an inside of this size.
+fn framed_size(w: i32, h: i32, dpi: u32) -> (i32, i32) needs { Sys } {
+    if std.os.target() is .Windows {
+        let r: Vec<u32> = [0, 0, w.to_u32(), h.to_u32()]
+        let _ = Sys.u_around(mut r.items.slice_mut(0, 4), FRAMED, 0, 0, dpi)
+        let b: Box = box_of(r, 0)
+        return (b.w, b.h)
+    }
+    (w, h)
+}
+
+pub fn least_size(win: u64, w: i32, h: i32, dpi: u32) needs { Sys } { if std.os.target() is .Windows {
+    let (ow, oh) = framed_size(w, h, dpi)
+    let _ = Sys.u_set_long(win, KEPT_LEAST, ow.to_u64() | (oh.to_u64() << 32))
+} }
+
+/// Shows a framed window in the middle of a part of the screen, no larger than that, and in front.
+pub fn show_framed(win: u64, w: i32, h: i32, dpi: u32, within: Box) needs { Sys } { if std.os.target() is .Windows {
+    let (ow, oh) = framed_size(w, h, dpi)
+    ow = std.num.min(ow, within.w)
+    oh = std.num.min(oh, within.h)
+    let _ = Sys.u_set_pos(win, 0, within.x + (within.w - ow) / 2, within.y + (within.h - oh) / 2, ow, oh, 0x14)
+    let _ = Sys.u_show(win, 1)
+    take_front(win)
+} }
+
+/// Brings one of our windows to the front with the keyboard.
+pub fn take_front(win: u64) needs { Sys } { if std.os.target() is .Windows {
+    if Sys.u_iconic(win) != 0 { let _ = Sys.u_show(win, 9) }
+    if Sys.u_to_front(win) != 0 && Sys.u_front() == win { return }
+    // Only the program that gave the last input may; a movement by nothing is one.
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    mouse_event(mut b, 0, 0, 0, 1)
+    let _ = give(b)
+    let _ = Sys.u_to_front(win)
+} }
+
+/// Gives the keyboard back to another program's window, if that is still there.
+pub fn give_front(win: u64) needs { Sys } { if std.os.target() is .Windows { if win != 0 && Sys.u_is_window(win) != 0 { let _ = Sys.u_to_front(win) } } }
+
+/// Whether a window over everything may have the keyboard, and whether clicks go through it.
+pub fn glass_takes(win: u64, keys: bool, clicks: bool) needs { Sys } { if std.os.target() is .Windows {
+    let _ = Sys.u_set_long(win, -20, 0x0008_0088u64 | (if keys { 0 } else { 0x0800_0000u64 }) | (if clicks { 0 } else { 0x20u64 }))
+} }
+
+/// The dark or the light title bar.
+pub fn dress_window(win: u64, dark: bool) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dwm_set(win, 20, [if dark { 1 } else { 0 }], 4) } }
+
+/// Lets the user drag a window by what is under the pointer.
+pub fn drag_window(win: u64) needs { Sys } { if std.os.target() is .Windows {
+    let _ = Sys.u_release_capture()
+    let _ = Sys.u_post(win, 0xa1, 2, 0)
+} }
+
+pub fn hold_pointer(win: u64, on: bool) needs { Sys } { if std.os.target() is .Windows { if on { let _ = Sys.u_capture(win) } else { let _ = Sys.u_release_capture() } } }
+
+/// Has Windows say when the pointer leaves.
+pub fn watch_leaving(win: u64) needs { Sys } { if std.os.target() is .Windows {
+    let how: Vec<u64> = [24 | (2u64 << 32), win, 0]
+    let _ = Sys.u_track(mut how.items.slice_mut(0, 3))
+} }
+
+// ---- pictures ----
+
+/// A picture in Windows' own memory: its context, the bitmap, and where its pixels are.
+@derive(Copy)
+pub struct Sheet {
+    dc: u64 = 0
+    bitmap: u64 = 0
+    at: u64 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+}
+
+pub fn new_sheet(w: i32, h: i32) -> Sheet needs { Sys } {
+    let s: Sheet = Sheet { w, h }
+    if std.os.target() is .Windows {
+        s.dc = Sys.u_new_dc(0)
+        let head: Vec<u32> = [40, w.to_u32(), 0xffff_ffff - h.to_u32() + 1, 1 | (32u32 << 16), 0, 0, 0, 0, 0, 0, 0]
+        let bits: Vec<u64> = [0]
+        s.bitmap = Sys.u_new_dib(s.dc, head, 0, mut bits.items.slice_mut(0, 1), 0, 0)
+        s.at = bits[0]
+        if s.bitmap != 0 { let _ = Sys.u_select(s.dc, s.bitmap) }
+    }
+    s
+}
+
+pub fn drop_sheet(s: Sheet) needs { Sys } { if std.os.target() is .Windows { if s.dc != 0 {
+    let _ = Sys.u_drop_dc(s.dc)
+    if s.bitmap != 0 { let _ = Sys.u_delete(s.bitmap) }
+} } }
+
+/// Fills some rows of a sheet from memory that was mapped, rows packed.
+pub fn fill_sheet(s: Sheet, from: u64, first: i32, end: i32) needs { Sys } { if std.os.target() is .Windows { if s.at != 0 && from != 0 && end > first {
+    let _ = Sys.u_gdi_flush()
+    let row: u64 = s.w.to_u64() * 4
+    let _ = Sys.u_copy(s.at + first.to_u64() * row, from + first.to_u64() * row, (end - first).to_u64() * row)
+} } }
+
+/// Shows a sheet inside a framed window, which keeps using it.
+pub fn show_sheet(win: u64, s: Sheet) needs { Sys } { if std.os.target() is .Windows {
+    let _ = Sys.u_set_long(win, USERDATA, s.dc)
+    let _ = Sys.u_set_long(win, KEPT_SIZE, s.w.to_u64() | (s.h.to_u64() << 32))
+    let dc: u64 = Sys.u_get_dc(win)
+    blit(win, dc)
+    let _ = Sys.u_release_dc(win, dc)
+} }
+
+/// Shows `w` by `h` of a sheet as a window over everything, each pixel as see-through as it is.
+pub fn show_glass(win: u64, s: Sheet, w: i32, h: i32, x: i32, y: i32) needs { Sys } { if std.os.target() is .Windows {
+    // Drawn over what is there, with the pixels' own opacity.
+    let _ = Sys.u_layered(win, 0, [signed32(x.to_i64()), signed32(y.to_i64())], [w.to_u32(), h.to_u32()], s.dc, [0, 0], 0, [0x01ff_0000], 2)
+    // On top again, without taking the keyboard.
+    let _ = Sys.u_set_pos(win, 0xffff_ffff_ffff_ffff, 0, 0, 0, 0, 0x53)
+} }
+
+/// Waits until what was changed is on the screen.
+pub fn settle_screen() needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dwm_flush() } }
+
+// ---- monitors ----
+
+/// Where a monitor is, without the taskbar, and how many dots an inch has there.
+@derive(Copy)
+pub struct Room {
+    pub all: Box
+    pub free: Box
+    pub dpi: u32
+}
+
+fn room_of(m: u64) -> Room needs { Sys } {
+    let r: Room = Room { all: Box {}, free: Box {}, dpi: 96 }
+    if std.os.target() is .Windows {
+        let info: Vec<u32> = std.Vec.filled(26, 0u32)
+        info[0] = 104
+        if Sys.u_monitor_info(m, mut info.items.slice_mut(0, 26)) == 0 { return r }
+        r.all = box_of(info, 1)
+        r.free = box_of(info, 5)
+        let x: Vec<u32> = [96]
+        let y: Vec<u32> = [96]
+        if Sys.u_monitor_dpi(m, 0, mut x.items.slice_mut(0, 1), mut y.items.slice_mut(0, 1)) == 0 { r.dpi = std.num.clamp(x[0], 96u32, 384u32) }
+    }
+    r
+}
+
+/// The monitor a part of the screen is on.
+pub fn room_at(at: Box) -> Room needs { Sys } {
+    if std.os.target() is .Windows { return room_of(Sys.u_monitor_at(signed32((at.x + at.w / 2).to_i64()).to_u64() | (signed32((at.y + at.h / 2).to_i64()).to_u64() << 32), 2)) }
+    Room { all: Box {}, free: Box {}, dpi: 96 }
+}
+
+pub fn room_with(win: u64) -> Room needs { Sys } {
+    if std.os.target() is .Windows { return room_of(Sys.u_monitor(win, 1)) }
+    Room { all: Box {}, free: Box {}, dpi: 96 }
+}
+
+// ---- messages and keys ----
+
+pub fn next_told() -> Option<Told> needs { Sys } {
+    if std.os.target() is .Windows {
+        let m: Vec<u64> = std.Vec.filled(6, 0u64)
+        if Sys.u_peek_message(mut m.items.slice_mut(0, 6), 0, 0, 0, 1) == 0 { return .None }
+        return .Some(Told { win: m[0], what: (m[1] & 0xffff_ffff).to_u32(), w: m[2], l: m[3], raw: [m[0], m[1], m[2], m[3], m[4], m[5]] })
+    }
+    .None
+}
+
+/// Leaves a message to Windows.
+pub fn hand_on(t: Told) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dispatch([t.raw[0], t.raw[1], t.raw[2], t.raw[3], t.raw[4], t.raw[5]]) } }
+
+/// Has a key come back as characters, through accents and input methods.
+pub fn as_text(t: Told) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_translate([t.raw[0], t.raw[1], t.raw[2], t.raw[3], t.raw[4], t.raw[5]]) } }
+
+/// Whether a key is down as of the last message.
+pub fn key_down(vk: u32) -> bool needs { Sys } {
+    if std.os.target() is .Windows { return Sys.u_key_state(vk.to_i32()) < 0 }
+    false
+}
+
+/// The key of Linux for one of Windows, 0 for none: `windows_key` the other way round.
+pub fn linux_key(vk: u32) -> u32 {
+    // Either Shift, Control and Alt.
+    if vk >= 0x10 && vk <= 0x12 { return [42u32, 29, 56][(vk - 0x10).to_u64()] }
+    for code in 1u32..127 { if windows_key(code).to_u32() == vk { return code } }
+    0
+}
+
+// ---- what the user prefers ----
+
+fn preference(key: str, name: str, usual: u32) -> u32 needs { Sys } {
+    if std.os.target() is .Windows {
+        let v: Vec<u32> = [usual]
+        let n: Vec<u32> = [4]
+        if Sys.u_registry(0xffff_ffff_8000_0001, wide(key), wide(name), 0x10, 0, mut v.items.slice_mut(0, 1), mut n.items.slice_mut(0, 1)) == 0 { return v[0] }
+    }
+    usual
+}
+
+/// Whether programs are to be light, as Windows has it when nothing was chosen.
+pub fn wants_light() -> bool needs { Sys } { preference("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 1) != 0 }
+
+/// Whether windows may move and fade.
+pub fn wants_motion() -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let v: Vec<u32> = [1]
+        let _ = Sys.u_wish(0x1042, 0, mut v.items.slice_mut(0, 1), 0)
+        return v[0] != 0
+    }
+    true
+}
+
+// ---- the clipboard ----
+
+/// Puts words on the clipboard.
+pub fn copy_text(s: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        for u in wide(s.replace("\r\n", "\n").replace("\n", "\r\n")) { b.push_u16_le(u) }
+        let h: u64 = Sys.u_alloc(2, b.len())
+        if h == 0 { return false }
+        let _ = Sys.u_poke(Sys.u_lock(h), b.view_of(), b.len())
+        let _ = Sys.u_unlock(h)
+        // Another program may have it open right now.
+        for _ in 0..10 {
+            if Sys.u_open_clip(0) != 0 {
+                let _ = Sys.u_empty_clip()
+                let ok: bool = Sys.u_set_clip(13, h) != 0
+                let _ = Sys.u_close_clip()
+                if !ok { let _ = Sys.u_free(h) }
+                return ok
+            }
+            Sys.w_sleep(5)
+        }
+        let _ = Sys.u_free(h)
+    }
+    false
+}
+
+// ---- memory that is handed around ----
+
+fn w_shared(len: u64) -> Option<i32> needs { Sys } {
+    if std.os.target() is .Windows {
+        let h: u64 = Sys.u_section(NO_HANDLE, 0, 4, (len >> 32).to_u32(), (len & 0xffff_ffff).to_u32(), 0)
+        if h != 0 { return .Some(h.to_i32()) }
+    }
+    .None
+}
+
+/// Where shared memory is for this program, 0 when it can't be had. It stays until `unmap`, even when the
+/// descriptor is closed.
+pub fn map_shared(fd: i32) -> u64 needs { Sys } {
+    if std.os.target() is .Windows { return Sys.u_view(w_handle(fd), 6, 0, 0, 0) }
+    0
+}
+
+pub fn unmap_shared(at: u64) needs { Sys } { if std.os.target() is .Windows { if at != 0 { let _ = Sys.u_unview(at) } } }
+
+fn w_share_in(fd: i32, bytes: [u8], at: u64) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let v: u64 = map_shared(fd)
+        if v == 0 { return false }
+        let _ = Sys.u_poke(v + at, bytes, bytes.len())
+        unmap_shared(v)
+        return true
+    }
+    false
+}
+
+fn w_share_out(fd: i32, len: u64) -> Option<std.bytes.Bytes> needs { Sys } {
+    if std.os.target() is .Windows {
+        let v: u64 = map_shared(fd)
+        if v == 0 { return .None }
+        let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
+        let _ = Sys.u_peek8(mut out.slice_mut(0, len), v, len)
+        unmap_shared(v)
+        return .Some(move out)
+    }
+    .None
+}

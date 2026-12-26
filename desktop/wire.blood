@@ -72,14 +72,17 @@ pub struct Conn {
     pub dead: str
     /// Descriptors that came with events, oldest first.
     fds: Vec<i32>
+    /// Stands in for the compositor on Windows.
+    g: Glass
 }
 
 pub fn over(fd: i32) -> Conn {
-    Conn { fd, next: 2, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), dead: "", fds: [] }
+    Conn { fd, next: 2, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new(), dead: "", fds: [], g: no_glass() }
 }
 
 /// Connects to `$WAYLAND_DISPLAY`.
 pub fn dial() -> Conn needs { bfazai.sys.Sys, std.sys.Env } fails { bfazai.Fail } {
+    if std.os.target() is .Windows { return glass()? }
     let name: str = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
     let dir: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     if name == "" || (!name.starts_with("/") && dir == "") {
@@ -102,7 +105,7 @@ pub fn Conn.take_fd(mut c: Conn) -> i32 { if c.fds.is_empty() { -1 } else { c.fd
 pub fn Conn.close(mut c: Conn) needs { bfazai.sys.Sys } {
     for fd in c.fds { bfazai.sys.close(fd) }
     c.fds.clear()
-    bfazai.sys.close(c.fd)
+    if c.g.on { c.shatter() } else { bfazai.sys.close(c.fd) }
     c.fd = -1
     if c.dead == "" { c.dead = "closed" }
 }
@@ -127,6 +130,11 @@ pub fn Conn.send(mut c: Conn, obj: u32, op: u16, a: Args) {
 /// Sends what is queued, waiting up to two seconds for a slow compositor.
 pub fn Conn.flush(mut c: Conn) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     c.check()?
+    if c.g.on {
+        c.obey()
+        c.check()?
+        return
+    }
     while c.out.len() > 0 {
         let sent: u64 = match bfazai.sys.write_some(c.fd, c.out.view_of()) {
             .Some(n) => n,
@@ -148,6 +156,10 @@ pub fn Conn.flush(mut c: Conn) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
 /// Sends a request that carries a descriptor. The caller still owns `fd`.
 pub fn Conn.send_fd(mut c: Conn, obj: u32, op: u16, a: Args, fd: i32) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     c.flush()?
+    if c.g.on {
+        c.pool(a, fd)
+        return
+    }
     let m: std.bytes.Bytes = std.bytes.Bytes.new()
     put_header(mut m, obj, op, 8 + a.b.len())
     m.push_bytes(a.b.view_of())
@@ -176,6 +188,13 @@ pub fn Conn.check(c: Conn) fails { bfazai.Fail } {
 
 /// Reads what the compositor sent, waiting up to `timeout_ms`. Answers whether anything came.
 pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { bfazai.sys.Sys } {
+    if c.g.on {
+        if !c.hear() && timeout_ms > 0 {
+            let _ = bfazai.sys.wait_one(c.fd, bfazai.sys.POLLIN, timeout_ms)
+            let _ = c.hear()
+        }
+        return c.inbuf.len() > 0
+    }
     if c.fd < 0 || !bfazai.sys.wait_one(c.fd, bfazai.sys.POLLIN, timeout_ms) { return false }
     match bfazai.sys.recv_fds(c.fd, mut c.inbuf, 65536, mut c.fds) {
         .Data(_) => true,

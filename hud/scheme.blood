@@ -25,6 +25,11 @@ pub fn none() -> Scheme { Scheme { c: bfazai.bus.Conn { fd: -1, dead: "none", in
 
 /// Connects and asks, without waiting.
 pub fn open() -> Scheme needs { bfazai.sys.Sys, std.sys.Env } {
+    if std.os.windows() {
+        let s: Scheme = none()
+        s.light = bfazai.sys.wants_light()
+        return s
+    }
     let addr: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
     if addr == "" { addr = "unix:path=${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/run/user/${bfazai.sys.my_uid()}"}/bus" }
     let path: str = bfazai.bus.socket_path(addr)
@@ -59,6 +64,10 @@ pub fn Scheme.watch(s: Scheme, mut fds: Vec<bfazai.sys.PollFd>) {
 
 /// Reads what is there; true when the preference became known or changed.
 pub fn Scheme.pump(mut s: Scheme) -> bool needs { bfazai.sys.Sys } {
+    if std.os.windows() {
+        let was: bool = std.mem.replace(mut s.light, bfazai.sys.wants_light())
+        return was != s.light
+    }
     if s.c.fd < 0 { return false }
     let known: bool = s.known
     let light: bool = s.light

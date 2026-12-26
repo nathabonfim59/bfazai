@@ -1,0 +1,719 @@
+/// The other end of `wire.blood` on Windows, where there is no compositor: carries out the requests the
+/// capsule, the views and the window make, on windows of our own, and answers with the same events. One
+/// thread, no socket: requests are carried out when they are flushed, and messages read when it is asked
+/// what came. It knows only what those three use.
+///
+/// Sizes and places of a surface are in its own units, `dots` pixels each.
+namespace bfazai.wl
+
+/// Added to a character, for a key that types it.
+pub const TEXT_KEY: u32 = 0x0100_0000
+/// What a scale is sent in: parts of 120, as Windows has scales between whole numbers.
+const PARTS: f64 = 120.0
+
+const TOP: u32 = 1
+const BOTTOM: u32 = 2
+const LEFT: u32 = 4
+const RIGHT: u32 = 8
+
+/// Distances from the edges of a screen; also a size, from the top and the left.
+@derive(Copy)
+struct Edges {
+    top: f64 = 0.0
+    right: f64 = 0.0
+    bottom: f64 = 0.0
+    left: f64 = 0.0
+}
+
+struct Pane {
+    obj: u32
+    /// Its layer or frame, and its toplevel.
+    role: u32 = 0
+    top: u32 = 0
+    win: u64 = 0
+    framed: bool = false
+    home: bfazai.sys.Room
+    scale: f64 = 0.0
+    sheet: bfazai.sys.Sheet = bfazai.sys.Sheet {}
+    /// The picture that comes with the next commit.
+    buffer: u32 = 0
+    from: i32 = 0
+    to: i32 = 0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    anchor: u32 = 0
+    margin: Edges = Edges {}
+    over_bars: bool = false
+    clicks: bool = true
+    keys: bool = false
+    /// The same, as the window has it.
+    has_clicks: bool = true
+    has_keys: bool = false
+    least: Edges = Edges {}
+    told_w: i32 = -1
+    told_h: i32 = -1
+    told_scale: f64 = 0.0
+    shown: bool = false
+}
+
+@derive(Copy)
+struct Picture {
+    obj: u32
+    at: u64
+    w: i32
+    h: i32
+}
+
+struct Shown {
+    name: u32
+    obj: u32
+    monitor: bfazai.sys.Monitor
+}
+
+struct Glass {
+    on: bool = false
+    registry: u32 = 0
+    /// What each number stands for.
+    kinds: Map<u32, str>
+    panes: Vec<Pane> = []
+    pictures: Vec<Picture> = []
+    /// Where a pool's memory is.
+    pools: Map<u32, u64>
+    /// The regions, and whether there is anything in them.
+    regions: Map<u32, bool>
+    screens: Vec<Shown> = []
+    names: u32 = 100
+    pointer: u32 = 0
+    keyboard: u32 = 0
+    /// The surface under the pointer, and the one with the keyboard.
+    over: u32 = 0
+    focus: u32 = 0
+    serial: u32 = 0
+    mods: u32 = 0
+    /// The keys that are down, and what was said about each.
+    down: Map<u32, u32>
+    /// The key whose character comes next, and the first half of one.
+    vk: u32 = 0
+    half: u32 = 0
+    /// Who had the keyboard before one of ours took it.
+    before: u64 = 0
+    /// Something changed since the screen was last waited for.
+    changed: bool = false
+}
+
+fn no_glass() -> Glass { Glass { kinds: Map.new(), pools: Map.new(), regions: Map.new(), down: Map.new() } }
+
+fn glass() -> Conn needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if !bfazai.sys.at_desk() { fail bfazai.Fail { msg: "this session has no desktop" } }
+    let c: Conn = over(bfazai.sys.MESSAGES)
+    c.g.on = true
+    c
+}
+
+fn Conn.tell(mut c: Conn, obj: u32, op: u16, a: Args) {
+    put_header(mut c.inbuf, obj, op, 8 + a.b.len())
+    c.inbuf.push_bytes(a.b.view_of())
+}
+
+fn Conn.count(mut c: Conn) -> u32 {
+    c.g.serial += 1
+    c.g.serial
+}
+
+fn Conn.pane_at(c: Conn, obj: u32) -> Option<u64> {
+    if obj == 0 { return .None }
+    c.g.panes.find_index { p => p.obj == obj || p.role == obj || p.top == obj }
+}
+
+fn Conn.pane_with(c: Conn, win: u64) -> Option<u64> {
+    if win == 0 { return .None }
+    c.g.panes.find_index { p => p.win == win }
+}
+
+/// The screen the user is at.
+fn here() -> bfazai.sys.Room needs { bfazai.sys.Sys } {
+    let front: u64 = bfazai.sys.front_window()
+    if front != 0 { return bfazai.sys.room_with(front) }
+    let at: (i32, i32) = bfazai.sys.pointer_at() ?? (0, 0)
+    bfazai.sys.room_at(bfazai.sys.Box { x: at.0, y: at.1 })
+}
+
+/// How many pixels a unit is where a surface is, or for 0 where the user is.
+pub fn Conn.dots(c: Conn, surface: u32) -> f64 needs { bfazai.sys.Sys } {
+    let .Some(i) = c.pane_at(surface) else { return here().dpi.to_f64() / 96.0 }
+    let home: bfazai.sys.Room = if c.g.panes[i].framed && c.g.panes[i].shown { bfazai.sys.room_with(c.g.panes[i].win) } else { c.g.panes[i].home }
+    home.dpi.to_f64() / 96.0
+}
+
+/// The monitor a surface is on, or for 0 where the user is.
+pub fn Conn.home_of(c: Conn, surface: u32) -> bfazai.sys.Box needs { bfazai.sys.Sys } {
+    let .Some(i) = c.pane_at(surface) else { return here().all }
+    c.g.panes[i].home.all
+}
+
+/// The argument of `set_buffer_scale`.
+pub fn scale_args(s: f64) -> Args { if std.os.target() is .Windows { args().i32((s * PARTS).round().to_i32()) } else { args().i32(s.to_i32()) } }
+
+/// Brings a surface's window to the front.
+pub fn Conn.come_forward(mut c: Conn, surface: u32) needs { bfazai.sys.Sys } { if c.pane_at(surface) is .Some(i) { bfazai.sys.take_front(c.g.panes[i].win) } }
+
+// ---- requests ----
+
+/// Carries out what is queued.
+fn Conn.obey(mut c: Conn) needs { bfazai.sys.Sys } {
+    while c.out.len() >= 8 {
+        let obj: u32 = std.bytes.load_u32_le(c.out.view_of(), 0)
+        let word: u32 = std.bytes.load_u32_le(c.out.view_of(), 4)
+        let len: u64 = (word >> 16).to_u64()
+        let body: std.bytes.Bytes = std.bytes.Bytes.new()
+        body.push_bytes(c.out.view_range(8, len))
+        c.out.consume(len)
+        c.asked(Msg { obj, op: (word & 0xffff).to_u16(), body, at: 0 })
+    }
+}
+
+fn Conn.global(mut c: Conn, name: u32, iface: str, version: u32) {
+    let to: u32 = c.g.registry
+    c.tell(to, 0, args().u32(name).text(iface).u32(version))
+}
+
+fn Conn.asked(mut c: Conn, move m: Msg) needs { bfazai.sys.Sys } {
+    if m.obj == DISPLAY {
+        let id: u32 = m.u32()
+        if m.op == 0 {
+            if c.g.changed {
+                bfazai.sys.settle_screen()
+                c.g.changed = false
+            }
+            c.tell(id, 0, args().u32(0))
+            return
+        }
+        c.g.registry = id
+        c.g.kinds.insert(id, "wl_registry")
+        let all: Vec<str> = ["wl_compositor", "wl_shm", "zwlr_layer_shell_v1", "xdg_wm_base", "wl_seat"]
+        for i in 0..all.len() { c.global(i.to_u32() + 1, all[i], 4) }
+        c.look_at_screens()
+        return
+    }
+    let kind: str = c.g.kinds.lookup(m.obj) ?? return
+    match kind {
+        "wl_registry" => c.bound(mut m),
+        "wl_compositor" => {
+            let id: u32 = m.u32()
+            if m.op == 0 {
+                c.g.kinds.insert(id, "wl_surface")
+                let home: bfazai.sys.Room = here()
+                c.g.panes.push(Pane { obj: id, home })
+            } else {
+                c.g.kinds.insert(id, "wl_region")
+                c.g.regions.insert(id, false)
+            }
+        },
+        "wl_region" => if m.op == 1 { c.g.regions.insert(m.obj, true) } else {
+            let _ = c.g.regions.remove(m.obj)
+            let _ = c.g.kinds.remove(m.obj)
+        },
+        "wl_shm_pool" => if m.op == 0 {
+            let id: u32 = m.u32()
+            let _ = m.u32()
+            let at: u64 = c.g.pools.lookup(m.obj) ?? 0
+            c.g.kinds.insert(id, "wl_buffer")
+            c.g.pictures.push(Picture { obj: id, at, w: m.i32(), h: m.i32() })
+        } else {
+            let _ = c.g.pools.remove(m.obj)
+            let _ = c.g.kinds.remove(m.obj)
+        },
+        "wl_buffer" => {
+            for p in c.g.pictures { if p.obj == m.obj { bfazai.sys.unmap_shared(p.at) } }
+            c.g.pictures.retain { p => p.obj != m.obj }
+            let _ = c.g.kinds.remove(m.obj)
+        },
+        "wl_surface" => c.surface_asked(mut m),
+        "zwlr_layer_shell_v1" => {
+            let id: u32 = m.u32()
+            let surface: u32 = m.u32()
+            let screen: u32 = m.u32()
+            let .Some(i) = c.pane_at(surface) else { return }
+            c.g.kinds.insert(id, "layer")
+            c.g.panes[i].role = id
+            for s in c.g.screens { if s.obj == screen { c.g.panes[i].home = bfazai.sys.room_at(s.monitor.at) } }
+        },
+        "xdg_wm_base" => if m.op == 2 {
+            let id: u32 = m.u32()
+            let .Some(i) = c.pane_at(m.u32()) else { return }
+            c.g.kinds.insert(id, "frame")
+            c.g.panes[i].role = id
+            c.g.panes[i].framed = true
+        },
+        "wl_seat" => {
+            let id: u32 = m.u32()
+            if m.op == 0 { c.g.pointer = id }
+            if m.op == 1 { c.g.keyboard = id }
+        },
+        "layer" => c.layer_asked(mut m),
+        "frame" => if m.op == 1 {
+            let id: u32 = m.u32()
+            let .Some(i) = c.pane_at(m.obj) else { return }
+            c.g.kinds.insert(id, "top")
+            c.g.panes[i].top = id
+        },
+        "top" => c.top_asked(mut m),
+        _ => {},
+    }
+}
+
+fn Conn.bound(mut c: Conn, mut m: Msg) {
+    let name: u32 = m.u32()
+    let iface: str = m.text()
+    let _ = m.u32()
+    let id: u32 = m.u32()
+    c.g.kinds.insert(id, iface.clone())
+    if iface == "wl_seat" { c.tell(id, 0, args().u32(3)) }
+    if iface != "wl_output" { return }
+    for i in 0..c.g.screens.len() {
+        if c.g.screens[i].name != name { continue }
+        c.g.screens[i].obj = id
+        let at: bfazai.sys.Box = c.g.screens[i].monitor.at
+        let called: str = c.g.screens[i].monitor.name.clone()
+        c.tell(id, 0, args().i32(at.x).i32(at.y).i32(0).i32(0).i32(0).text("").text("").i32(0))
+        c.tell(id, 1, args().u32(1).i32(at.w).i32(at.h).i32(60000))
+        // The desktop is counted in pixels; `dots` tells how large things should be.
+        c.tell(id, 3, args().i32(1))
+        c.tell(id, 4, args().text(called))
+        c.tell(id, 2, args())
+    }
+}
+
+/// Tells of monitors that came or went.
+fn Conn.look_at_screens(mut c: Conn) needs { bfazai.sys.Sys } {
+    let all: Vec<bfazai.sys.Monitor> = bfazai.sys.monitors()
+    let old: Vec<Shown> = std.mem.take(mut c.g.screens)
+    let to: u32 = c.g.registry
+    for s in old {
+        if all.any({ m => m.name == s.monitor.name && m.at == s.monitor.at }) { c.g.screens.push(s.clone()) } else { c.tell(to, 1, args().u32(s.name)) }
+    }
+    for m in all {
+        if c.g.screens.any({ s => s.monitor.name == m.name }) { continue }
+        c.g.names += 1
+        let name: u32 = c.g.names
+        c.g.screens.push(Shown { name, obj: 0, monitor: m.clone() })
+        c.global(name, "wl_output", 4)
+    }
+}
+
+fn Conn.surface_asked(mut c: Conn, mut m: Msg) needs { bfazai.sys.Sys } {
+    let .Some(i) = c.pane_at(m.obj) else { return }
+    match m.op {
+        0 => c.drop_pane(i),
+        1 => {
+            c.g.panes[i].buffer = m.u32()
+            c.g.panes[i].from = 0
+            c.g.panes[i].to = 0
+        },
+        5 => {
+            let area: u32 = m.u32()
+            c.g.panes[i].clicks = area == 0 || (c.g.regions.lookup(area) ?? true)
+        },
+        6 => c.commit(i),
+        8 => c.g.panes[i].scale = m.i32().to_f64() / PARTS,
+        9 => {
+            let _ = m.i32()
+            let y: i32 = m.i32()
+            let _ = m.i32()
+            c.g.panes[i].from = y
+            c.g.panes[i].to = y + m.i32()
+        },
+        _ => {},
+    }
+}
+
+fn Conn.layer_asked(mut c: Conn, mut m: Msg) needs { bfazai.sys.Sys } {
+    let .Some(i) = c.pane_at(m.obj) else { return }
+    match m.op {
+        0 => {
+            c.g.panes[i].w = m.u32().to_f64()
+            c.g.panes[i].h = m.u32().to_f64()
+        },
+        1 => c.g.panes[i].anchor = m.u32(),
+        2 => c.g.panes[i].over_bars = m.i32() < 0,
+        3 => {
+            let (top, right): (f64, f64) = (m.i32().to_f64(), m.i32().to_f64())
+            c.g.panes[i].margin = Edges { top, right, bottom: m.i32().to_f64(), left: m.i32().to_f64() }
+        },
+        4 => c.g.panes[i].keys = m.u32() != 0,
+        7 => c.drop_window(i),
+        _ => {},
+    }
+}
+
+fn Conn.top_asked(mut c: Conn, mut m: Msg) needs { bfazai.sys.Sys } {
+    let .Some(i) = c.pane_at(m.obj) else { return }
+    if m.op != 0 { c.open_framed(i) }
+    let win: u64 = c.g.panes[i].win
+    match m.op {
+        0 => c.drop_window(i),
+        2 => bfazai.sys.title_window(win, m.text()),
+        5 => bfazai.sys.drag_window(win),
+        8 => c.g.panes[i].least = Edges { left: m.i32().to_f64(), top: m.i32().to_f64() },
+        _ => {},
+    }
+}
+
+fn Conn.drop_window(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
+    let win: u64 = c.g.panes[i].win
+    if win == 0 { return }
+    let surface: u32 = c.g.panes[i].obj
+    if c.g.over == surface { c.g.over = 0 }
+    if c.g.focus == surface { c.g.focus = 0 }
+    c.g.panes[i].win = 0
+    c.g.panes[i].shown = false
+    let had: bool = bfazai.sys.front_window() == win
+    // Before it goes: Windows would pick somebody itself.
+    if had && !c.g.panes[i].framed { bfazai.sys.give_front(c.g.before) }
+    bfazai.sys.destroy_window(win)
+    bfazai.sys.drop_sheet(c.g.panes[i].sheet)
+    c.g.panes[i].sheet = bfazai.sys.Sheet {}
+    c.g.changed = true
+}
+
+fn Conn.drop_pane(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
+    c.drop_window(i)
+    let p: (u32, u32, u32) = (c.g.panes[i].obj, c.g.panes[i].role, c.g.panes[i].top)
+    for id in [p.0, p.1, p.2] { let _ = c.g.kinds.remove(id) }
+    c.g.panes.retain { x => x.obj != p.0 }
+}
+
+fn Conn.open_framed(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
+    if c.g.panes[i].win != 0 { return }
+    c.g.panes[i].win = bfazai.sys.new_window(true, "bfazai", c.g.panes[i].home.free)
+    bfazai.sys.dress_window(c.g.panes[i].win, !bfazai.sys.wants_light())
+    if c.g.panes[i].win == 0 { c.dead = "Windows refused a window" }
+}
+
+/// Where a layer goes, in pixels.
+fn place(p: view Pane, scale: f64) -> bfazai.sys.Box {
+    let r: bfazai.sys.Box = if p.over_bars { p.home.all } else { p.home.free }
+    let m: Edges = p.margin
+    let w: i32 = if p.w > 0.0 { (p.w * scale).ceil().to_i32() } else { r.w }
+    let h: i32 = if p.h > 0.0 { (p.h * scale).ceil().to_i32() } else { r.h }
+    let side: u32 = p.anchor & (LEFT | RIGHT)
+    let end: u32 = p.anchor & (TOP | BOTTOM)
+    let x: i32 = if side == LEFT { r.x + (m.left * scale).round().to_i32() } else if side == RIGHT { r.x + r.w - w - (m.right * scale).round().to_i32() } else { r.x + (r.w - w) / 2 }
+    let y: i32 = if end == TOP { r.y + (m.top * scale).round().to_i32() } else if end == BOTTOM { r.y + r.h - h - (m.bottom * scale).round().to_i32() } else { r.y + (r.h - h) / 2 }
+    bfazai.sys.Box { x, y, w, h }
+}
+
+/// The units of so many pixels, a started one counting.
+fn units(px: i32, scale: f64) -> i32 { (px.to_f64() / scale - 0.001).ceil().to_i32() }
+
+fn Conn.commit(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
+    let scale: f64 = if c.g.panes[i].scale > 0.0 { c.g.panes[i].scale } else { c.g.panes[i].home.dpi.to_f64() / 96.0 }
+    if c.g.panes[i].framed {
+        c.open_framed(i)
+        c.show_framed(i, scale)
+        return
+    }
+    if c.g.panes[i].role == 0 { return }
+    let at: bfazai.sys.Box = place(c.g.panes[i], scale)
+    if c.g.panes[i].win == 0 {
+        c.g.panes[i].win = bfazai.sys.new_window(false, "bfazai", at)
+        if c.g.panes[i].win == 0 {
+            c.dead = "Windows refused a window"
+            return
+        }
+        c.g.panes[i].has_keys = false
+        c.g.panes[i].has_clicks = true
+    }
+    let win: u64 = c.g.panes[i].win
+    let role: u32 = c.g.panes[i].role
+    if c.g.panes[i].told_w != at.w || c.g.panes[i].told_h != at.h {
+        c.g.panes[i].told_w = at.w
+        c.g.panes[i].told_h = at.h
+        let n: u32 = c.count()
+        c.tell(role, 0, args().u32(n).i32(units(at.w, scale)).i32(units(at.h, scale)))
+    }
+    let (keys, clicks): (bool, bool) = (c.g.panes[i].keys, c.g.panes[i].clicks)
+    if keys != c.g.panes[i].has_keys || clicks != c.g.panes[i].has_clicks {
+        let gave: bool = c.g.panes[i].has_keys && !keys && bfazai.sys.front_window() == win
+        bfazai.sys.glass_takes(win, keys, clicks)
+        if gave { bfazai.sys.give_front(c.g.before) }
+        c.g.panes[i].has_clicks = clicks
+        c.g.changed = true
+    }
+    let new: bool = c.take_picture(i)
+    if c.g.panes[i].sheet.w > 0 && (new || c.g.panes[i].shown) {
+        let s: bfazai.sys.Sheet = c.g.panes[i].sheet
+        // A started unit at the edge would reach onto the next monitor.
+        bfazai.sys.show_glass(win, s, std.num.min(s.w, at.w), std.num.min(s.h, at.h), at.x, at.y)
+        c.g.changed = true
+        c.g.panes[i].shown = true
+    }
+    // Only a window that is there can have the keyboard.
+    if c.g.panes[i].shown && keys != c.g.panes[i].has_keys {
+        c.g.panes[i].has_keys = keys
+        if keys {
+            let front: u64 = bfazai.sys.front_window()
+            if c.pane_with(front) is .None { c.g.before = front }
+            bfazai.sys.take_front(win)
+        }
+    }
+}
+
+/// Copies the picture that was attached; whether there was one.
+fn Conn.take_picture(mut c: Conn, i: u64) -> bool needs { bfazai.sys.Sys } {
+    let id: u32 = c.g.panes[i].buffer
+    if id == 0 { return false }
+    c.g.panes[i].buffer = 0
+    let .Some(k) = c.g.pictures.find_index({ p => p.obj == id }) else { return false }
+    let p: Picture = c.g.pictures[k]
+    let (from, to): (i32, i32) = (c.g.panes[i].from, c.g.panes[i].to)
+    if c.g.panes[i].sheet.w != p.w || c.g.panes[i].sheet.h != p.h {
+        // A framed window still shows the old one until it is told of the new.
+        let old: bfazai.sys.Sheet = c.g.panes[i].sheet
+        c.g.panes[i].sheet = bfazai.sys.new_sheet(p.w, p.h)
+        if c.g.panes[i].framed { bfazai.sys.show_sheet(c.g.panes[i].win, c.g.panes[i].sheet) }
+        bfazai.sys.drop_sheet(old)
+        from = 0
+        to = p.h
+    }
+    bfazai.sys.fill_sheet(c.g.panes[i].sheet, p.at, std.num.clamp(from, 0, p.h), std.num.clamp(to, 0, p.h))
+    c.tell(id, 0, args())
+    true
+}
+
+fn Conn.show_framed(mut c: Conn, i: u64, scale: f64) needs { bfazai.sys.Sys } {
+    let win: u64 = c.g.panes[i].win
+    if win == 0 { return }
+    let (top, role): (u32, u32) = (c.g.panes[i].top, c.g.panes[i].role)
+    if !c.take_picture(i) {
+        // The first commit asks how large it may be: as it likes.
+        if c.g.panes[i].told_w < 0 {
+            c.g.panes[i].told_w = 0
+            let n: u32 = c.count()
+            c.tell(top, 0, args().i32(0).i32(0).u32(0))
+            c.tell(role, 0, args().u32(n))
+        }
+        return
+    }
+    c.g.changed = true
+    let s: bfazai.sys.Sheet = c.g.panes[i].sheet
+    if c.g.panes[i].shown {
+        bfazai.sys.show_sheet(win, s)
+        return
+    }
+    let home: bfazai.sys.Room = c.g.panes[i].home
+    let least: Edges = c.g.panes[i].least
+    bfazai.sys.least_size(win, (least.left * scale).to_i32(), (least.top * scale).to_i32(), home.dpi)
+    c.g.panes[i].told_w = s.w
+    c.g.panes[i].told_h = s.h
+    c.g.panes[i].told_scale = scale
+    bfazai.sys.show_sheet(win, s)
+    bfazai.sys.show_framed(win, s.w, s.h, home.dpi, home.free)
+    c.g.panes[i].shown = true
+    c.resized(i)
+}
+
+/// Tells of the size a framed window has now, when it isn't the one that was told last.
+fn Conn.resized(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
+    if !c.g.panes[i].framed || !c.g.panes[i].shown { return }
+    let now: (i32, i32) = bfazai.sys.client_size(c.g.panes[i].win)
+    let scale: f64 = bfazai.sys.room_with(c.g.panes[i].win).dpi.to_f64() / 96.0
+    // Nothing inside: it is minimized.
+    if now.0 <= 0 || now.1 <= 0 || (now.0 == c.g.panes[i].told_w && now.1 == c.g.panes[i].told_h && scale == c.g.panes[i].told_scale) { return }
+    c.g.panes[i].told_w = now.0
+    c.g.panes[i].told_h = now.1
+    c.g.panes[i].told_scale = scale
+    let (top, role): (u32, u32) = (c.g.panes[i].top, c.g.panes[i].role)
+    let n: u32 = c.count()
+    c.tell(top, 0, args().i32(units(now.0, scale)).i32(units(now.1, scale)).u32(0))
+    c.tell(role, 0, args().u32(n))
+}
+
+/// Closes every window.
+fn Conn.shatter(mut c: Conn) needs { bfazai.sys.Sys } {
+    while !c.g.panes.is_empty() { c.drop_pane(0) }
+    for p in c.g.pictures { bfazai.sys.unmap_shared(p.at) }
+    c.g.pictures.clear()
+    c.g.on = false
+}
+
+/// Takes the memory a pool is in.
+fn Conn.pool(mut c: Conn, a: Args, fd: i32) needs { bfazai.sys.Sys } {
+    let id: u32 = std.bytes.load_u32_le(a.b.view_of(), 0)
+    c.g.kinds.insert(id, "wl_shm_pool")
+    c.g.pools.insert(id, bfazai.sys.map_shared(fd))
+}
+
+// ---- messages ----
+
+/// Reads the messages there are; whether they made events.
+fn Conn.hear(mut c: Conn) -> bool needs { bfazai.sys.Sys } {
+    let before: u64 = c.inbuf.len()
+    while bfazai.sys.next_told() is .Some(t) { c.heard(t) }
+    c.inbuf.len() > before
+}
+
+fn near16(v: u64) -> i32 { if v & 0x8000 != 0 { (v & 0xffff).to_i32() - 0x10000 } else { (v & 0xffff).to_i32() } }
+
+fn Conn.heard(mut c: Conn, t: bfazai.sys.Told) needs { bfazai.sys.Sys } {
+    let .Some(i) = c.pane_with(t.win) else {
+        bfazai.sys.hand_on(t)
+        return
+    }
+    match t.what {
+        0x100 | 0x104 => c.key_went_down(t),
+        0x101 | 0x105 => {
+            c.modifiers()
+            if c.g.down.remove(t.w.to_u32()) is .Some(code) { c.key(code, false) }
+            if t.what == 0x105 { bfazai.sys.hand_on(t) }
+        },
+        0x102 => c.typed(t.w.to_u32()),
+        // Alt and Space open the window's own menu; the rest would only beep.
+        0x106 => if t.w == 32 { bfazai.sys.hand_on(t) },
+        0x200 => c.pointed(i, t),
+        0x201 | 0x202 | 0x204 | 0x205 | 0x207 | 0x208 => {
+            c.pointed(i, t)
+            let button: u32 = if t.what <= 0x202 { 0x110 } else if t.what <= 0x205 { 0x111 } else { 0x112 }
+            let down: bool = t.what == 0x201 || t.what == 0x204 || t.what == 0x207
+            // So that a drag that leaves the window still ends here.
+            if button == 0x110 { bfazai.sys.hold_pointer(t.win, down) }
+            let (n, to): (u32, u32) = (c.count(), c.g.pointer)
+            if to != 0 { c.tell(to, 3, args().u32(n).u32(0).u32(button).u32(if down { 1 } else { 0 })) }
+        },
+        0x20a | 0x20e => {
+            let by: f64 = near16(t.w >> 16).to_f64() / 120.0 * 15.0
+            let to: u32 = c.g.pointer
+            if to != 0 && c.g.over != 0 { c.tell(to, 4, args().u32(0).u32(if t.what == 0x20a { 0 } else { 1 }).fixed(if t.what == 0x20a { 0.0 - by } else { by })) }
+        },
+        0x2a3 => c.pointer_gone(),
+        0x8010 => c.woken(i, t.w),
+        _ => bfazai.sys.hand_on(t),
+    }
+}
+
+fn Conn.pointer_gone(mut c: Conn) {
+    let (was, to): (u32, u32) = (c.g.over, c.g.pointer)
+    c.g.over = 0
+    if was == 0 || to == 0 { return }
+    let n: u32 = c.count()
+    c.tell(to, 1, args().u32(n).u32(was))
+}
+
+fn Conn.pointed(mut c: Conn, i: u64, t: bfazai.sys.Told) needs { bfazai.sys.Sys } {
+    let (surface, to): (u32, u32) = (c.g.panes[i].obj, c.g.pointer)
+    if to == 0 { return }
+    let scale: f64 = if c.g.panes[i].scale > 0.0 { c.g.panes[i].scale } else { 1.0 }
+    let (x, y): (f64, f64) = (near16(t.l).to_f64() / scale, near16(t.l >> 16).to_f64() / scale)
+    if c.g.over != surface {
+        c.pointer_gone()
+        c.g.over = surface
+        bfazai.sys.watch_leaving(t.win)
+        let n: u32 = c.count()
+        c.tell(to, 0, args().u32(n).u32(surface).fixed(x).fixed(y))
+        return
+    }
+    if t.what == 0x200 { c.tell(to, 2, args().u32(0).fixed(x).fixed(y)) }
+}
+
+fn Conn.woken(mut c: Conn, i: u64, what: u64) needs { bfazai.sys.Sys } {
+    let (surface, win): (u32, u64) = (c.g.panes[i].obj, c.g.panes[i].win)
+    match what {
+        0 => if bfazai.sys.window_closed(win) {
+            let top: u32 = c.g.panes[i].top
+            if top != 0 { c.tell(top, 1, args()) }
+        },
+        5 => c.resized(i),
+        7 => c.keyboard_at(surface),
+        8 => if c.g.focus == surface { c.keyboard_at(0) },
+        26 => if c.g.panes[i].framed { bfazai.sys.dress_window(win, !bfazai.sys.wants_light()) },
+        _ => {
+            c.look_at_screens()
+            c.resized(i)
+            // Where a layer was may be nowhere now.
+            if !c.g.panes[i].framed && c.g.panes[i].role != 0 {
+                let role: u32 = c.g.panes[i].role
+                c.tell(role, 1, args())
+            }
+        },
+    }
+}
+
+fn Conn.keyboard_at(mut c: Conn, surface: u32) needs { bfazai.sys.Sys } {
+    let (was, to): (u32, u32) = (c.g.focus, c.g.keyboard)
+    if was == surface { return }
+    c.g.focus = surface
+    c.g.down.clear()
+    c.g.vk = 0
+    if to == 0 { return }
+    let n: u32 = c.count()
+    if was != 0 { c.tell(to, 2, args().u32(n).u32(was)) }
+    if surface == 0 { return }
+    c.tell(to, 1, args().u32(n).u32(surface).u32(0))
+    c.g.mods = 0xffff
+    c.modifiers()
+}
+
+/// Tells which of Shift, Control, Alt and the Windows key are down, when that changed.
+fn Conn.modifiers(mut c: Conn) needs { bfazai.sys.Sys } {
+    let now: u32 = held_now()
+    if now == c.g.mods { return }
+    c.g.mods = now
+    let (n, to): (u32, u32) = (c.count(), c.g.keyboard)
+    if to != 0 { c.tell(to, 4, args().u32(n).u32(now).u32(0).u32(0).u32(0)) }
+}
+
+fn held_now() -> u32 needs { bfazai.sys.Sys } {
+    let shift: u32 = if bfazai.sys.key_down(0x10) { 1 } else { 0 }
+    let control: bool = bfazai.sys.key_down(0x11)
+    let win: u32 = if bfazai.sys.key_down(0x5b) || bfazai.sys.key_down(0x5c) { 64 } else { 0 }
+    // AltGr comes as Control and the right Alt.
+    if control && bfazai.sys.key_down(0xa5) { return shift | win | 128 }
+    shift | win | (if control { 4 } else { 0 }) | (if bfazai.sys.key_down(0x12) { 8 } else { 0 })
+}
+
+fn Conn.key(mut c: Conn, code: u32, down: bool) {
+    let (n, to): (u32, u32) = (c.count(), c.g.keyboard)
+    if to != 0 && c.g.focus != 0 { c.tell(to, 3, args().u32(n).u32(0).u32(code).u32(if down { 1 } else { 0 })) }
+}
+
+/// Keys that mean the same in every layout.
+fn fixed_key(vk: u32) -> bool { vk == 8 || vk == 9 || vk == 13 || vk == 27 || vk >= 0x21 && vk <= 0x28 || vk == 0x2e }
+
+fn Conn.key_went_down(mut c: Conn, t: bfazai.sys.Told) needs { bfazai.sys.Sys } {
+    let vk: u32 = t.w.to_u32()
+    c.modifiers()
+    // Whoever reads this repeats keys by itself.
+    let first: bool = t.l & 0x4000_0000 == 0
+    // An input method has it, and says what it means.
+    if vk == 0xe5 { bfazai.sys.as_text(t) } else if first && !(vk >= 0x10 && vk <= 0x12) {
+        if fixed_key(vk) || c.g.mods & (4 | 8 | 64) != 0 {
+            let code: u32 = bfazai.sys.linux_key(vk)
+            if code != 0 {
+                c.g.down.insert(vk, code)
+                c.key(code, true)
+            }
+        } else {
+            c.g.vk = vk
+            bfazai.sys.as_text(t)
+        }
+    }
+    // Alt and F4, and the like.
+    if t.what == 0x104 { bfazai.sys.hand_on(t) }
+}
+
+fn Conn.typed(mut c: Conn, unit: u32) {
+    let u: u32 = unit & 0xffff
+    if u >= 0xd800 && u < 0xdc00 {
+        c.g.half = u
+        return
+    }
+    if u >= 0xdc00 && u < 0xe000 {
+        if c.g.half == 0 { return }
+        u = 0x10000 + ((c.g.half - 0xd800) << 10) + (u - 0xdc00)
+    }
+    c.g.half = 0
+    if u < 32 || u == 127 { return }
+    c.key(TEXT_KEY + u, true)
+    if c.g.vk == 0 { c.key(TEXT_KEY + u, false) } else { c.g.down.insert(c.g.vk, TEXT_KEY + u) }
+    c.g.vk = 0
+}

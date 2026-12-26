@@ -279,6 +279,48 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_peek_message(@ptr mut m: [u64], win: u64, from: u32, to: u32, how: u32) -> i32 = "PeekMessageW";
     @target(os: "windows") fn u_dispatch(@ptr m: [u64]) -> u64 = "DispatchMessageW";
     @target(os: "windows") fn u_await(n: u32, @ptr handles: [u64], ms: u32, kinds: u32, how: u32) -> u32 = "MsgWaitForMultipleObjectsEx";
+    @target(os: "windows") fn u_icon(from: u64, id: u64) -> u64 = "LoadIconW";
+    @target(os: "windows") fn u_cursor(from: u64, id: u64) -> u64 = "LoadCursorW";
+    @target(os: "windows") fn u_class(@ptr c: [u64]) -> u16 = "RegisterClassExW";
+    @target(os: "windows") fn u_around(@ptr mut r: [u32], style: u32, menu: i32, more: u32, dpi: u32) -> i32 = "AdjustWindowRectExForDpi";
+    @target(os: "windows") fn u_create(more: u32, @ptr kind: [u16], @ptr title: [u16], style: u32, x: i32, y: i32, w: i32, h: i32, parent: u64, menu: u64, me: u64, arg: u64) -> u64 = "CreateWindowExW";
+    @target(os: "windows") fn u_default(win: u64, what: u32, w: u64, l: u64) -> u64 = "DefWindowProcW";
+    @target(os: "windows") fn u_destroy(win: u64) -> i32 = "DestroyWindow";
+    @target(os: "windows") fn u_post(win: u64, what: u32, w: u64, l: u64) -> i32 = "PostMessageW";
+    @target(os: "windows") fn u_translate(@ptr m: [u64]) -> i32 = "TranslateMessage";
+    @target(os: "windows") fn u_client_rect(win: u64, @ptr mut r: [u32]) -> i32 = "GetClientRect";
+    @target(os: "windows") fn u_set_pos(win: u64, behind: u64, x: i32, y: i32, w: i32, h: i32, how: u32) -> i32 = "SetWindowPos";
+    @target(os: "windows") fn u_set_long(win: u64, at: i32, v: u64) -> u64 = "SetWindowLongPtrW";
+    @target(os: "windows") fn u_monitor_at(x_y: u64, how: u32) -> u64 = "MonitorFromPoint";
+    @target(os: "windows") fn u_monitor_dpi(m: u64, what: i32, @ptr mut x: [u32], @ptr mut y: [u32]) -> i32 = "GetDpiForMonitor";
+    @target(os: "windows") fn u_show(win: u64, how: i32) -> i32 = "ShowWindow";
+    @target(os: "windows") fn u_begin_paint(win: u64, @ptr mut ps: [u64]) -> u64 = "BeginPaint";
+    @target(os: "windows") fn u_end_paint(win: u64, @ptr ps: [u64]) -> i32 = "EndPaint";
+    @target(os: "windows") fn u_key_state(key: i32) -> i16 = "GetKeyState";
+    @target(os: "windows") fn u_capture(win: u64) -> u64 = "SetCapture";
+    @target(os: "windows") fn u_release_capture() -> i32 = "ReleaseCapture";
+    @target(os: "windows") fn u_track(@ptr mut how: [u64]) -> i32 = "TrackMouseEvent";
+    @target(os: "windows") fn u_stretch(to: u64, x: i32, y: i32, w: i32, h: i32, from: u64, fx: i32, fy: i32, fw: i32, fh: i32, how: u32) -> i32 = "StretchBlt";
+    @target(os: "windows") fn u_layered(win: u64, screen: u64, @ptr at: [u32], @ptr size: [u32], dc: u64, @ptr from: [u32], key: u32, @ptr blend: [u32], how: u32) -> i32 = "UpdateLayeredWindow";
+    @target(os: "windows") fn u_dwm_set(win: u64, what: u32, @ptr v: [u32], n: u32) -> i32 = "DwmSetWindowAttribute";
+    @target(os: "windows") fn u_dwm_flush() -> i32 = "DwmFlush";
+    @target(os: "windows") fn u_say_title(win: u64, @ptr title: [u16]) -> i32 = "SetWindowTextW";
+    @target(os: "windows") fn u_registry(root: u64, @ptr key: [u16], @ptr name: [u16], how: u32, kind: u64, @ptr mut v: [u32], @ptr mut n: [u32]) -> i32 = "RegGetValueW";
+    @target(os: "windows") fn u_wish(what: u32, n: u32, @ptr mut v: [u32], how: u32) -> i32 = "SystemParametersInfoW";
+    @target(os: "windows") fn u_section(file: u64, sec: u64, how: u32, high: u32, low: u32, name: u64) -> u64 = "CreateFileMappingW";
+    @target(os: "windows") fn u_view(h: u64, how: u32, high: u32, low: u32, n: u64) -> u64 = "MapViewOfFile";
+    @target(os: "windows") fn u_unview(at: u64) -> i32 = "UnmapViewOfFile";
+    @target(os: "windows") fn u_poke(dst: u64, @ptr src: [u8], n: u64) -> u64 = "memcpy";
+    @target(os: "windows") fn u_copy(dst: u64, src: u64, n: u64) -> u64 = "memcpy";
+    @target(os: "windows") fn u_alloc(how: u32, n: u64) -> u64 = "GlobalAlloc";
+    @target(os: "windows") fn u_lock(h: u64) -> u64 = "GlobalLock";
+    @target(os: "windows") fn u_unlock(h: u64) -> i32 = "GlobalUnlock";
+    @target(os: "windows") fn u_free(h: u64) -> u64 = "GlobalFree";
+    @target(os: "windows") fn u_open_clip(win: u64) -> i32 = "OpenClipboard";
+    @target(os: "windows") fn u_close_clip() -> i32 = "CloseClipboard";
+    @target(os: "windows") fn u_empty_clip() -> i32 = "EmptyClipboard";
+    @target(os: "windows") fn u_set_clip(what: u32, h: u64) -> u64 = "SetClipboardData";
+    @target(os: "windows") @c_symbol("bfazai_window") fn window_cb() -> std.ffi.CFn<fn(u64, u32, u64, u64) -> u64>;
     @target(os: "windows") @c_symbol("bfazai_key_hook") fn key_hook() -> std.ffi.CFn<fn(i32, u64, u64) -> u64>;
     @target(os: "windows") @c_symbol("bfazai_mouse_hook") fn mouse_hook() -> std.ffi.CFn<fn(i32, u64, u64) -> u64>;
     @target(os: "windows") fn w_read_console(h: u64, @ptr mut out: [u16], n: u32, @ptr mut got: [u32], how: u64) -> i32 = "ReadConsoleW";
@@ -388,7 +430,7 @@ pub fn write_some(fd: i32, bytes: [u8]) -> Option<u64> needs { Sys } {
 
 /// An anonymous file of `len` zero bytes.
 pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
-    if std.os.target() is .Windows { fail SysError { code: 38, what: "create shared memory" } }
+    if std.os.target() is .Windows { return w_shared(len) ?? fail SysError { code: 12, what: "create shared memory" } }
     let fd: i32 = Sys.memfd_create(cstr(name), 1) catch { std.os.Errno { code } => fail SysError { code, what: "create shared memory" } }
     let _ = Sys.ftruncate(fd, len.to_i64()) catch {
         std.os.Errno { code } => {
@@ -400,7 +442,7 @@ pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
 }
 
 pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError } {
-    if std.os.target() is .Windows { fail SysError { code: 38, what: "write shared memory" } }
+    if std.os.target() is .Windows { return if !w_share_in(fd, bytes, at) { fail SysError { code: 12, what: "write shared memory" } } }
     let done: u64 = 0
     while done < bytes.len() {
         let n: i64 = Sys.pwrite(fd, bytes[done..bytes.len()], (at + done).to_i64()) catch { std.os.Errno { code } => fail SysError { code, what: "write shared memory" } }
@@ -410,7 +452,7 @@ pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError 
 }
 
 pub fn pread_all(fd: i32, len: u64) -> std.bytes.Bytes needs { Sys } fails { SysError } {
-    if std.os.target() is .Windows { fail SysError { code: 38, what: "read shared memory" } }
+    if std.os.target() is .Windows { return w_share_out(fd, len) ?? fail SysError { code: 12, what: "read shared memory" } }
     let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
     let done: u64 = 0
     while done < len {

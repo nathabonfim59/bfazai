@@ -41,7 +41,7 @@ struct Pane {
     layer: u32
     /// Its place in desktop coordinates; the capsule's is only its size.
     at: bfazai.Rect
-    scale: i32
+    scale: f64
     ready: bool = false
     dirty: bool = true
     /// Nothing for a pulse.
@@ -149,7 +149,7 @@ fn Hud.connect(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai
     let faces: Vec<bfazai.font.Font> = bfazai.font.load()
     if faces.is_empty() { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
     h.letters = bfazai.paint.typeface(move faces)
-    h.motion.still = (bfazai.doctor.output(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], bfazai.tools.clean_env()) ?? "").trim() == "false"
+    h.motion.still = if std.os.windows() { !bfazai.sys.wants_motion() } else { (bfazai.doctor.output(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], bfazai.tools.clean_env()) ?? "").trim() == "false" }
     h.conn = bfazai.wl.dial()?
     h.registry = h.conn.new_id()
     h.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(h.registry))
@@ -547,7 +547,7 @@ fn Hud.touch(mut h: Hud) {
 // ---- surfaces ----
 
 /// Asks for a surface on `output` (0 lets the compositor pick the focused one).
-fn Hud.pane(mut h: Hud, output: u32, at: bfazai.Rect, scale: i32, anchor: u32, margin: (i32, i32)) -> Pane {
+fn Hud.pane(mut h: Hud, output: u32, at: bfazai.Rect, scale: f64, anchor: u32, margin: (i32, i32)) -> Pane {
     let surface: u32 = h.conn.new_id()
     h.conn.send(h.compositor, 0, bfazai.wl.args().u32(surface))
     let layer: u32 = h.conn.new_id()
@@ -557,7 +557,7 @@ fn Hud.pane(mut h: Hud, output: u32, at: bfazai.Rect, scale: i32, anchor: u32, m
     h.conn.send(layer, 2, bfazai.wl.args().i32(-1))
     h.conn.send(layer, 3, bfazai.wl.args().i32(margin.0).i32(0).i32(margin.0).i32(margin.1))
     take_clicks(mut h.conn, h.compositor, surface, .None)
-    h.conn.send(surface, 8, bfazai.wl.args().i32(scale))
+    h.conn.send(surface, 8, bfazai.wl.scale_args(scale))
     h.conn.send(surface, 6, bfazai.wl.args())
     h.queued = true
     Pane { surface, layer, at, scale }
@@ -654,7 +654,7 @@ pub fn Shelf.close(mut s: Shelf) needs { bfazai.sys.Sys } {
     s.all.clear()
 }
 
-fn whole_scale(s: f64) -> i32 { std.num.clamp(s.ceil().to_i32(), 1, 4) }
+fn whole_scale(s: f64) -> f64 { s.ceil().max(1.0).min(4.0) }
 
 fn Hud.output_at(h: Hud, p: bfazai.Point) -> Option<u64> {
     for i in 0..h.outputs.len() { if h.outputs[i].rect.contains(p) { return .Some(i) } }
@@ -904,8 +904,8 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fai
     h.enter()
     if h.view.tick(now) { h.touch() }
     if h.view.visible() && h.capsule.is_empty() && !h.hidden {
-        let scale: i32 = 1
-        for o in h.outputs { scale = std.num.max(scale, whole_scale(o.scale)) }
+        let scale: f64 = 1.0
+        if std.os.windows() { scale = h.conn.dots(0) } else { for o in h.outputs { scale = scale.max(whole_scale(o.scale)) } }
         let anchor: u32 = if h.bottom { 2 } else { 1 }
         let p: Pane = h.pane(0, bfazai.Rect { x: 0.0, y: 0.0, w: bfazai.view.WIDTH, h: bfazai.view.HEIGHT }, scale, anchor, ((if h.bottom { MARGIN_LOW - bfazai.view.BELOW } else { MARGIN - bfazai.view.ABOVE }).to_i32(), 0))
         h.capsule.push(p)
@@ -950,7 +950,7 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
             return
         }
     }
-    let c: bfazai.paint.Canvas = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, h.capsule[0].scale.to_f64())
+    let c: bfazai.paint.Canvas = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, h.capsule[0].scale)
     let (box, buttons) = h.view.draw(mut c, mut h.letters, h.bottom)
     h.settled = true
     if h.motion.toward(box, now) is .Some(on_the_way) {
@@ -976,7 +976,7 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.
     for i in 0..h.panes.len() {
         if !h.panes[i].ready { continue }
         let at: bfazai.Rect = h.panes[i].at
-        let scale: f64 = h.panes[i].scale.to_f64()
+        let scale: f64 = h.panes[i].scale
         if h.panes[i].note is .Some(n) {
             if n.until != 0 && now >= n.until {
                 discard(mut h.conn, h.panes[i])
