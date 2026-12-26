@@ -113,6 +113,12 @@ pub fn Speaker.hush(mut s: Speaker, now: u64) {
     s.halt(now)
 }
 
+/// The user made it stop: what plugins still wanted to say goes too.
+pub fn Speaker.quiet(mut s: Speaker, now: u64) {
+    s.messages = []
+    s.hush(now)
+}
+
 fn Speaker.halt(mut s: Speaker, now: u64) { if s.playing.active && s.playing.stop == 0 { s.playing.stop = std.num.max(now, 1) } }
 
 /// Whether nothing can be heard.
@@ -157,7 +163,7 @@ pub fn Speaker.settings(mut s: Speaker, set: bfazai.config.Settings, now: u64) {
         s.muted = false
         s.failing = false
         s.check = true
-    } else if steps || replies || messages { s.hush(now) }
+    } else if steps || replies || messages { s.hush(now) } else if !set.speak_whole { s.pace.rest.clear() }
 }
 
 /// Takes one piece of the brain's news. `turn` is the number of the turn it belongs to.
@@ -187,6 +193,10 @@ pub fn Speaker.news(mut s: Speaker, n: bfazai.News, turn: u64, now: u64) {
                 return
             }
             if !s.set.speak_replies { return }
+            if s.set.speak_whole {
+                if !s.blocked() { s.pace.read(now, s.filter.reading(said, s.set.language)) }
+                return
+            }
             let text: str = s.filter.reply(said)
             // Nobody can hear a reply in a language without a likely voice.
             let lang: str = guess(text, s.set.language)
@@ -324,6 +334,8 @@ pub fn Speaker.next(mut s: Speaker, now: u64) -> Want {
     }
     if s.pace.next(now) is .Some(l) {
         if s.blocked() || s.muted || s.status != "" || s.kind == .None {
+            // What waits behind it can't be said either.
+            s.pace.clear()
             s.pace.finished()
             if s.status != "" && s.kind != .None && !s.blocked() { s.notice(s.status.clone()) }
             return .Nothing
@@ -367,6 +379,11 @@ pub fn Speaker.ended(mut s: Speaker, end: End, now: u64) {
             .Done => {
                 if s.fault != "" { s.check = true }
                 s.fault = ""
+                return
+            },
+            .NoVoice => {
+                // Nor for the rest of the answer in that language.
+                s.pace.rest.retain { l => l.lang != p.line.lang }
                 return
             },
             _ => return,

@@ -33,7 +33,7 @@ pub struct Annotation {
 
 /// What the user clicked on the capsule.
 @derive(Copy, Eq)
-pub enum Act { Allow, Deny, Cancel, Resume }
+pub enum Act { Allow, Deny, Cancel, Resume, Close }
 
 /// One surface on the overlay layer.
 struct Pane {
@@ -526,6 +526,7 @@ fn Hud.click(mut h: Hud, down: bool) {
             .Cancel => h.clicks.push(.Cancel),
             .Resume => h.clicks.push(.Resume),
             .Close => {
+                h.clicks.push(.Close)
                 h.view.dismiss()
                 h.touch()
             },

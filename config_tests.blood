@@ -10,11 +10,16 @@ test "present fields replace the defaults, unknown ones are ignored" {
 
 test "speaking is off until it is asked for" {
     let s: Settings = Settings {}
-    assert !s.speak_steps && !s.speak_replies && s.speak_engine == "" && s.speak_speed == 0 && s.speak_volume == 0
-    let raw: str = r#"{"speak_steps":true,"speak_replies":true,"speak_engine":"system","speak_voice_en":"espeak-ng/English","speak_voice_pt":"rhvoice/Letícia","speak_speed":125,"speak_volume":60}"#
+    assert !s.speak_steps && !s.speak_replies && !s.speak_whole && s.speak_engine == "" && s.speak_speed == 0 && s.speak_volume == 0
+    let raw: str = r#"{"speak_steps":true,"speak_replies":true,"speak_whole":true,"speak_engine":"system","speak_voice_en":"espeak-ng/English","speak_voice_pt":"rhvoice/Letícia","speak_speed":125,"speak_volume":60}"#
     let back: Settings = parse(show(parse(raw)?))?
-    assert back.speak_steps && back.speak_replies && back.speak_engine == "system" && back.speak_speed == 125 && back.speak_volume == 60
+    assert back.speak_steps && back.speak_replies && back.speak_whole && back.speak_engine == "system" && back.speak_speed == 125 && back.speak_volume == 60
     assert back.speak_voice_en == "espeak-ng/English" && back.speak_voice_pt == "rhvoice/Letícia"
+}
+
+test "settings from before keep to the first sentence" {
+    let s: Settings = parse("{\"speak_replies\":true}")?
+    assert s.speak_replies && !s.speak_whole
 }
 
 test "bad settings are refused with the reason" {

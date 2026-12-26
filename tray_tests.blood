@@ -28,7 +28,7 @@ test "only a click on an enabled item does something" {
     assert t.chosen == [.Talk]
     click[1] = text("hovered")
     let _ = ask(mut t, MENU_PATH, MENU, "Event", click.clone())
-    t.state = .Thinking
+    t.state = .Transcribing
     click[1] = text("clicked")
     let _ = ask(mut t, MENU_PATH, MENU, "Event", click.clone())
     assert t.chosen.len() == 1
@@ -39,4 +39,11 @@ test "only a click on an enabled item does something" {
 test "the picture is a drop with the pointer cut out" {
     assert in_drop(50.0, 95.0) && in_drop(50.0, 10.0) && !in_drop(12.0, 12.0) && !in_drop(50.0, 99.9)
     assert in_cursor(40.0, 55.0) && !in_cursor(20.0, 60.0)
+}
+
+test "Talk can be chosen while a task runs, as it interrupts it" {
+    for (s, on) in [(bfazai.State.Idle, true), (.Listening, true), (.Transcribing, false), (.Thinking, true), (.Acting, true), (.Waiting, true), (.Paused, true), (.Done, true)] {
+        let all: Vec<Entry> = entries(s, false)
+        std.test.assert_eq(s.name(), all[0].act == .Talk && all[0].on == on, true)
+    }
 }

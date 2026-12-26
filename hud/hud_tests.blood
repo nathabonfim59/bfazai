@@ -198,5 +198,12 @@ test "words of a reply are selected by dragging and copied by the button" {
         assert h.take_copied() is .None
         h.event(mut told(8, 1, bfazai.wl.args()))
         assert h.view.due() != 0
+        // Closing it is told, as the answer may still be read aloud.
+        h.clicks.clear()
+        for b in h.buttons { if b.press == .Close { h.x = b.at.x + 2.0; h.y = b.at.y + 2.0 } }
+        h.over = true
+        h.click(true)
+        h.click(false)
+        assert h.clicks == [.Close] && !h.view.shown
     }
 }

@@ -40,6 +40,9 @@ pub fn Aloud.news(mut a: Aloud, n: bfazai.News, turn: u64, now: u64) {
 
 pub fn Aloud.settings(mut a: Aloud, set: bfazai.config.Settings, now: u64) { a.speaker.settings(set, now) }
 
+/// Stops what is read and drops all that waits, also after the turn.
+pub fn Aloud.hush(mut a: Aloud, now: u64) { a.speaker.quiet(now) }
+
 /// Whether nothing can be heard, so that the microphone may open.
 pub fn Aloud.silent(a: Aloud) -> bool { a.speaker.silent() && !a.trial.any({ t => t.begun }) }
 

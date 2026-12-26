@@ -1,5 +1,6 @@
 /// Which line is said next: one plays, one waits, and a newer line takes the waiting one's place, so
-/// speech never falls behind the screen. The caller says what time it is and does the speaking.
+/// speech never falls behind the screen. Only the rest of an answer is a queue, and anything newer ends
+/// it. The caller says what time it is and does the speaking.
 namespace bfazai.speech
 
 /// A newer step within this replaces the last one unheard.
@@ -22,6 +23,8 @@ struct Waiting {
 struct Pace {
     playing: bool = false
     waiting: Option<Waiting> = .None
+    /// The rest of an answer, said line by line after what waits.
+    rest: Vec<Line> = []
     /// When each recent line was started.
     said: Vec<(str, u64)> = []
 }
@@ -36,8 +39,16 @@ fn Pace.offer(mut p: Pace, now: u64, l: Line) -> bool {
         urgent = w.line.sort == .Urgent
     }
     if urgent && l.sort != .Urgent { return false }
+    p.rest.clear()
     p.waiting = .Some(Waiting { line: l.clone(), due: if l.sort == .Step || l.sort == .Look { now + STEP_DELAY } else { now } })
     l.sort == .Urgent && p.playing
+}
+
+/// Proposes the lines of an answer, one after the other.
+fn Pace.read(mut p: Pace, now: u64, lines: Vec<Line>) {
+    if lines.is_empty() || (p.waiting is .Some(w) && w.line.sort == .Urgent) { return }
+    let _ = p.offer(now, lines[0])
+    p.rest = lines.slice(1, lines.len())
 }
 
 /// The step with this id is over.
@@ -52,14 +63,21 @@ fn Pace.ended(mut p: Pace, now: u64, id: str) {
 /// Drops the question with this id when it wasn't asked aloud yet.
 fn Pace.answered(mut p: Pace, id: str) { if p.waiting is .Some(w) && w.line.sort == .Urgent && w.line.id == id { p.waiting = .None } }
 
-fn Pace.clear(mut p: Pace) { p.waiting = .None }
+fn Pace.clear(mut p: Pace) {
+    p.waiting = .None
+    p.rest.clear()
+}
 
 /// When the waiting line is due, or 0 while none can start.
-fn Pace.due(p: Pace) -> u64 { if p.playing { 0 } else if p.waiting is .Some(w) { std.num.max(w.due, 1) } else { 0 } }
+fn Pace.due(p: Pace) -> u64 { if p.playing { 0 } else if p.waiting is .Some(w) { std.num.max(w.due, 1) } else if p.rest.is_empty() { 0 } else { 1 } }
 
 /// The line to start now, which then counts as playing until `finished`.
 fn Pace.next(mut p: Pace, now: u64) -> Option<Line> {
     if p.playing { return .None }
+    if p.waiting is .None && !p.rest.is_empty() {
+        p.waiting = .Some(Waiting { line: p.rest[0].clone(), due: now })
+        p.rest = p.rest.slice(1, p.rest.len())
+    }
     let .Some(kept) = p.waiting else { return .None }
     let w: Waiting = kept.clone()
     if now < w.due { return .None }

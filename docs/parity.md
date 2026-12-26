@@ -63,6 +63,7 @@ Speech is in `speech/`. Only `ssip.blood` and `speechd.blood` know Linux's syste
 Smaller differences that are left on Linux:
 
 - Settings apply at once; fazai has a Save button.
+- bfazai can read all of an answer, and talking interrupts a running task; fazai reads the first sentence, and ignores the shortcut then.
 
 
 ## Decided

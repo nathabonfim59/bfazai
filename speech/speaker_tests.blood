@@ -459,3 +459,132 @@ test "what a plugin says waits for the microphone, goes stale, and is left out w
     r.after(500)
     assert !r.audible()
 }
+
+const LONG: str = "It is one. It is two.\n\n- It is three\n- It is four"
+
+fn whole_settings() -> bfazai.config.Settings { bfazai.config.Settings { speak_replies: true, speak_whole: true, speak_engine: "system" } }
+
+/// A turn that ends with `text`.
+fn Rig.answers(mut r: Rig, text: str) {
+    r.new_turn()
+    r.tell(.Assistant(text.clone()))
+    r.tell(over_news(false))
+    r.to(.Done)
+}
+
+test "the whole answer is read to its end, one sentence after the other" {
+    let r: Rig = rig(whole_settings())
+    r.length = 40_000 * MS
+    r.answers(LONG)
+    r.after(1000)
+    assert r.texts() == "It is one."
+    r.after(200_000)
+    assert r.texts() == "It is one.|It is two.|It is three|It is four"
+    // The engine stayed loaded for all of it, though the turn was long over.
+    assert r.rests == 1 && r.kills == 0 && r.sp.due() == 0
+    // Without the setting it is the first sentence.
+    let one: bfazai.config.Settings = whole_settings()
+    one.speak_whole = false
+    let q: Rig = rig(one)
+    q.answers(LONG)
+    q.after(10_000)
+    assert q.texts() == "It is one."
+}
+
+// Nothing of a queue may come after the user made it stop, at whatever point.
+test "the rest of an answer is dropped with the sentence" {
+    for how in ["listening", "takeover", "cancel", "idle", "new conversation", "answers off", "something else plays"] {
+        for hangs in [false, true] {
+            let r: Rig = rig(whole_settings())
+            r.length = 1000 * MS
+            r.answers(LONG)
+            r.after(1500)
+            assert r.texts() == "It is one.|It is two." && r.audible()
+            r.stop_hangs = hangs
+            if how == "listening" { r.to(.Listening) }
+            if how == "takeover" { r.to(.Paused) }
+            if how == "cancel" { r.sp.hush(r.now) }
+            if how == "idle" { r.to(.Idle) }
+            if how == "new conversation" { r.tell(.Reset) }
+            if how == "answers off" { r.change(bfazai.config.Settings { speak_steps: true, speak_engine: "system" }) }
+            if how == "something else plays" { r.sp.hold(true, r.now) }
+            r.after(QUIET_LIMIT / MS)
+            std.test.assert_eq("$how, hangs $hangs: silent", r.audible() || !r.sp.silent(), false)
+            r.sp.hold(false, r.now)
+            r.to(.Done)
+            r.after(20_000)
+            std.test.assert_eq("$how, hangs $hangs", r.texts(), "It is one.|It is two.")
+        }
+    }
+}
+
+test "something newer ends the rest of an answer" {
+    let set: bfazai.config.Settings = whole_settings()
+    set.speak_steps = true
+    let r: Rig = rig(set)
+    r.length = 1000 * MS
+    r.answers(LONG)
+    r.after(500)
+    r.tell(ask_news("Run this command?"))
+    r.after(10_000)
+    assert r.texts() == "It is one.|I need your answer. Run this command?"
+    r.answers(LONG)
+    r.after(500)
+    r.new_turn()
+    r.click("Send")
+    r.after(10_000)
+    assert r.said.len() == 4 && r.said[2].text == "It is one." && r.said[3].text == "Clicking “Send”"
+    // Back to the first sentence: the one that plays is the last.
+    r.answers(LONG)
+    r.after(500)
+    set.speak_whole = false
+    r.change(set)
+    r.after(10_000)
+    assert r.said.len() == 5
+}
+
+test "an engine that fails in the middle of an answer goes on once" {
+    let r: Rig = rig(whole_settings())
+    r.failing = 1
+    r.answers(LONG)
+    r.after(10_000)
+    assert r.texts() == "It is one.|It is one.|It is two.|It is three|It is four" && r.sp.notices.is_empty()
+    let q: Rig = rig(whole_settings())
+    q.failing = 2
+    q.answers(LONG)
+    q.after(10_000)
+    assert q.texts() == "It is one.|It is one." && q.sp.notices.len() == 1 && q.sp.due() == 0
+    // One that isn't ready isn't asked for each sentence.
+    let n: Rig = rig(whole_settings())
+    n.status = "broken"
+    n.answers(LONG)
+    n.after(10_000)
+    assert n.said.is_empty() && n.sp.notices.len() == 1
+}
+
+test "a language without a voice is left out of an answer" {
+    let r: Rig = rig(whole_settings())
+    r.failing = 1
+    r.voiceless = true
+    r.answers("A agenda não está aberta. Ela já foi.\n\nIt is open now.")
+    r.after(10_000)
+    assert r.texts() == "A agenda não está aberta.|It is open now."
+}
+
+test "what a plugin says comes after the whole answer, and not once the user made it stop" {
+    let set: bfazai.config.Settings = whole_settings()
+    set.speak_plugins = true
+    let r: Rig = rig(set)
+    r.length = 1000 * MS
+    r.answers(LONG)
+    r.after(500)
+    r.sp.say("Reminder: call Ana.", "en", r.now)
+    r.after(10_000)
+    std.test.assert_eq("order", r.texts(), "It is one.|It is two.|It is three|It is four|Reminder: call Ana.")
+    r.sp.say("Reminder: call Ben.", "en", r.now)
+    r.sp.say("Reminder: call Eva.", "en", r.now)
+    r.after(500)
+    r.sp.quiet(r.now)
+    r.after(10_000)
+    assert r.said.len() == 6 && r.said[5].text == "Reminder: call Ben."
+}
