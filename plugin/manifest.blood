@@ -1,0 +1,325 @@
+/// plugin.json: what a plugin is, what it asks for and the settings it has.
+namespace bfazai.plugin
+
+const MANIFEST_MOST: u64 = 65536
+const API: u64 = 1
+const SETTINGS_MOST: u64 = 24
+const CHOICES_MOST: u64 = 20
+/// Characters of a setting of type text.
+const TEXT_MOST: u64 = 500
+pub const PATHS_MOST: u64 = 50
+/// Beyond it steps of 1 are lost.
+const NUMBER_MOST: f64 = 1.0e15
+
+@derive(Copy, Eq)
+pub enum Kind { Toggle, Number, Slider, Text, Choice, Paths }
+
+pub fn Kind.name(k: Kind) -> str {
+    match k { .Toggle => "toggle", .Number => "number", .Slider => "slider", .Text => "text", .Choice => "choice", .Paths => "paths" }
+}
+
+/// A setting's value.
+@derive(Eq)
+pub enum Set {
+    Flag(bool)
+    Num(f64)
+    Text(str)
+    Paths(Vec<str>)
+}
+
+pub struct Setting {
+    pub key: str
+    pub kind: Kind
+    pub label: str
+    pub hint: str = ""
+    pub min: Option<f64> = .None
+    pub max: Option<f64> = .None
+    pub step: f64 = 1.0
+    pub unit: str = ""
+    /// Value and label.
+    pub choices: Vec<(str, str)> = []
+    /// read, write or none.
+    pub access: str = "read"
+    pub files: bool = false
+    pub fallback: Set
+}
+
+pub struct Manifest {
+    pub id: str
+    pub name: str
+    pub version: str
+    pub description: str = ""
+    pub author: str = ""
+    pub main: str = "main.lua"
+    /// "browser" for the one whose tools are part of bfazai.
+    pub native: str = ""
+    pub permissions: Permissions = Permissions {}
+    pub settings: Vec<Setting> = []
+    /// Offers the user to add folders; a plugin that lists some has that anyway.
+    pub folders: bool = false
+}
+
+fn text_problem(field: str, v: str, most: u64, required: bool) -> str {
+    let f: str = bfazai.quote(field)
+    if required && v.trim() == "" { return "$f is missing" }
+    if std.text.char_count(v) > most { return "$f is longer than $most characters" }
+    if !plain(v) { return "$f has characters that can't be shown" }
+    ""
+}
+
+fn must(why: str) fails { bfazai.Fail } { if why != "" { fail bad(why) } }
+
+/// Refuses a key that isn't known or that is there twice.
+fn known(v: std.json.Value, names: [str], where: str) fails { bfazai.Fail } {
+    let .Object { keys, .. } = v else { fail bad("${where}must be an object") }
+    for i in 0..keys.len() {
+        if !has(names, keys[i]) { fail bad("${where}unknown field ${bfazai.quote(bfazai.clip(keys[i], 40))}") }
+        for j in 0..i { if keys[i] == keys[j] { fail bad("${where}${bfazai.quote(keys[i])} is there twice") } }
+    }
+}
+
+fn read_text(v: std.json.Value, key: str) -> str fails { bfazai.Fail } { if v.get_view(key) is .Some(x) { x.as_str() ?? fail bad("${bfazai.quote(key)} must be text") } else { "" } }
+
+fn read_flag(v: std.json.Value, key: str) -> bool fails { bfazai.Fail } { if v.get_view(key) is .Some(x) { x.as_bool() ?? fail bad("${bfazai.quote(key)} must be true or false") } else { false } }
+
+fn read_number(v: std.json.Value, key: str) -> Option<f64> fails { bfazai.Fail } {
+    if v.get_view(key) is .Some(x) {
+        let n: f64 = x.as_f64() ?? fail bad("${bfazai.quote(key)} must be a number")
+        if !(n >= -NUMBER_MOST && n <= NUMBER_MOST) { fail bad("min, max and step can't be that large") }
+        .Some(n)
+    } else { .None }
+}
+
+/// A list of texts; `.None` when it is something else.
+pub fn texts(v: std.json.Value) -> Option<Vec<str>> {
+    let .List { items } = v else { return .None }
+    let out: Vec<str> = []
+    for i in 0..items.len() {
+        let x: view std.json.Value = items[i]
+        out.push(x.as_str() ?? return .None) }
+    .Some(out)
+}
+
+fn read_list(v: std.json.Value, key: str) -> Vec<str> fails { bfazai.Fail } { if v.get_view(key) is .Some(x) { texts(x) ?? fail bad("permissions.$key must be a list of texts") } else { [] } }
+
+fn file_problem(name: str) -> str {
+    for part in name.split("/") { if part == "" || part == "." || part == ".." { return "${bfazai.quote(name)} leads out of the plugin" } }
+    if name.contains("\\") || name.contains(":") || !plain(name) || name.len() > 200 { return "${bfazai.quote(bfazai.clip(name, 60))} isn't a name a file can have on every system" }
+    ""
+}
+
+fn line_of(s: str, at: u64) -> u64 {
+    let n: u64 = 1
+    for i in 0..std.num.min(at, s.len()) { if s.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+/// Reads and checks a plugin.json. `own` allows the field only bfazai's own plugins may use.
+pub fn manifest(raw: str, own: bool) -> Manifest fails { bfazai.Fail } {
+    try { read_manifest(raw, own)? } catch { bfazai.Fail { msg } => fail bad("plugin.json: $msg") }
+}
+
+fn read_manifest(raw: str, own: bool) -> Manifest fails { bfazai.Fail } {
+    if raw.len() > MANIFEST_MOST { fail bad("it is larger than ${MANIFEST_MOST / 1024} KB") }
+    let s: str = if raw.starts_with("\u{feff}") { raw[3..raw.len()].clone() } else { raw.clone() }
+    if s.trim() == "" { fail bad("the file is empty") }
+    let v: std.json.Value = std.json.Value.parse(s) catch { std.json.Bad { at, .. } => fail bad("line ${line_of(s, at)}: not valid JSON") }
+    known(v, ["id", "name", "version", "api", "description", "author", "main", "native", "permissions", "settings", "folders"], "")?
+    let m: Manifest = Manifest { id: read_text(v, "id")?, name: read_text(v, "name")?, version: read_text(v, "version")?, description: read_text(v, "description")?, author: read_text(v, "author")?, native: read_text(v, "native")?, folders: read_flag(v, "folders")? }
+    must(id_problem(m.id))?
+    let api: u64 = if v.get_view("api") is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+    if api != API { fail bad("\"api\" must be $API") }
+    must(text_problem("name", m.name, 60, true))?
+    must(text_problem("version", m.version, 32, true))?
+    must(text_problem("description", m.description, 300, false))?
+    must(text_problem("author", m.author, 100, false))?
+    if m.native != "" && !own { fail bad("\"native\" is only for the plugins that come with bfazai") }
+    if m.native != "" && m.native != "browser" { fail bad("unknown \"native\" value ${bfazai.quote(m.native)}") }
+    let main: str = read_text(v, "main")?
+    if main != "" { m.main = main }
+    must(file_problem(m.main))?
+    if !m.main.ends_with(".lua") { fail bad("\"main\" must be a .lua file") }
+    if v.get_view("permissions") is .Some(p) {
+        known(p, ["http", "commands", "secrets", "read", "write", "tools", "ui", "html", "ask"], "permissions: ")?
+        m.permissions = Permissions {
+            http: read_list(p, "http")?, commands: read_list(p, "commands")?, secrets: read_list(p, "secrets")?, read: read_list(p, "read")?, write: read_list(p, "write")?,
+            tools: read_list(p, "tools")?, ui: read_flag(p, "ui")?, html: read_flag(p, "html")?, ask: read_flag(p, "ask")?,
+        }
+        must(m.permissions.problem())?
+    }
+    if v.get_view("settings") is .Some(list) {
+        let .List { items } = list else { fail bad("\"settings\" must be a list of { \"key\": …, \"type\": …, \"label\": … }") }
+        for i in 0..items.len() {
+        let x: view std.json.Value = items[i]
+        m.settings.push(setting(x)?) }
+    }
+    check_settings(m)?
+    m
+}
+
+/// What concerns more than one setting.
+fn check_settings(m: Manifest) fails { bfazai.Fail } {
+    if m.settings.len() > SETTINGS_MOST { fail bad("${m.settings.len()} settings, at most $SETTINGS_MOST are allowed") }
+    let total: u64 = m.permissions.keys().len()
+    for i in 0..m.settings.len() {
+        let s: Setting = m.settings[i].clone()
+        for j in 0..i { if m.settings[j].key == s.key { fail bad("the setting ${bfazai.quote(s.key)} is declared twice") } }
+        if s.access == "none" { continue }
+        if s.fallback is .Paths(list) {
+            for p in list {
+                // In both places taking it out of the list would not take it away.
+                if m.permissions.read.contains(p) || m.permissions.write.contains(p) { fail bad("the setting ${bfazai.quote(s.key)}: ${bfazai.quote(p)} is in permissions too; the setting alone is enough") }
+                total += 1
+            }
+        }
+    }
+    if total > PERMISSIONS_MOST { fail bad("permissions and default paths: $total entries, at most $PERMISSIONS_MOST are allowed") }
+}
+
+fn setting(v: std.json.Value) -> Setting fails { bfazai.Fail } {
+    if !v.is_object() { fail bad("\"settings\" must be a list of { \"key\": …, \"type\": …, \"label\": … }") }
+    let key: str = if v.get_view("key") is .Some(k) { k.as_str() ?? "" } else { "" }
+    try { read_setting(v, key)? } catch { bfazai.Fail { msg } => fail bad("the setting ${bfazai.quote(bfazai.clip(key, 40))}: $msg") }
+}
+
+fn read_setting(v: std.json.Value, key: str) -> Setting fails { bfazai.Fail } {
+    let fine: bool = key != "" && key.len() <= 32 && key.byte(0) >= 'a' && key.byte(0) <= 'z'
+    for c in key.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { fine = false } }
+    if !fine { fail bad("the key must be 1 to 32 of a-z, 0-9 and _, starting with a letter") }
+    let named: str = read_text(v, "type")?
+    let kind: Kind = match named {
+        "toggle" => .Toggle, "number" => .Number, "slider" => .Slider, "text" => .Text, "choice" => .Choice, "paths" => .Paths,
+        _ => fail bad("the type must be toggle, number, slider, text, choice or paths, not ${bfazai.quote(bfazai.clip(named, 40))}"),
+    }
+    let names: Vec<str> = ["key", "type", "label", "hint", "default"]
+    match kind {
+        .Number | .Slider => for n in ["min", "max", "step", "unit"] { names.push(n.clone()) },
+        .Choice => names.push("choices"),
+        .Paths => for n in ["access", "files"] { names.push(n.clone()) },
+        _ => {},
+    }
+    known(v, names, "a $named: ")?
+    if v is .Object { keys, values } { for i in 0..keys.len() { if values[i].is_null() { fail bad("${bfazai.quote(keys[i])} is null; leave it out instead") } } }
+    let s: Setting = Setting { key: key.clone(), kind, label: read_text(v, "label")?, hint: read_text(v, "hint")?, unit: read_text(v, "unit")?, fallback: .Flag(false) }
+    must(text_problem("label", s.label, 60, true))?
+    must(text_problem("hint", s.hint, 200, false))?
+    must(text_problem("unit", s.unit, 12, false))?
+    if kind == .Number || kind == .Slider {
+        s.min = read_number(v, "min")?
+        s.max = read_number(v, "max")?
+        s.step = read_number(v, "step")? ?? 1.0
+        if s.step <= 0.0 { fail bad("step must be above 0") }
+        if kind == .Slider && (s.min is .None || s.max is .None) { fail bad("a slider needs min and max") }
+        if s.min is .Some(a) && s.max is .Some(b) {
+            if a >= b { fail bad("min must be below max") }
+            if s.step > b - a { fail bad("step is larger than the way from min to max") }
+        }
+    }
+    if kind == .Choice { s.choices = read_choices(v)? }
+    if kind == .Paths {
+        s.files = read_flag(v, "files")?
+        if v.get_view("access") is .Some(_) { s.access = read_text(v, "access")? }
+        if !has(["read", "write", "none"], s.access) { fail bad("access must be \"read\", \"write\" or \"none\"") }
+    }
+    s.fallback = if v.get_view("default") is .Some(d) { try { first_value(s, d)? } catch { bfazai.Fail { msg } => fail bad("default: $msg") } } else {
+        match kind { .Toggle => .Flag(false), .Text => .Text(""), .Paths => .Paths([]), _ => fail bad("default is missing") }
+    }
+    s
+}
+
+fn read_choices(v: std.json.Value) -> Vec<(str, str)> fails { bfazai.Fail } {
+    let out: Vec<(str, str)> = []
+    if v.get_view("choices") is .Some(c) && c is .List { items } {
+        for i in 0..items.len() {
+        let x: view std.json.Value = items[i]
+       
+            known(x, ["value", "label"], "choice ${out.len() + 1}: ")?
+            let (value, label) = (read_text(x, "value")?, read_text(x, "label")?)
+            must(text_problem("value", value, 64, true))?
+            must(text_problem("label", label, 60, false))?
+            if out.any({ o => o.0 == value }) { fail bad("the choice ${bfazai.quote(value)} is there twice") }
+            out.push((value.clone(), if label == "" { value } else { label }))
+        }
+    }
+    if out.len() < 2 || out.len() > CHOICES_MOST { fail bad("a choice needs 2 to $CHOICES_MOST choices") }
+    out
+}
+
+fn first_value(s: Setting, d: std.json.Value) -> Set fails { bfazai.Fail } {
+    if s.kind != .Paths { return s.value(d)? }
+    let list: Vec<str> = texts(d) ?? fail bad("it must be a list of paths")
+    if list.len() > PATHS_MOST { fail bad("more than $PATHS_MOST paths") }
+    must(check_list("paths", list, { p => folder_problem(p) }).replace("permissions.paths: ", ""))?
+    .Paths(list)
+}
+
+/// Checks a value of any kind but paths. The error continues "the value".
+pub fn Setting.value(s: Setting, v: std.json.Value) -> Set fails { bfazai.Fail } {
+    match s.kind {
+        .Toggle => .Flag(v.as_bool() ?? fail bad("it must be true or false")),
+        .Number | .Slider => .Num(s.number(v.as_f64() ?? fail bad("it must be a number"))?),
+        .Text => {
+            let t: str = v.as_str() ?? fail bad("it must be text")
+            if std.text.char_count(t) > TEXT_MOST { fail bad("it is longer than $TEXT_MOST characters") }
+            if !plain(t) { fail bad("it must be one line, without characters that can't be shown") }
+            .Text(t)
+        },
+        .Choice => {
+            let t: str = v.as_str() ?? ""
+            if !s.choices.any({ c => c.0 == t }) {
+                let names: Vec<str> = []
+                for c in s.choices { names.push(c.0.clone()) }
+                fail bad("it must be one of ${std.text.join(names, ", ")}")
+            }
+            .Text(t)
+        },
+        .Paths => fail bad("it can't be changed"),
+    }
+}
+
+/// `n` on its step, since what a slider sends is rarely exact.
+fn Setting.number(s: Setting, n: f64) -> f64 fails { bfazai.Fail } {
+    if !(n >= -NUMBER_MOST && n <= NUMBER_MOST) { fail bad("the number is too large") }
+    let from: f64 = s.min ?? 0.0
+    if s.min is .Some(a) && s.max is .Some(b) && (n < a || n > b) { fail bad("it goes from ${bfazai.num(a)} to ${bfazai.num(b)}") }
+    if s.min is .Some(a) && n < a { fail bad("it must be ${bfazai.num(a)} or more") }
+    if s.max is .Some(b) {
+        if n > b { fail bad("it must be ${bfazai.num(b)} or less") }
+        if n == b { return n }
+    }
+    let near: f64 = from + ((n - from) / s.step + 0.5).floor() * s.step
+    let off: f64 = if near > n { near - n } else { n - near }
+    if off > s.step * 1.0e-6 { fail bad("it goes in steps of ${bfazai.num(s.step)}") }
+    // 0.1 + 0.2 is written as 0.3.
+    let tidy: f64 = (near * 1.0e9 + 0.5).floor() / 1.0e9
+    if tidy == 0.0 { 0.0 } else if near > 1.0e6 || near < -1.0e6 { near } else { tidy }
+}
+
+/// What turning the plugin on agrees to: its permissions, with the default paths of its settings.
+pub fn Manifest.keys(m: Manifest) -> Vec<str> {
+    let out: Vec<str> = m.permissions.keys()
+    for s in m.settings {
+        if s.access == "none" { continue }
+        if s.fallback is .Paths(list) {
+            for p in list {
+                let k: str = "${s.access}${if s.files { "-file" } else { "" }}:$p"
+                if !out.contains(k) { out.push(k) }
+            }
+        }
+    }
+    out.sort()
+    out
+}
+
+/// The values the plugin has now: the user's where they fit what it declares, else its own.
+pub fn Manifest.values(m: Manifest, saved: std.json.Value) -> Vec<(str, Set)> {
+    let out: Vec<(str, Set)> = []
+    for s in m.settings {
+        let v: Set = s.fallback.clone()
+        if saved.get_view(s.key) is .Some(x) {
+            if s.kind == .Paths { if texts(x) is .Some(list) { v = .Paths(list) } } else if try { s.value(x)? } is .Ok(good) { v = good }
+        }
+        out.push((s.key.clone(), v))
+    }
+    out
+}

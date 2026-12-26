@@ -1,0 +1,294 @@
+/// What a plugin may do besides computing: the list in its plugin.json, how it is checked, and how it is
+/// said to the user in plain words.
+namespace bfazai.plugin
+
+pub const PERMISSIONS_MOST: u64 = 64
+/// Characters of one entry.
+pub const PERMISSION_MOST: u64 = 200
+/// In front of an id, in `tools`, it stands for all the tools of that plugin.
+pub const PLUGIN_TOOLS: str = "plugin:"
+
+@derive(Eq)
+pub struct Permissions {
+    pub http: Vec<str> = []
+    pub commands: Vec<str> = []
+    pub secrets: Vec<str> = []
+    pub read: Vec<str> = []
+    pub write: Vec<str> = []
+    pub tools: Vec<str> = []
+    pub ui: bool = false
+    pub html: bool = false
+    pub ask: bool = false
+}
+
+/// One parsed `http` entry.
+pub struct HostRule {
+    /// In lower case; for a wildcard, what follows `*.`.
+    pub host: str
+    pub port: u64 = 443
+    pub wildcard: bool = false
+    /// http on this computer.
+    pub local: bool = false
+}
+
+pub fn has(list: [str], s: str) -> bool {
+    for x in list { if x == s { return true } }
+    false
+}
+
+/// Why `items` can't be a list of permissions; "" when they can.
+fn check_list(name: str, items: [str], check: |str| -> str) -> str {
+    let i: u64 = 0
+    for s in items {
+        if s == "" || s.trim() != s || !plain(s) || std.text.char_count(s) > PERMISSION_MOST { return "permissions.$name: ${bfazai.quote(bfazai.clip(s, 60))} is empty, too long or has spaces or invisible characters around it" }
+        let why: str = check(s)
+        if why != "" { return "permissions.$name: ${bfazai.quote(s)} $why" }
+        if has(items[0..i], s) { return "permissions.$name: ${bfazai.quote(s)} is listed twice" }
+        i += 1
+    }
+    ""
+}
+
+pub fn Permissions.problem(p: Permissions) -> str {
+    let all: [str; 6] = [
+        check_list("http", p.http, { s => try { let _ = host_rule(s)?; "" } catch { bfazai.Fail { msg } => msg } }),
+        check_list("commands", p.commands, { s => command_problem(s) }),
+        check_list("secrets", p.secrets, { s => if name_like(s, 64) { "" } else { "must be letters, digits and _, not starting with a digit" } }),
+        check_list("read", p.read, { s => folder_problem(s) }),
+        check_list("write", p.write, { s => folder_problem(s) }),
+        check_list("tools", p.tools, { s => tool_problem(s) }),
+    ]
+    for why in all { if why != "" { return why.clone() } }
+    let total: u64 = p.http.len() + p.commands.len() + p.secrets.len() + p.read.len() + p.write.len() + p.tools.len()
+    if total > PERMISSIONS_MOST { "permissions: $total entries, at most $PERMISSIONS_MOST are allowed" } else { "" }
+}
+
+fn tool_problem(s: str) -> str {
+    if s.starts_with(PLUGIN_TOOLS) { return id_problem(s[PLUGIN_TOOLS.len()..s.len()]) }
+    if s == "*" { return "" }
+    if s.len() > 64 { return "is not a tool name" }
+    for c in s.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return "is not a tool name" } }
+    ""
+}
+
+/// Why `id` can't name a plugin; "" when it can. This also keeps ids safe as folder names.
+pub fn id_problem(id: str) -> str {
+    let ok: bool = id.len() >= 2 && id.len() <= 32 && id.byte(0) >= 'a' && id.byte(0) <= 'z'
+    for c in id.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { ok = false } }
+    if !ok { return "the id ${bfazai.quote(bfazai.clip(id, 40))} must be 2 to 32 of a-z, 0-9 and -, starting with a letter" }
+    let port: bool = id.len() == 4 && (id.starts_with("com") || id.starts_with("lpt")) && id.byte(3) >= '0' && id.byte(3) <= '9'
+    if port || has(["con", "prn", "aux", "nul", "conin", "conout"], id) { return "the id ${bfazai.quote(id)} is a reserved name on Windows" }
+    ""
+}
+
+/// `~/…` and full paths. The home folder itself and the disk's root are too much to agree to in one line.
+pub fn folder_problem(s: str) -> str {
+    let drive: bool = s.len() > 2 && s.byte(1) == ':' && (s.byte(2) == '/' || s.byte(2) == '\\')
+    if !s.starts_with("~/") && !s.starts_with("/") && !drive { return "must start with ~/ or be a full path" }
+    let skip: u64 = if s.starts_with("/") { 1 } else if drive { 3 } else { 2 }
+    let rest: str = s[skip..s.len()].clone()
+    if drive { rest = rest.replace("\\", "/") }
+    let named: bool = false
+    for part in rest.split("/") {
+        if part == "" { continue }
+        if part == "." || part == ".." { return "can't have . or .. in it" }
+        named = true
+    }
+    if named { "" } else { "is too broad: name a folder inside it" }
+}
+
+/// The grant in a canonical form, one text per permission, sorted.
+pub fn Permissions.keys(p: Permissions) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in p.http { out.push("http:$s") }
+    for s in p.commands { out.push("commands:$s") }
+    for s in p.secrets { out.push("secrets:$s") }
+    for s in p.read { out.push("read:$s") }
+    for s in p.write { out.push("write:$s") }
+    for s in p.tools { out.push("tools:$s") }
+    if p.ui { out.push("ui") }
+    if p.html { out.push("html") }
+    if p.ask { out.push("ask") }
+    out.sort()
+    out
+}
+
+/// Whether everything in `want` was agreed to. Writing includes reading, and a folder what is a file of
+/// that name.
+pub fn covered(granted: Vec<str>, want: Vec<str>) -> bool {
+    for w in want {
+        if granted.contains(w) || w.starts_with("tools:") && granted.contains("tools:*") { continue }
+        let at: u64 = w.find(":") ?? w.len()
+        let more: Vec<str> = match w[0..at] {
+            "read" => ["write"],
+            "write-file" => ["write"],
+            "read-file" => ["read", "write", "write-file"],
+            _ => [],
+        }
+        if !more.any({ kind => granted.contains("$kind${w[at..w.len()]}") }) { return false }
+    }
+    true
+}
+
+/// Tools that share a sentence are one line for the user, so a sentence may say more than one tool alone
+/// can do, never less.
+const MEANS: [(str, str); 10] = [
+    ("See your screen", "screenshot"),
+    ("See your open windows and what is in them", "windows elements"),
+    ("Click, type and press keys in your apps", "click double_click right_click move drag scroll click_element set_text type_text press_keys"),
+    ("Bring windows to the front, and open apps, links and files", "focus_window launch_app open_url open_file"),
+    ("Read what you copied", "clipboard_get"),
+    ("Replace what you copied", "clipboard_set"),
+    ("See your browser's tabs and read the pages in them", "browser_tabs browser_snapshot browser_text browser_screenshot browser_wait"),
+    ("Open, change and close browser tabs, and click and type there", "browser_activate browser_open browser_close browser_navigate browser_click browser_fill browser_select browser_press browser_scroll"),
+    ("Run any command on this computer, asking as bfazai does", "run_command"),
+    ("Draw on your screen", "annotate clear_annotations"),
+]
+
+/// Each permission in plain words.
+pub fn Permissions.sentences(p: Permissions) -> Vec<str> {
+    let out: Vec<str> = []
+    if !p.http.is_empty() { out.push("Reach ${std.text.join(p.http, ", ")} on the network") }
+    if !p.commands.is_empty() {
+        let quoted: Vec<str> = []
+        for c in p.commands { quoted.push("“$c”") }
+        out.push("Run without asking, with anything after it: ${std.text.join(quoted, ", ")}")
+    }
+    if !p.read.is_empty() { out.push("Read files in ${std.text.join(p.read, ", ")}") }
+    if !p.write.is_empty() { out.push("Read, change and delete files in ${std.text.join(p.write, ", ")}") }
+    for s in p.secrets { out.push("Use the secret $s, once you set it") }
+    for s in p.tools {
+        let what: str = "Use bfazai's $s tool"
+        if s == "*" { what = "Use every bfazai tool: see the screen, click, type and the rest" } else if s.starts_with(PLUGIN_TOOLS) { what = "Use the tools of the plugin ${s[PLUGIN_TOOLS.len()..s.len()]}" } else {
+            for m in MEANS { if m.1.split(" ").contains(s) { what = m.0.clone() } }
+        }
+        if !out.contains(what) { out.push(what) }
+    }
+    if p.ui { out.push("Show its own screens") }
+    if p.html { out.push("Show its own HTML pages, if “Custom HTML screens” is on in the settings") }
+    if p.ask { out.push("Start a request to the agent when you use its screen") }
+    out
+}
+
+// ---- hosts ----
+
+fn port_of(s: str) -> u64 fails { bfazai.Fail } {
+    let n: u64 = std.num.parse_u64(s) ?? 0
+    if n < 1 || n > 65535 || "$n" != s { fail bad("has a port that isn't 1 to 65535") }
+    n
+}
+
+/// The four numbers of an IPv4 address.
+pub fn ipv4(s: str) -> Option<[u8; 4]> {
+    let parts: Vec<str> = s.split(".")
+    if parts.len() != 4 { return .None }
+    let out: [u8; 4] = [0, 0, 0, 0]
+    for i in 0..4 {
+        let n: u64 = std.num.parse_u64(parts[i]) ?? 256
+        if n > 255 || "$n" != parts[i] { return .None }
+        out[i] = n.to_u8()
+    }
+    .Some(out)
+}
+
+/// Whether an address belongs to the open internet and not to this computer, its network or a special use.
+pub fn is_public(a: [u8; 4]) -> bool {
+    let (x, y, z) = (a[0], a[1], a[2])
+    !(x == 0 || x == 10 || x == 127 || x >= 224 || x == 100 && y >= 64 && y < 128 || x == 169 && y == 254 || x == 172 && y >= 16 && y < 32 || x == 192 && y == 168
+        || x == 192 && y == 0 && (z == 0 || z == 2) || x == 192 && y == 88 && z == 99 || x == 198 && (y == 18 || y == 19) || x == 198 && y == 51 && z == 100 || x == 203 && y == 0 && z == 113)
+}
+
+/// An ASCII name of at least two labels, whose last isn't a number: a resolver could read 127.1 as an address.
+fn valid_host(h: str) -> bool {
+    let labels: Vec<str> = h.split(".")
+    if h.len() > 253 || labels.len() < 2 { return false }
+    for l in labels {
+        if l == "" || l.len() > 63 || l.starts_with("-") || l.ends_with("-") { return false }
+        for c in l.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return false } }
+    }
+    let last: str = labels[labels.len() - 1]
+    last.byte(0) < '0' || last.byte(0) > '9'
+}
+
+pub fn host_rule(s: str) -> HostRule fails { bfazai.Fail } {
+    if s.starts_with("http://") {
+        let rest: str = s[7..s.len()].clone()
+        let at: u64 = rest.find(":") ?? 0
+        if rest[0..at] != "localhost" && rest[0..at] != "127.0.0.1" { fail bad("must be http://localhost:PORT or http://127.0.0.1:PORT; other hosts are reached over https, listed without a scheme") }
+        return HostRule { host: rest[0..at].clone(), port: port_of(rest[at + 1..rest.len()])?, local: true }
+    }
+    for c in ["/", "@", "?", "#", "[", "]"] { if s.contains(c) { fail bad("must be a host such as api.example.com, without a scheme or path") } }
+    let low: str = ascii_low(s)
+    let r: HostRule = HostRule { host: low.clone() }
+    if try { low.find(":")? } is .Ok(at) {
+        r.port = port_of(low[at + 1..low.len()])?
+        r.host = low[0..at].clone()
+    }
+    if r.host.starts_with("*.") {
+        r.wildcard = true
+        r.host = r.host[2..r.host.len()].clone()
+    }
+    if ipv4(r.host) is .Some(a) {
+        if r.wildcard || !is_public(a) { fail bad("is an address on a private network") }
+        return r
+    }
+    if r.host == "localhost" || r.host.ends_with(".localhost") { fail bad("must be written http://localhost:PORT") }
+    if !valid_host(r.host) { fail bad("must be a full host name such as api.example.com") }
+    r
+}
+
+pub fn ascii_low(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { out.push_scalar(if c >= 'A' && c <= 'Z' { c + 32 } else { c }) }
+    out
+}
+
+pub fn HostRule.allows(r: HostRule, scheme: str, host: str, port: u64) -> bool {
+    if port != r.port || (scheme == "http") != r.local { return false }
+    if r.wildcard { host.ends_with(".${r.host}") } else { host == r.host }
+}
+
+// ---- commands ----
+
+/// Programs that run other programs or code given in their arguments, so allowing a prefix of one would
+/// allow everything. No such list can be complete, since many ordinary programs have an option that runs a
+/// command, which is why a permission is shown to the user as the exact words it allows.
+const FORBIDDEN: [(str, str); 4] = [
+    ("it is a shell", "sh bash rbash dash ash zsh fish ksh mksh pdksh csh tcsh elvish nu xonsh oil osh ysh rc es pwsh powershell cmd command busybox toybox"),
+    ("it runs programs as another user", "sudo sudoedit doas su pkexec run0 runuser setpriv gosu kdesu gksu runas"),
+    ("it is an interpreter", "python pypy ipython node nodejs deno bun tsx ts-node perl raku ruby irb php lua luajit tclsh wish expect awk gawk mawk nawk osascript wscript cscript mshta java jshell groovy scala kotlin r rscript julia guile racket sbcl clisp emacs vim vi nvim view ex ed gdb lldb erl escript elixir iex ghci runghc octave gnuplot m4 dc sqlite3 make gmake cmake ninja just task go cargo dotnet jq-shell blood"),
+    ("it runs other programs", "env xargs parallel find fd fdfind nohup nice ionice chrt taskset timeout gtimeout stdbuf setsid time watch entr script unbuffer flock chroot unshare nsenter bwrap firejail flatpak-spawn systemd-run machinectl systemd-nspawn at batch crontab start-stop-daemon daemonize ssh sshpass mosh tmux screen npx pnpx bunx uvx uv pipx npm pnpm yarn poetry rye nix nix-shell nix-env docker podman distrobox toolbox kubectl strace ltrace perf rlwrap socat nc ncat netcat rundll32 regsvr32 wsl conhost forfiles schtasks wmic msiexec setarch linux32 linux64 dbus-run-session exec eval open-vt openvt xterm foot kitty alacritty wezterm ghostty konsole gnome-terminal niri swaymsg hyprctl sway i3-msg fazai bfazai"),
+]
+
+/// Why a program can't be listed, or "". It looks at the name without its folder, extension, version
+/// ("python3.13") or upper case.
+pub fn forbidden(name: str) -> str {
+    let n: str = ascii_low(name.replace("\\", "/"))
+    if try { std.text.rfind(n, "/")? } is .Ok(at) { n = n[at + 1..n.len()].clone() }
+    for ext in [".exe", ".com", ".cmd", ".bat", ".ps1"] { if n.ends_with(ext) { n = n[0..n.len() - ext.len()].clone() } }
+    let end: u64 = n.len()
+    while end > 0 && (n.byte(end - 1) >= '0' && n.byte(end - 1) <= '9' || n.byte(end - 1) == '.' || n.byte(end - 1) == '-') { end -= 1 }
+    for f in FORBIDDEN {
+        let names: Vec<str> = f.1.split(" ")
+        if names.contains(n) || names.contains(n[0..end]) { return f.0.clone() }
+    }
+    ""
+}
+
+fn command_problem(s: str) -> str {
+    let words: Vec<str> = s.split(" ")
+    if words.contains("") || s.contains("\t") { return "must have single spaces between its words" }
+    let first: str = words[0]
+    for c in ["/", "\\", ":", "~", "$$"] { if first.contains(c) { return "must start with the name of a program, not a path" } }
+    if first.starts_with("-") || first.starts_with(".") { return "must start with the name of a program, not a path" }
+    let why: str = forbidden(first)
+    if why != "" { "can't be allowed: $why. Use fazai.call(\"run_command\", …), which asks the user" } else { "" }
+}
+
+/// Whether `argv` begins with the words of the entry `rule`.
+pub fn command_allows(rule: str, argv: Vec<str>) -> bool {
+    let words: Vec<str> = rule.split(" ")
+    if argv.len() < words.len() { return false }
+    for i in 0..words.len() { if words[i] != argv[i] { return false } }
+    true
+}

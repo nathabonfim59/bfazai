@@ -1,0 +1,39 @@
+namespace bfazai.plugin
+
+fn said(p: str, text: str) -> str fails { bfazai.Fail } {
+    if pattern(p)?.fits(text, request_words(text)) is .Some(got) {
+        let out: str = "yes"
+        for g in got { out.push(" ${g.0}=${g.1}") }
+        out
+    } else { "no" }
+}
+
+test "a phrase takes the whole request, whatever its case, accents and punctuation" {
+    let cases: [(str, str, str); 21] = [
+        ("próximo", "PROXIMO!", "yes"), ("proximo", "Próximo.", "yes"), ("next one", "  Next,   one… ", "yes"), ("next", "next one", "no"),
+        ("what's next", "Whats next?", "yes"), ("what's next", "What’s next?", "yes"), ("ação", "ac\u{327}a\u{303}o", "yes"),
+        ("open project {name}", "Open project São Paulo, v2.5.", "yes name=São Paulo, v2.5"), ("open {name}", "open C++", "yes name=C++"),
+        ("open {name}", "open “~/notes/a.md”", "yes name=~/notes/a.md"), ("open {name}", "open", "no"), ("open {name}", "open ~", "yes name=~"),
+        ("open {name}", "Open ~.", "yes name=~"), ("show {a} in {b}", "show cats in ~/x", "yes a=cats b=~/x"), ("open {name} now", "open ~/ now", "yes name=~/"),
+        ("open x", "open x~", "yes"), ("{a} to {b}", "go to a to b", "yes a=go b=a to b"), ("move {a} to {b} now", "move x to y to z now", "yes a=x b=y to z"),
+        ("{x} please", "Do it, please", "yes x=Do it"), ("ОТКРЫТЬ ёлку", "открыть Ёлку", "yes"), ("打开 {x}", "打开 “文件”。", "yes x=文件”。"),
+    ]
+    for c in cases { std.test.assert_eq("${c.0} on ${c.1}", said(c.0, c.1)?, c.2) }
+}
+
+test "a phrase that could take every request, or that can't be read, is refused" {
+    let long: str = std.text.repeat("a ", 40)
+    for b in ["", "{all}", "{a}{b} x", "x {a} {b}", "x {a} y {a}", "x {a", "x a}", "x {}", "x {a b}", "...", long, "a\u{1b}b", "a\u{202e}b"] {
+        let taken: bool = try { let _ = pattern(b)?; true } catch { bfazai.Fail { .. } => false }
+        std.test.assert_eq(b, taken, false)
+    }
+}
+
+test "a hostile request costs no more than its length" {
+    let p: Pattern = pattern("{a} x {b} x {c} x {d} x {e} x {f} x {g} x {h} y")?
+    let text: str = std.text.repeat("x ", REQUEST_WORDS)
+    let w: Vec<Word> = request_words(text)
+    assert w.len() == REQUEST_WORDS
+    assert p.fits(text, w) is .None
+    assert request_words(std.text.repeat("x ", REQUEST_WORDS + 1)).is_empty()
+}

@@ -1,0 +1,102 @@
+namespace bfazai.plugin
+
+fn why(raw: str, own: bool = false) -> str { try { let _ = manifest(raw, own)?; "" } catch { bfazai.Fail { msg } => msg } }
+
+fn with(more: str) -> str { "{\"id\":\"ok\",\"name\":\"n\",\"version\":\"1\",\"api\":1$more}" }
+
+fn says(got: str, want: str) needs { std.test.Asserts } {
+    if !got.contains(want) { std.test.assert_eq("the message", got, want) }
+    assert got.contains(want)
+}
+
+test "a wrong plugin.json says what is wrong" {
+    says(why(with(",\"permissions\":{\"exec\":[\"x\"]}")), "exec")
+    says(why("{\"id\":\"ok\",\"name\":\"n\",\"version\":\"1\",\"api\":2}"), "\"api\" must be 1")
+    says(why("{\"id\":\"Bad\",\"name\":\"n\",\"version\":\"1\",\"api\":1}"), "the id")
+    says(why("{\"id\":\"con\",\"name\":\"n\",\"version\":\"1\",\"api\":1}"), "reserved")
+    says(why(with(",\"native\":\"browser\"")), "only for the plugins that come with bfazai")
+    says(why("{\"id\":\"ok\",\"name\":\"a\\u202eb\",\"version\":\"1\",\"api\":1}"), "can't be shown")
+    says(why(with(",\"main\":\"../x.lua\"")), "leads out")
+    says(why("{\n\"id\": x\n}"), "line 2")
+    says(why("${with("")} x"), "line 1")
+    says(why(with(",\"nme\":1")), "unknown field")
+    says(why(with(",\"id\":\"no\"")), "twice")
+    std.test.assert_eq("a good one", why(with(",\"native\":\"browser\""), true), "")
+}
+
+test "permissions that would allow everything are refused" {
+    let cases: [(str, str); 6] = [
+        ("http", "localhost|http://example.com:80|https://a.com|10.0.0.1|127.0.0.1|*.com|a.com/x|u@a.com|a.com:0|http://localhost|http://192.168.1.1:80|127.1|*|[::1]|foo.localhost|169.254.169.254|100.64.0.1"),
+        ("commands", "sh|bash -c|/usr/bin/ffmpeg|../x|python3.13 x.py|sudo ls|env|xargs|find|node|Bash|busybox|nohup x|a  b|bash.exe|ssh host|perl5.38|bfazai plugin"),
+        ("read", "~|~/|/|~/../x|relative|/a/../b|~/a/./b"),
+        ("write", "~|/"),
+        ("secrets", "A-B|1A|A B"),
+        ("tools", "Click|a-b|plugin:X"),
+    ]
+    for c in cases { for s in c.1.split("|") { if why(with(",\"permissions\":{\"${c.0}\":[${bfazai.quote(s)}]}")) == "" { std.test.assert_eq(c.0, s, "refused") } } }
+    let good: str = "\"http\":[\"api.example.com\",\"*.example.com:8443\",\"http://localhost:3000\",\"1.1.1.1\"],\"commands\":[\"ffmpeg -i\"],\"read\":[\"~/Pictures\",\"C:/Users/x\"],\"write\":[\"/srv/x\"],\"secrets\":[\"KEY_1\"],\"tools\":[\"*\",\"plugin:notes\"],\"ui\":true"
+    std.test.assert_eq("good ones", why(with(",\"permissions\":{$good}")), "")
+}
+
+test "every plugin that comes with bfazai has a good plugin.json" {
+    let seen: u64 = 0
+    for f in BUNDLED {
+        if !f.0.ends_with("/plugin.json") { continue }
+        std.test.assert_eq(f.0, why(f.1, true), "")
+        assert "${manifest(f.1, true)?.id}/plugin.json" == f.0
+        seen += 1
+    }
+    assert seen == 6
+}
+
+test "what was agreed to covers less, never more" {
+    let cases: [(str, str, bool); 9] = [
+        ("read:~/a", "read:~/a", true), ("write:~/a", "read:~/a", true), ("read:~/a", "write:~/a", false), ("tools:*", "tools:click", true), ("tools:click", "tools:*", false),
+        ("write:~/a", "write-file:~/a", true), ("write-file:~/a", "read-file:~/a", true), ("read-file:~/a", "read:~/a", false), ("read:~/a", "read:~/a/b", false),
+    ]
+    for c in cases { std.test.assert_eq("${c.0} for ${c.1}", covered([c.0.clone()], [c.1.clone()]), c.2) }
+}
+
+test "the sentences name everything" {
+    let p: Permissions = Permissions { http: ["a.com", "b.com"], commands: ["ffmpeg -i"], secrets: ["KEY"], read: ["~/r"], write: ["~/w"], tools: ["click", "type_text", "plugin:notes", "odd"], ui: true, html: true, ask: true }
+    let all: str = std.text.join(p.sentences(), "\n")
+    for s in ["a.com, b.com", "“ffmpeg -i”", "KEY", "~/r", "Read, change and delete files in ~/w", "Click, type", "plugin notes", "bfazai's odd tool", "own screens", "HTML", "Start a request"] { says(all, s) }
+    assert p.sentences().len() == 11
+}
+
+fn one(more: str) -> str { why(with(",\"settings\":[{\"key\":\"k\",\"label\":\"L\",$more}]")) }
+
+test "settings are checked with their key" {
+    let bad: [(str, str); 14] = [
+        ("\"type\":\"odd\"", "the type must be"), ("\"type\":\"toggle\",\"min\":1", "min"), ("\"type\":\"number\"", "default is missing"), ("\"type\":\"slider\",\"default\":1", "needs min and max"),
+        ("\"type\":\"slider\",\"min\":2,\"max\":1,\"default\":1", "below max"), ("\"type\":\"slider\",\"min\":1,\"max\":2,\"step\":3,\"default\":1", "step is larger"),
+        ("\"type\":\"number\",\"step\":0,\"default\":1", "above 0"), ("\"type\":\"number\",\"min\":5,\"default\":1", "5 or more"), ("\"type\":\"choice\",\"choices\":[{\"value\":\"a\"}],\"default\":\"a\"", "2 to 20"),
+        ("\"type\":\"choice\",\"choices\":[{\"value\":\"a\"},{\"value\":\"b\"}],\"default\":\"c\"", "one of a, b"), ("\"type\":\"text\",\"default\":\"a\\nb\"", "one line"), ("\"type\":\"paths\",\"access\":\"all\"", "access must be"),
+        ("\"type\":\"paths\",\"default\":[\"~\"]", "full path"), ("\"type\":\"toggle\",\"hint\":null", "is null"),
+    ]
+    for c in bad {
+        says(one(c.0), "the setting \"k\"")
+        says(one(c.0), c.1)
+    }
+    std.test.assert_eq("a slider", one("\"type\":\"slider\",\"min\":0,\"max\":1,\"step\":0.1,\"default\":0.3"), "")
+    says(why(with(",\"permissions\":{\"read\":[\"~/a\"]},\"settings\":[{\"key\":\"k\",\"label\":\"L\",\"type\":\"paths\",\"default\":[\"~/a\"]}]")), "in permissions too")
+}
+
+test "a saved value that no longer fits counts as the default" {
+    let m: Manifest = manifest(with(",\"settings\":[{\"key\":\"n\",\"label\":\"N\",\"type\":\"slider\",\"min\":0,\"max\":1,\"step\":0.1,\"default\":0.5},{\"key\":\"p\",\"label\":\"P\",\"type\":\"paths\",\"access\":\"write\",\"default\":[\"~/a\"]}]"), false)?
+    assert m.keys() == ["write:~/a"]
+    assert m.values(std.json.Value.parse("{\"n\":0.30000000000000004,\"p\":[\"~/b\"]}")?) == [("n", .Num(0.3)), ("p", .Paths(["~/b"]))]
+    assert m.values(std.json.Value.parse("{\"n\":7,\"p\":3}")?) == [("n", .Num(0.5)), ("p", .Paths(["~/a"]))]
+}
+
+test "a host is matched whole" {
+    assert host_rule("*.a.com")?.allows("https", "x.a.com", 443)
+    assert !host_rule("*.a.com")?.allows("https", "a.com", 443)
+    assert !host_rule("*.a.com")?.allows("https", "xa.com", 443)
+    assert !host_rule("a.com")?.allows("http", "a.com", 443)
+    assert !host_rule("a.com")?.allows("https", "a.com", 8443)
+    assert host_rule("http://localhost:80")?.allows("http", "localhost", 80)
+    assert command_allows("ffmpeg -i", ["ffmpeg", "-i", "x"])
+    assert !command_allows("ffmpeg -i", ["ffmpeg", "x", "-i"])
+    assert !command_allows("ffmpeg -i", ["ffmpeg"])
+}
