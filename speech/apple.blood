@@ -54,6 +54,7 @@ pub fn voice_room_on_mac() needs { bfazai.sys.Sys, std.sys.Host } fails { std.sy
     let mouth: u64 = bfazai.sys.mac_mouth()
     if mouth == 0 { return room_says("error", 0, "start")? }
     room_says("ready", 0, "")?
+    bfazai.sys.set_nonblocking(0)
     let io: bfazai.sys.Lines = bfazai.sys.lines(MAX_EVENT)
     let speaks: u64 = 0
     // Whether it was heard to speak, and until when it may take to begin.

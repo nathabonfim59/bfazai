@@ -126,6 +126,7 @@ pub fn serve(daemon: u32) needs { bfazai.sys.Sys, std.sys.Host } {
     let win: u64 = bfazai.sys.tray_window()
     if win == 0 { return }
     let h: Hold = Hold { win }
+    bfazai.sys.set_nonblocking(0)
     let link: bfazai.sys.Lines = bfazai.sys.lines(LINE_MOST)
     let talking: bool = false
     loop {

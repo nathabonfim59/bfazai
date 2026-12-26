@@ -17,11 +17,15 @@ pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
     true
 }
 
+/// The mark of this test's commands. As in use no two have the same: on macOS a keeper also ends what
+/// lost its parent and has its command's mark, and tests run side by side.
+pub fn mark_here() -> str needs { bfazai.sys.Sys } { "m${bfazai.sys.my_pid()}" }
+
 /// Starts `script` below a keeper.
 fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
     // A program that macOS sees for the first time is looked at before it runs.
     let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 6") } else { script }
-    start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(line)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=m1"], cwd: "/" })?
+    start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(line)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=${mark_here()}"], cwd: "/" })?
 }
 
 /// What the keeper says in the end, within ten seconds, and the command's output.
@@ -71,7 +75,7 @@ test "a command under a keeper answers with its code and output" {
         let k: Kept = keeping("echo \"$$BFAZAI_COMMAND\"; exit 3")?
         let (s, out) = outcome(mut k)
         let r: Report = report(s)
-        assert out == "m1\n"
+        assert out == "${mark_here()}\n"
         assert r.error == "" && r.code == 3 && !r.stopped && r.ended.is_empty() && r.left.is_empty()
         let killed: Kept = keeping("kill -9 $$$$")?
         let (s2, _) = outcome(mut killed)

@@ -63,13 +63,14 @@ fn from_command(script: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails
     let path: str = dir.path().clone()
     defer std.r#test.TempDir.close_quiet(move dir)
     let d: Door = door(path)?
-    let k: bfazai.keeper.Kept = bfazai.keeper.start(bfazai.keeper.pretend(), shell("${script.replace("CLIENT", d.client)}\nsleep 5", "m1"))?
-    let whose: str = next(d, known("m1", k.child.pid))
+    let k: bfazai.keeper.Kept = bfazai.keeper.start(bfazai.keeper.pretend(), shell("${script.replace("CLIENT", d.client)}\nsleep 5", bfazai.keeper.mark_here()))?
+    let whose: str = next(d, known(bfazai.keeper.mark_here(), k.child.pid))
     k.stop(std.sys.Clock.now())
     let end: u64 = std.sys.Clock.now() + 10_000_000_000
     while k.look(std.sys.Clock.now()) is .Running && std.sys.Clock.now() < end { let _ = bfazai.sys.wait_one(k.ready_fd(), bfazai.sys.POLLIN, 20) }
     bfazai.sys.close(d.listener)
-    whose
+    // So that the tests read the same each time.
+    if whose == bfazai.keeper.mark_here() { "m1" } else { whose }
 }
 
 test "every way a command calls is known as the command's" {
