@@ -47,7 +47,8 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
         "ctl.settings" => {
             let new: Result<bfazai.config.Settings, bfazai.Fail> = try bfazai.config.parse(text(r.params, "Settings"))
             match new {
-                .Ok(s) => {
+                .Ok(raw) => {
+                    let s: bfazai.config.Settings = bfazai.config.held(raw)
                     if r.from.ours && b.want_settings(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.from, s) { return .None }
                     error = try { b.set_settings(s)?; "" } catch { bfazai.Fail { msg } => msg }
                 },
@@ -179,7 +180,8 @@ fn pause_for(due: u64, now: u64) -> i32 {
 
 /// What bfazai says when it has no terminal, and what it said the last time.
 fn own_log() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
-    let dir: str = "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai/logs"
+    // Where the Console of macOS looks.
+    let dir: str = if std.os.macos() { "${std.sys.Env.var("HOME") ?? ""}/Library/Logs/bfazai" } else { "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai/logs" }
     std.sys.Fs.make_dir_all(dir)?
     if std.sys.Fs.exists("$dir/bfazai.log")? { let _ = try std.sys.Fs.rename("$dir/bfazai.log", "$dir/bfazai.old.log") }
     bfazai.sys.leave_console("$dir/bfazai.log")
@@ -237,7 +239,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         if log != "" && now >= looked + LOG_EVERY {
             looked = now
             if try { std.sys.Fs.stat(log)? } is .Ok(st) && st.len > LOG_MOST {
-                bfazai.sys.leave_console("NUL")
+                bfazai.sys.leave_console("")
                 log = ""
             }
         }

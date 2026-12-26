@@ -339,6 +339,7 @@ fn mac_heard(e: u64) -> Option<Told> needs { Sys } {
     let device: bool = kind <= 7 || kind == 10 || kind == 11 || kind == 22 || kind >= 25 && kind <= 27
     if device && kind != 5 && own_input(msg(e, "CGEvent")) { return .None }
     note_on(app, N_EVENT, e)
+    if kit_takes(app, win, e, kind) { return .None }
     if kind == 10 || kind == 11 || kind == 12 { return mac_key(app, win, e, kind, framed) }
     if kind == 9 { return mac_told(win, 0x2a3, 0, 0) }
     if kind == 22 { return mac_wheel(win, e) }

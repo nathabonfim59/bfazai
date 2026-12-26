@@ -70,7 +70,15 @@ pub fn load() -> Settings needs { std.sys.Host } fails { bfazai.Fail } {
     if !(std.sys.Fs.exists(path) ?? true) { path = "${base("XDG_CONFIG_HOME", ".config")}/fazai/settings.json" }
     if !(std.sys.Fs.exists(path) ?? true) { return Settings {} }
     let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, SETTINGS_MAX) catch { _ => fail bfazai.Fail { msg: "settings: can't read $path" } }
-    parse(std.text.from_utf8_lossy(raw.view_of())) catch { bfazai.Fail { msg } => fail bfazai.Fail { msg: "settings: $path: $msg" } }
+    held(parse(std.text.from_utf8_lossy(raw.view_of())) catch { bfazai.Fail { msg } => fail bfazai.Fail { msg: "settings: $path: $msg" } })
+}
+
+/// Settings as this system lets them be. macOS always allows seeing when the user takes over, once asked,
+/// so there bfazai never acts without it.
+pub fn held(s: Settings) -> Settings {
+    let out: Settings = s.clone()
+    if std.os.macos() { out.need_takeover = true }
+    out
 }
 
 fn wrong(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }

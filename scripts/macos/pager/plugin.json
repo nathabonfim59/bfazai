@@ -1,0 +1,1 @@
+{"id": "pager", "name": "Pager", "version": "1.0.0", "api": 1, "description": "Shows an HTML page for a check.", "permissions": {"ui": true, "html": true, "tools": ["screenshot", "click", "wait"]}}

@@ -1,0 +1,1 @@
+{"id": "vw", "name": "Viewer", "version": "1.0.0", "api": 1, "description": "Shows views for a check.", "permissions": {"ui": true, "html": true, "tools": ["screenshot", "click"]}}

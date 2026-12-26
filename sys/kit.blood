@@ -1,0 +1,665 @@
+/// A web page in one of our windows, drawn by macOS' WebKit in processes of its own. What the page asks for
+/// is decided here, where it can't wait; the rest is left as news for the loop.
+namespace bfazai.sys
+
+/// What a page's guard keeps: its run, whether one load of ours is wanted, the menu that is open. The
+/// application keeps the news, the list of rules and the clipboard that pages get; a window its page.
+const N_RUN: u64 = 40
+const N_WANTED: u64 = 41
+const N_MENU: u64 = 42
+const N_NEWS: u64 = 43
+const N_RULES: u64 = 44
+const N_DECOY: u64 = 45
+const N_PAGE: u64 = 46
+const N_GUARD: u64 = 47
+const N_OVER: u64 = 48
+const N_SEEN: u64 = 49
+const N_MUTED: u64 = 50
+const N_GRAB: u64 = 51
+/// So many wait before the page counts as one that floods.
+const NEWS_MOST: u64 = 64
+
+/// The rules are ready (or not, with the reason), the page loaded, a load failed, its process ended, it said
+/// something, it wants a file, it sent too much, it answered.
+pub enum KitNews {
+    Ruled(str)
+    Loaded
+    Broke(str)
+    Ended
+    Message { size: u64, text: str }
+    Request(u64)
+    Flood
+    Pong
+}
+
+fn can(c: u64, how: str, name: str) -> bool needs { Sys } { msg1(c, how, sel(name)) & 255 != 0 }
+
+/// WebKit's own names for what its public interface leaves out. Without these no page is shown.
+pub fn kit_missing() -> str needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let (prefs, how, view): (u64, u64, u64) = (ns("WKPreferences"), ns("WKWebViewConfiguration"), ns("WKWebView"))
+    let each: str = "instancesRespondToSelector:"
+    if !can(prefs, "respondsToSelector:", "_features") || !can(prefs, each, "_setEnabled:forFeature:") || !can(prefs, each, "_isEnabledForFeature:") { return "this WebKit doesn't let its features be turned off" }
+    if !can(how, each, "_setAllowedNetworkHosts:") || !can(how, each, "_setOverrideContentSecurityPolicy:") || !can(ns("WKWebsiteDataStore"), each, "setProxyConfigurations:") { return "this WebKit can't be cut off from the network" }
+    for n in ["_webProcessIdentifier", "_gpuProcessIdentifier", "_killWebContentProcessAndResetState"] { if !can(view, each, n) { return "this WebKit's processes can't be watched" } }
+    ""
+}
+
+fn msg5(o: u64, name: str, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send5(o, sel(name), a, b, c, d, e) }
+    0
+}
+
+fn number(n: u64) -> u64 needs { Sys } { msg1(ns("NSNumber"), "numberWithUnsignedLongLong:", n) }
+
+// ---- news ----
+
+fn leave(kind: u64, run: u64, o: u64, text: u64, size: u64) needs { Sys } {
+    let app: u64 = the_app()
+    if noted(app, N_NEWS) == 0 { note_on(app, N_NEWS, msg(ns("NSMutableArray"), "array")) }
+    let one: u64 = msg(ns("NSMutableArray"), "array")
+    for x in [number(kind), number(run), if o == 0 { msg(ns("NSNull"), "null") } else { o }, if text == 0 { words("") } else { text }, number(size)] { let _ = msg1(one, "addObject:", x) }
+    let _ = msg1(noted(app, N_NEWS), "addObject:", one)
+    mac_wake()
+}
+
+pub fn kit_waits() -> bool needs { Sys } { msg(noted(the_app(), N_NEWS), "count") > 0 }
+
+fn part(of: u64, i: u64) -> u64 needs { Sys } { msg1(of, "objectAtIndex:", i) }
+
+/// The next news of the page with this run; what an ended one still says is dropped. A request has to be
+/// answered with `kit_give` or `kit_refuse`.
+pub fn kit_news(run: u64) -> Option<KitNews> needs { Sys } {
+    let all: u64 = noted(the_app(), N_NEWS)
+    while msg(all, "count") > 0 {
+        let one: u64 = msg(msg(msg1(all, "objectAtIndex:", 0), "retain"), "autorelease")
+        let _ = msg1(all, "removeObjectAtIndex:", 0)
+        let (first, second, third, fourth, fifth): (u64, u64, u64, u64, u64) = (part(one, 0), part(one, 1), part(one, 2), part(one, 3), part(one, 4))
+        let kind: u64 = msg(first, "unsignedLongLongValue")
+        if kind != 0 && msg(second, "unsignedLongLongValue") != run { continue }
+        return .Some(match kind {
+            0 => .Ruled(said(fourth)),
+            1 => .Loaded,
+            2 => .Broke(said(fourth)),
+            3 => .Ended,
+            4 => .Message { size: msg(fifth, "unsignedLongLongValue"), text: said(fourth) },
+            5 => .Request(msg(msg(third, "retain"), "autorelease")),
+            6 => .Flood,
+            _ => .Pong,
+        })
+    }
+    .None
+}
+
+// ---- answers that are functions ----
+
+/// Blood can't make such a block with what it knows, but one that keeps nothing is plain memory: its class,
+/// its flags, its function and its size.
+fn still_block(f: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let at: u64 = Sys.m_alloc(6, 8)
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        for x in [ns("__NSGlobalBlock__"), 1u64 << 28, f, at + 32, 0, 32] { b.push_u64_le(x) }
+        let _ = Sys.m_copy_in(at, b.view_of(), 48)
+        return at
+    }
+    0
+}
+
+/// The function of a block that WebKit handed over.
+fn block_code(block: u64) -> u64 needs { Sys } { if block == 0 { 0 } else { std.bytes.load_u64_le(memory_at(block + 16, 8), 0) } }
+
+fn answer(block: u64, with: u64) needs { Sys, Com, std.Unsafe } {
+    let f: u64 = block_code(block)
+    if f != 0 { let _ = Com.m2(f, block, with) }
+}
+
+// ---- what WebKit asks ----
+
+/// The rules were compiled.
+@c_fn("bfazai_kit_ruled")
+pub fn kit_ruled(_block: u64, list: u64, why: u64) -> u64 { provide { Sys } {
+    note_on(the_app(), N_RULES, list)
+    leave(0, 0, 0, if list != 0 { 0 } else if why == 0 { words("no list") } else { msg(why, "localizedDescription") }, 0)
+    0
+} }
+
+/// By the page or by us: one load of ours, and then nowhere, not even to itself.
+@c_fn("bfazai_kit_go")
+pub fn kit_go(guard: u64, _cmd: u64, _web: u64, a: u64, block: u64) -> u64 { provide { Sys } { provide { std.Unsafe } { provide { Com } {
+    let to: u64 = msg(a, "targetFrame")
+    let ok: bool = number_at(guard, N_RUN) != 0 && number_at(guard, N_WANTED) != 0 && !is_so(a, "shouldPerformDownload") && to != 0 && is_so(to, "isMainFrame")
+        && said(msg(msg(msg(a, "request"), "URL"), "absoluteString")) == PAGE
+    if ok { number_on(guard, N_WANTED, 0) }
+    answer(block, if ok { 1 } else { 0 })
+    0
+} } } }
+
+const PAGE: str = "bfazai-view://page/"
+
+@c_fn("bfazai_kit_answer")
+pub fn kit_answer(guard: u64, _cmd: u64, _web: u64, r: u64, block: u64) -> u64 { provide { Sys } { provide { std.Unsafe } { provide { Com } {
+    let ok: bool = number_at(guard, N_RUN) != 0 && is_so(r, "isForMainFrame") && is_so(r, "canShowMIMEType") && said(msg(msg(msg(r, "response"), "URL"), "absoluteString")) == PAGE
+    answer(block, if ok { 1 } else { 0 })
+    0
+} } } }
+
+@c_fn("bfazai_kit_loaded")
+pub fn kit_loaded(guard: u64, _cmd: u64, _web: u64, _nav: u64) -> u64 { provide { Sys } {
+    leave(1, number_at(guard, N_RUN), 0, 0, 0)
+    0
+} }
+
+@c_fn("bfazai_kit_failed")
+pub fn kit_failed(guard: u64, _cmd: u64, _web: u64, _nav: u64, why: u64) -> u64 { provide { Sys } {
+    leave(2, number_at(guard, N_RUN), 0, words(said_if(in_dict(msg(why, "userInfo"), "NSErrorFailingURLStringKey"))), 0)
+    0
+} }
+
+@c_fn("bfazai_kit_ended")
+pub fn kit_ended(guard: u64, _cmd: u64, _web: u64) -> u64 { provide { Sys } {
+    leave(3, number_at(guard, N_RUN), 0, 0, 0)
+    0
+} }
+
+/// A server that wants a password gets none: 2 is to give up.
+@c_fn("bfazai_kit_login")
+pub fn kit_login(_guard: u64, _cmd: u64, _web: u64, _what: u64, block: u64) -> u64 { provide { Sys } { provide { std.Unsafe } { provide { Com } {
+    let f: u64 = block_code(block)
+    if f != 0 { let _ = Com.m3(f, block, 2, 0) }
+    0
+} } } }
+
+@c_fn("bfazai_kit_download")
+pub fn kit_download(_guard: u64, _cmd: u64, _web: u64, _from: u64, d: u64) -> u64 { provide { Sys } { msg1(d, "cancel:", 0) } }
+
+@c_fn("bfazai_kit_alert")
+pub fn kit_alert(_guard: u64, _cmd: u64, _web: u64, _text: u64, _frame: u64, block: u64) -> u64 { provide { Sys } { provide { std.Unsafe } { provide { Com } {
+    answer(block, 0)
+    0
+} } } }
+
+/// A question with a field, whose block comes after what is in the field.
+@c_fn("bfazai_kit_media")
+pub fn kit_media(_guard: u64, _cmd: u64, _web: u64, _a: u64, _b: u64, kind_or_frame: u64, block: u64) -> u64 { provide { Sys } { provide { std.Unsafe } { provide { Com } {
+    // For the camera and the microphone 2 is no; for a text nothing is.
+    answer(block, if kind_or_frame <= 2 { 2 } else { 0 })
+    0
+} } } }
+
+/// Yes or no, and files: neither.
+@c_fn("bfazai_kit_ask")
+pub fn kit_ask(_guard: u64, _cmd: u64, _web: u64, _text: u64, _frame: u64, block: u64) -> u64 { provide { Sys } { provide { std.Unsafe } { provide { Com } {
+    answer(block, 0)
+    0
+} } } }
+
+/// Another window: there is none.
+@c_fn("bfazai_kit_choose")
+pub fn kit_choose(_guard: u64, _cmd: u64, _web: u64, _how: u64, _a: u64, _f: u64) -> u64 { 0 }
+
+@c_fn("bfazai_kit_message")
+pub fn kit_message(guard: u64, _cmd: u64, _from: u64, m: u64) -> u64 { provide { Sys } {
+    let run: u64 = number_at(guard, N_RUN)
+    if run == 0 { return 0 }
+    // Only our own script can say this.
+    if said(msg(m, "name")) == "pong" {
+        leave(7, run, 0, 0, 0)
+        return 0
+    }
+    let waiting: u64 = msg(noted(the_app(), N_NEWS), "count")
+    if waiting == NEWS_MOST { leave(6, run, 0, 0, 0) }
+    if waiting >= NEWS_MOST { return 0 }
+    let body: u64 = msg(m, "body")
+    let text: bool = body != 0 && msg1(body, "isKindOfClass:", ns("NSString")) & 255 != 0 && is_so(msg(m, "frameInfo"), "isMainFrame")
+    let size: u64 = if text { msg1(body, "lengthOfBytesUsingEncoding:", 4) } else { 0 }
+    // One that is too long is only counted.
+    leave(4, run, 0, if text && size <= 1048576 { body } else { 0 }, size)
+    0
+} }
+
+@c_fn("bfazai_kit_start")
+pub fn kit_start(guard: u64, _cmd: u64, _web: u64, task: u64) -> u64 { provide { Sys } {
+    leave(5, number_at(guard, N_RUN), task, 0, 0)
+    0
+} }
+
+/// After this any answer would be an exception.
+@c_fn("bfazai_kit_stop")
+pub fn kit_stop(_guard: u64, _cmd: u64, _web: u64, task: u64) -> u64 { provide { Sys } {
+    number_on(task, N_OVER, 1)
+    0
+} }
+
+/// The list of a choice is a menu, which lies over everything, and macOS runs a loop of its own as long as it
+/// is open. So it closes as soon as the daemon says something.
+@c_fn("bfazai_kit_menu")
+pub fn kit_menu(guard: u64, _cmd: u64, note: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .MacOs {
+        let menu: u64 = msg(note, "object")
+        note_on(the_app(), N_MENU, menu)
+        // The button that would paste for a page that may not.
+        let paste: bool = said(msg(msg(msg(menu, "delegate"), "class"), "description")).contains("Paste")
+        if paste || number_at(guard, N_RUN) == 0 { kit_menu_off() }
+        let watch: u64 = Sys.cf_descriptor(0, 0, false, Sys.kit_talks_cb().raw(), 0)
+        let source: u64 = Sys.cf_source(0, watch, 0)
+        Sys.cf_add_source(Sys.cf_loop(), source, words("NSEventTrackingRunLoopMode"))
+        Sys.cf_release(source)
+        Sys.cf_enable(watch, 1)
+    }
+    0
+} }
+
+@c_fn("bfazai_kit_talks")
+pub fn kit_talks(watch: u64, _kinds: u64, _info: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .MacOs {
+        Sys.cf_invalidate(watch)
+        Sys.cf_release(watch)
+        kit_menu_off()
+    }
+    0
+} }
+
+fn kit_menu_off() needs { Sys } {
+    let menu: u64 = noted(the_app(), N_MENU)
+    if menu == 0 { return }
+    let _ = msg(menu, "cancelTrackingWithoutAnimation")
+    note_on(the_app(), N_MENU, 0)
+}
+
+/// The menu of the other button of the mouse stays empty.
+@c_fn("bfazai_kit_bare")
+pub fn kit_bare(_web: u64, _cmd: u64, menu: u64, _event: u64) -> u64 { provide { Sys } { msg(menu, "removeAllItems") } }
+
+// ---- the clipboard ----
+
+/// WebKit lets any script write to the clipboard during a click, and no setting stops that. It gets the
+/// clipboard here, in our process, by its name. So this process has another one for everybody, and what the
+/// user copies or pastes goes between the two.
+@c_fn("bfazai_kit_board")
+pub fn kit_board(_class: u64, _cmd: u64) -> u64 { provide { Sys } { noted(the_app(), N_DECOY) } }
+
+@c_fn("bfazai_kit_board_named")
+pub fn kit_board_named(_class: u64, _cmd: u64, _name: u64) -> u64 { provide { Sys } { noted(the_app(), N_DECOY) } }
+
+fn own_clipboard() -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let app: u64 = mac_app()
+        if noted(app, N_DECOY) != 0 { return true }
+        let c: u64 = ns("NSPasteboard")
+        let decoy: u64 = msg(c, "pasteboardWithUniqueName")
+        let general: u64 = Sys.oc_class_method(c, sel("generalPasteboard"))
+        let named: u64 = Sys.oc_class_method(c, sel("pasteboardWithName:"))
+        if decoy == 0 || general == 0 || named == 0 { return false }
+        if Sys.oc_add_method(Sys.oc_class_of(c), sel("bfazaiGeneral"), Sys.oc_code(general), c_text("@@:")) & 255 == 0 { return false }
+        note_on(app, N_DECOY, decoy)
+        let _ = Sys.oc_put_code(general, Sys.kit_board_cb().raw())
+        let _ = Sys.oc_put_code(named, Sys.kit_board_named_cb().raw())
+        return msg(c, "generalPasteboard") == decoy && msg1(c, "pasteboardWithName:", words("Apple CFPasteboard general")) == decoy
+    }
+    false
+}
+
+/// Copies texts, plain and with styles, from one to the other.
+fn board_over(from: u64, to: u64) needs { Sys } {
+    let _ = msg(to, "clearContents")
+    for kind in ["public.utf8-plain-text", "public.html", "public.rtf"] {
+        let d: u64 = msg1(from, "dataForType:", words(kind))
+        if d != 0 { let _ = msg2(to, "setData:forType:", d, words(kind)) }
+    }
+}
+
+/// After the user pressed the keys for copying: whether the page's answer came and is on the clipboard now.
+pub fn kit_copied() -> bool needs { Sys } {
+    let app: u64 = the_app()
+    let was: u64 = number_at(app, N_SEEN)
+    let decoy: u64 = noted(app, N_DECOY)
+    if was == 0 || msg(decoy, "changeCount") + 1 == was { return false }
+    number_on(app, N_SEEN, 0)
+    board_over(decoy, msg(ns("NSPasteboard"), "bfazaiGeneral"))
+    true
+}
+
+pub fn kit_copying() -> bool needs { Sys } { number_at(the_app(), N_SEEN) != 0 }
+
+/// Too late for an answer: what the page puts there now isn't the user's.
+pub fn kit_copy_over() needs { Sys } { number_on(the_app(), N_SEEN, 0) }
+
+/// Keys that a menu would have, which bfazai hasn't got.
+fn kit_edits(web: u64, vk: u32, shift: bool) -> bool needs { Sys } {
+    let app: u64 = the_app()
+    let decoy: u64 = noted(app, N_DECOY)
+    match vk {
+        'C' | 'X' => {
+            number_on(app, N_SEEN, msg(decoy, "changeCount") + 1)
+            let _ = msg1(web, if vk == 'C' { "copy:" } else { "cut:" }, 0)
+        },
+        'V' => {
+            board_over(msg(ns("NSPasteboard"), "bfazaiGeneral"), decoy)
+            let _ = msg1(web, "paste:", 0)
+        },
+        'A' => { let _ = msg1(web, "selectAll:", 0) },
+        'Z' => { let _ = msg(msg(web, "undoManager"), if shift { "redo" } else { "undo" }) },
+        _ => return false,
+    }
+    true
+}
+
+// ---- the page ----
+
+fn guard_class() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let c: u64 = new_kind("NSObject", "BfazaiGuard")
+        if c == 0 { return ns("BfazaiGuard") }
+        for (name, f, types) in [
+            ("webView:decidePolicyForNavigationAction:decisionHandler:", Sys.kit_go_cb().raw(), "v@:@@@?"),
+            ("webView:decidePolicyForNavigationResponse:decisionHandler:", Sys.kit_answer_cb().raw(), "v@:@@@?"),
+            ("webView:didFinishNavigation:", Sys.kit_loaded_cb().raw(), "v@:@@"),
+            ("webView:didFailProvisionalNavigation:withError:", Sys.kit_failed_cb().raw(), "v@:@@@"),
+            ("webView:didFailNavigation:withError:", Sys.kit_failed_cb().raw(), "v@:@@@"),
+            ("webViewWebContentProcessDidTerminate:", Sys.kit_ended_cb().raw(), "v@:@"),
+            ("webView:didReceiveAuthenticationChallenge:completionHandler:", Sys.kit_login_cb().raw(), "v@:@@@?"),
+            ("webView:navigationAction:didBecomeDownload:", Sys.kit_download_cb().raw(), "v@:@@@"),
+            ("webView:navigationResponse:didBecomeDownload:", Sys.kit_download_cb().raw(), "v@:@@@"),
+            ("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:", Sys.kit_choose_cb().raw(), "@@:@@@@"),
+            ("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:", Sys.kit_alert_cb().raw(), "v@:@@@@?"),
+            ("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:", Sys.kit_ask_cb().raw(), "v@:@@@@?"),
+            ("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:", Sys.kit_ask_cb().raw(), "v@:@@@@?"),
+            ("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:", Sys.kit_media_cb().raw(), "v@:@@@@@?"),
+            ("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:", Sys.kit_media_cb().raw(), "v@:@@@q@?"),
+            ("userContentController:didReceiveScriptMessage:", Sys.kit_message_cb().raw(), "v@:@@"),
+            ("webView:startURLSchemeTask:", Sys.kit_start_cb().raw(), "v@:@@"),
+            ("webView:stopURLSchemeTask:", Sys.kit_stop_cb().raw(), "v@:@@"),
+            ("menuBegan:", Sys.kit_menu_cb().raw(), "v@:@"),
+        ] { let _ = Sys.oc_add_method(c, sel(name), f, c_text(types)) }
+        for p in ["WKNavigationDelegate", "WKUIDelegate", "WKScriptMessageHandler", "WKURLSchemeHandler"] { let _ = Sys.oc_add_protocol(c, Sys.oc_protocol(c_text(p))) }
+        Sys.oc_end_class(c)
+        return c
+    }
+    0
+}
+
+fn web_class() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let c: u64 = new_kind("WKWebView", "BfazaiWeb")
+        if c == 0 { return ns("BfazaiWeb") }
+        for (name, f, types) in [
+            ("acceptsFirstMouse:", Sys.m_yes_cb().raw(), "B@:@"),
+            ("needsPanelToBecomeKey", Sys.m_yes_cb().raw(), "B@:"),
+            ("willOpenMenu:withEvent:", Sys.kit_bare_cb().raw(), "v@:@@"),
+            // A tooltip is a window that could lie over the capsule with the page's words.
+            ("addToolTipRect:owner:userData:", Sys.m_nothing_cb().raw(), "q@:{CGRect={CGPoint=dd}{CGSize=dd}}@^v"),
+            // Looking a word up opens a window with what it found on the network.
+            ("quickLookWithEvent:", Sys.m_command_cb().raw(), "v@:@"),
+        ] { let _ = Sys.oc_add_method(c, sel(name), f, c_text(types)) }
+        Sys.oc_end_class(c)
+        return c
+    }
+    0
+}
+
+/// Has WebKit compile the list of what may be loaded; `Ruled` says when it has. It insists on a folder for
+/// that. The list is always the same, and nothing of a page goes there.
+pub fn kit_begin(rules: str, folder: str) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let _ = mac_app()
+        let store: u64 = msg1(ns("WKContentRuleListStore"), "storeWithURL:", msg2(ns("NSURL"), "fileURLWithPath:isDirectory:", words(folder), 1))
+        if store == 0 {
+            leave(0, 0, 0, words("no place for the rules"), 0)
+            return
+        }
+        let _ = msg3(store, "compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:", words("bfazai-page"), words(rules), still_block(Sys.kit_ruled_cb().raw()))
+    }
+}
+
+/// What a page is made with. All of it has to work before one is loaded.
+pub struct KitRules {
+    pub scheme: str
+    pub policy: str
+    pub script: str
+    /// WebKit's names of features to turn off; those of `must` have to be there.
+    pub off: Vec<str>
+    pub must: Vec<str>
+}
+
+/// Makes a hidden page in a window. Answers the page, or why there is none.
+pub fn kit_page(win: u64, run: u64, r: KitRules) -> Result<u64, str> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let rules: u64 = noted(the_app(), N_RULES)
+        if !is_object(win) || rules == 0 { return .Err("there is no list of what may be loaded") }
+        if !own_clipboard() { return .Err("the clipboard can't be kept from it") }
+        let c: u64 = msg(msg(msg(ns("WKWebViewConfiguration"), "alloc"), "init"), "autorelease")
+        // Nothing on disk. Should anything ever ask for the network, it is sent to a port nobody can listen on.
+        let store: u64 = msg(ns("WKWebsiteDataStore"), "nonPersistentDataStore")
+        let proxy: u64 = Sys.nw_proxy(Sys.nw_host(c_text("127.0.0.1"), c_text("1")), 0)
+        if store == 0 || proxy == 0 { return .Err("it can't be cut off from the network") }
+        Sys.nw_proxy_only(proxy, false)
+        let _ = msg1(store, "setProxyConfigurations:", msg1(ns("NSArray"), "arrayWithObject:", proxy))
+        let _ = msg1(c, "setWebsiteDataStore:", store)
+        let _ = msg1(c, "_setAllowedNetworkHosts:", msg(ns("NSSet"), "set"))
+        let _ = msg1(c, "_setOverrideContentSecurityPolicy:", words(r.policy))
+        for (name, v) in [
+            ("_setMediaCaptureEnabled:", 0u64), ("_setAllowsMetaRefresh:", 0u64), ("_setServiceControlsEnabled:", 0u64), ("_setDrawsBackground:", 0u64), ("setAllowsAirPlayForMediaPlayback:", 0u64),
+            ("setUpgradeKnownHostsToHTTPS:", 0u64), ("setAllowsInlinePredictions:", 0u64), ("setMediaTypesRequiringUserActionForPlayback:", 0u64), ("setWritingToolsBehavior:", std.u64.MAX),
+        ] { if msg1(c, "respondsToSelector:", sel(name)) & 255 != 0 { let _ = msg1(c, name, v) } }
+        let prefs: u64 = msg(c, "preferences")
+        // The first would ask a server about addresses.
+        for name in ["setFraudulentWebsiteWarningEnabled:", "setJavaScriptCanOpenWindowsAutomatically:", "setElementFullscreenEnabled:"] { let _ = msg1(prefs, name, 0) }
+        let left: Vec<str> = r.must.clone()
+        let all: u64 = msg(ns("WKPreferences"), "_features")
+        for i in 0..msg(all, "count") {
+            let f: u64 = msg1(all, "objectAtIndex:", i)
+            let key: str = said_if(msg(f, "key"))
+            if !r.off.contains(key) { continue }
+            let _ = msg2(prefs, "_setEnabled:forFeature:", 0, f)
+            if msg1(prefs, "_isEnabledForFeature:", f) & 255 != 0 { return .Err("$key stays on") }
+            left = left.filter { x => x != key }
+        }
+        if !left.is_empty() { return .Err("WebKit has no ${left[0]}") }
+        let guard: u64 = msg(msg(guard_class(), "alloc"), "init")
+        number_on(guard, N_RUN, run)
+        let _ = msg2(c, "setURLSchemeHandler:forURLScheme:", guard, words(r.scheme))
+        let u: u64 = msg(c, "userContentController")
+        let world: u64 = msg(ns("WKContentWorld"), "pageWorld")
+        let _ = msg1(u, "addContentRuleList:", rules)
+        let _ = msg3(u, "addScriptMessageHandler:contentWorld:name:", guard, world, words("fazai"))
+        // In a world of its own: the page can neither see it nor answer in its place.
+        let _ = msg3(u, "addScriptMessageHandler:contentWorld:name:", guard, own_world(), words("pong"))
+        let script: u64 = msg4(msg(ns("WKUserScript"), "alloc"), "initWithSource:injectionTime:forMainFrameOnly:inContentWorld:", words(r.script), 0, 0, world)
+        let _ = msg1(u, "addUserScript:", script)
+        let_go(script)
+        let web: u64 = msg_area(msg(web_class(), "alloc"), "initWithFrame:configuration:", Area {}, c, 0, 0)
+        if web == 0 { return .Err("there is no web view") }
+        note_on(web, N_GUARD, guard)
+        let _ = msg(guard, "release")
+        let _ = msg1(web, "setNavigationDelegate:", guard)
+        let _ = msg1(web, "setUIDelegate:", guard)
+        for name in ["setInspectable:", "setAllowsLinkPreview:", "setAllowsMagnification:", "setAllowsBackForwardNavigationGestures:"] { let _ = msg1(web, name, 0) }
+        let _ = msg1(web, "setHidden:", 1)
+        let _ = msg4(msg(ns("NSNotificationCenter"), "defaultCenter"), "addObserver:selector:name:object:", guard, sel("menuBegan:"), words("NSMenuDidBeginTrackingNotification"), 0)
+        let _ = msg1(msg(win, "contentView"), "addSubview:", web)
+        note_on(win, N_PAGE, web)
+        return .Ok(web)
+    }
+    .Err("this isn't macOS")
+}
+
+fn own_world() -> u64 needs { Sys } { msg1(ns("WKContentWorld"), "worldWithName:", words("bfazai")) }
+
+/// Loads the page, once.
+pub fn kit_load(web: u64) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    number_on(noted(web, N_GUARD), N_WANTED, 1)
+    let _ = msg1(web, "loadRequest:", msg1(ns("NSURLRequest"), "requestWithURL:", msg1(ns("NSURL"), "URLWithString:", words(PAGE))))
+}
+
+/// Hands JSON to the page, as an argument and never as part of the script.
+pub fn kit_hand(web: u64, data: str) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let args: u64 = msg2(ns("NSDictionary"), "dictionaryWithObject:forKey:", words(data), words("data"))
+    let _ = msg5(web, "callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:", words("__fazaiReceive(data)"), args, 0, msg(ns("WKContentWorld"), "pageWorld"), 0)
+}
+
+/// Has the page's process answer once it is through with all before.
+pub fn kit_ask_pong(web: u64) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let _ = msg5(web, "callAsyncJavaScript:arguments:inFrame:inContentWorld:completionHandler:", words("webkit.messageHandlers.pong.postMessage(0)"), msg(ns("NSDictionary"), "dictionary"), 0, own_world(), 0)
+}
+
+/// Puts it in its place, in pixels from the window's upper left corner.
+pub fn kit_place(web: u64, x: i32, y: i32, w: i32, h: i32) needs { Sys } {
+    let s: f64 = fineness()
+    let all: Area = frame(msg(web, "superview"))
+    let _ = msg_area(web, "setFrame:", Area { x: x.to_f64() / s, y: all.h - (y + h).to_f64() / s, w: w.to_f64() / s, h: h.to_f64() / s }, 0, 0, 0)
+}
+
+pub fn kit_show(web: u64, on: bool) needs { Sys } {
+    if is_so(web, "isHidden") == on { let _ = msg1(web, "setHidden:", if on { 0 } else { 1 }) }
+    if !on {
+        kit_close_lists(web)
+        let win: u64 = msg(web, "window")
+        let view: u64 = msg(win, "contentView")
+        if view != 0 && msg(win, "firstResponder") != view { let _ = msg1(win, "makeFirstResponder:", view) }
+    }
+}
+
+/// Gives it the keyboard of its window.
+pub fn kit_keys(web: u64) needs { Sys } {
+    let win: u64 = msg(web, "window")
+    if !has_keys(win, web) { let _ = msg1(win, "makeFirstResponder:", web) }
+}
+
+/// While the agent uses the pointer the page is to notice nothing of it.
+pub fn kit_mute(web: u64, on: bool) needs { Sys } { number_on(web, N_MUTED, if on { 1 } else { 0 }) }
+
+/// Closes what the page has open outside of its place.
+pub fn kit_close_lists(web: u64) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    kit_menu_off()
+    let win: u64 = msg(web, "window")
+    let all: u64 = msg(msg(msg(win, "childWindows"), "copy"), "autorelease")
+    for i in 0..msg(all, "count") {
+        let c: u64 = msg1(all, "objectAtIndex:", i)
+        let _ = msg1(win, "removeChildWindow:", c)
+        let _ = msg1(c, "orderOut:", 0)
+    }
+}
+
+/// How much memory the page's processes use, in bytes, or `.None` when that can't be read.
+pub fn kit_memory(web: u64) -> Option<u64> needs { Sys } {
+    let sum: u64 = 0
+    if std.os.target() is .MacOs {
+        // Drawing and films are the second one's.
+        for name in ["_webProcessIdentifier", "_gpuProcessIdentifier"] {
+            let pid: u64 = msg(web, name) & 0xffff_ffff
+            if pid == 0 || pid > 0x7fff_ffff { continue }
+            let b: Vec<u8> = std.Vec.filled(512, 0u8)
+            if Sys.m_usage(pid.to_i32(), 4, mut b.items.slice_mut(0, 512)) != 0 { return .None }
+            sum += std.bytes.load_u64_le(b, 72)
+        }
+    }
+    .Some(sum)
+}
+
+/// Ends the page and its process.
+pub fn kit_end(web: u64) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    kit_close_lists(web)
+    let guard: u64 = noted(web, N_GUARD)
+    number_on(guard, N_RUN, 0)
+    let _ = msg1(msg(ns("NSNotificationCenter"), "defaultCenter"), "removeObserver:", guard)
+    let _ = msg1(web, "setNavigationDelegate:", 0)
+    let _ = msg1(web, "setUIDelegate:", 0)
+    let _ = msg(web, "stopLoading")
+    let win: u64 = msg(web, "window")
+    if win != 0 { note_on(win, N_PAGE, 0) }
+    let _ = msg(web, "removeFromSuperview")
+    let u: u64 = msg(msg(web, "configuration"), "userContentController")
+    let _ = msg(u, "removeAllScriptMessageHandlers")
+    let _ = msg(u, "removeAllUserScripts")
+    if msg(web, "_webProcessIdentifier") & 0xffff_ffff != 0 { let _ = msg(web, "_killWebContentProcessAndResetState") }
+    let _ = msg(web, "release")
+}
+
+// ---- its requests ----
+
+pub fn kit_wants(task: u64) -> (str, str) needs { Sys } {
+    let q: u64 = msg(task, "request")
+    (said_if(msg(q, "HTTPMethod")), said_if(msg(msg(q, "URL"), "absoluteString")))
+}
+
+fn over(task: u64) -> bool needs { Sys } { number_at(task, N_OVER) != 0 }
+
+pub fn kit_give(task: u64, body: [u8], heads: Vec<(str, str)>) needs { Sys } {
+    if over(task) { return }
+    let d: u64 = msg(ns("NSMutableDictionary"), "dictionary")
+    for h in heads { let _ = msg2(d, "setObject:forKey:", words(h.1), words(h.0)) }
+    let r: u64 = msg4(msg(ns("NSHTTPURLResponse"), "alloc"), "initWithURL:statusCode:HTTPVersion:headerFields:", msg(msg(task, "request"), "URL"), 200, words("HTTP/1.1"), d)
+    let _ = msg1(task, "didReceiveResponse:", r)
+    let_go(r)
+    if !over(task) { let _ = msg1(task, "didReceiveData:", data_of(body)) }
+    if !over(task) { let _ = msg(task, "didFinish") }
+}
+
+pub fn kit_refuse(task: u64) needs { Sys } {
+    if over(task) { return }
+    let _ = msg1(task, "didFailWithError:", msg3(ns("NSError"), "errorWithDomain:code:userInfo:", words("NSURLErrorDomain"), (0u64).wrapping_sub(1100), 0))
+}
+
+// ---- the events of a window with a page ----
+
+/// Whether the page, or something in it, has the window's keyboard.
+fn has_keys(win: u64, web: u64) -> bool needs { Sys } {
+    let who: u64 = msg(win, "firstResponder")
+    who != 0 && msg1(who, "isKindOfClass:", ns("NSView")) & 255 != 0 && msg1(who, "isDescendantOf:", web) & 255 != 0
+}
+
+/// Whether an event is for the page of this window, which has it then.
+fn kit_takes(app: u64, win: u64, e: u64, kind: u64) -> bool needs { Sys } {
+    let web: u64 = noted(win, N_PAGE)
+    if web == 0 || is_so(web, "isHidden") { return false }
+    let muted: bool = number_at(web, N_MUTED) != 0
+    // Input methods and what goes in and out of its places.
+    if kind == 8 || kind == 9 {
+        if !muted { let _ = msg1(app, "sendEvent:", e) }
+        return false
+    }
+    if kind >= 10 && kind <= 12 {
+        if !has_keys(win, web) { return false }
+        let flags: u64 = msg(e, "modifierFlags")
+        let vk: u32 = if kind == 12 { 0 } else { mac_vk(e, flags & (M_CONTROL | M_COMMAND) != 0) }
+        // Esc is ours, and so are the window's own keys.
+        if vk == 0x1b { return false }
+        if flags & M_COMMAND != 0 && kind == 10 {
+            if vk == 'W' || vk == 'Q' || vk == 'M' { return false }
+            if kit_edits(web, vk, flags & M_SHIFT != 0) { return true }
+        }
+        let _ = msg1(app, "sendEvent:", e)
+        return true
+    }
+    let pointer: bool = kind >= 1 && kind <= 7 || kind >= 25 && kind <= 27 || kind == 22
+    if !pointer { return false }
+    let at: Spot = spot(e, "locationInWindow")
+    let r: Area = frame(web)
+    let inside: bool = at.x >= r.x && at.y >= r.y && at.x < r.x + r.w && at.y < r.y + r.h
+    let grabbed: bool = number_at(web, N_GRAB) != 0
+    if !inside && !grabbed { return false }
+    if kind == 1 || kind == 3 || kind == 25 { number_on(web, N_GRAB, 1) }
+    if kind == 2 || kind == 4 || kind == 26 { number_on(web, N_GRAB, 0) }
+    if muted { return true }
+    if (kind == 1 || kind == 3) && number_at(win, N_MAY) == 1 && !is_so(win, "isKeyWindow") { let _ = msg(win, "makeKeyWindow") }
+    let _ = msg1(app, "sendEvent:", e)
+    // What is around the page has lost the pointer.
+    if kind == 5 && number_at(win, N_POINTER) == 0 { tell_later(win, 0x2a3, 0, 0) }
+    true
+}

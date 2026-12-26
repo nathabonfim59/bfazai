@@ -22,10 +22,10 @@ jobs:
       - run: blood build --dev -o bin/bfazai
       - name: What this Mac allows
         if: always()
-        run: bash scripts/mac-probe.sh
+        run: bash scripts/macos/probe.sh
       - name: The program
         if: always()
-        run: bash scripts/mac.sh bin/bfazai pics
+        run: bash scripts/macos/check.sh bin/bfazai pics
       - name: Tests
         if: always()
         run: |

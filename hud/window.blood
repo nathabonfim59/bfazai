@@ -492,6 +492,7 @@ fn Window.allow(mut w: Window, i: u64) needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// Looks up where the user stands with the input group.
 fn Window.group(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } {
+    if !std.os.linux() { return }
     w.pages.group = bfazai.inputgroup.standing()
     w.pages.group_command = std.text.join(bfazai.inputgroup.command(), " ")
 }

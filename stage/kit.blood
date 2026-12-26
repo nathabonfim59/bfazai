@@ -1,0 +1,307 @@
+/// The process that shows an HTML page on macOS. The bar, the foot and the window are those of the other
+/// views; the page is a view of WebKit's inside, whose processes end with it. Everything it could ask the
+/// system for is refused.
+namespace bfazai.stage
+
+/// WebKit's features that a page has no use for. The policy and the closed network refuse most of them
+/// already; this takes the doors out, in every frame.
+const KIT_OFF: [str; 45] = [
+    "PeerConnectionEnabled", "WebRTCEncodedTransformEnabled", "WebTransportEnabled", "WebSocketEnabled", "BeaconAPIEnabled", "DNSPrefetchingEnabled",
+    "LinkPreconnect", "LinkPreconnectEarlyHintsEnabled", "LinkPrefetchEnabled", "SpeculationRulesPrefetchEnabled", "HyperlinkAuditingEnabled",
+    "PrivateClickMeasurementEnabled", "ServiceWorkersEnabled", "ServiceWorkerNavigationPreloadEnabled", "SharedWorkerEnabled", "PushAPIEnabled",
+    "NotificationsEnabled", "NotificationEventEnabled", "AsyncClipboardAPIEnabled", "JavaScriptCanAccessClipboard", "DOMPasteAllowed",
+    "DOMPasteAccessRequestsEnabled", "GeolocationAPIEnabled", "MediaDevicesEnabled", "ScreenCaptureEnabled", "SpeechRecognitionEnabled",
+    "EncryptedMediaAPIEnabled", "LegacyEncryptedMediaAPIEnabled", "WebAuthenticationEnabled", "DigitalCredentialsEnabled", "ApplePayEnabled",
+    "WebShareEnabled", "ContactPickerAPIEnabled", "StorageAccessAPIEnabled", "DownloadAttributeEnabled", "FullScreenEnabled",
+    "PictureInPictureAPIEnabled", "RemotePlaybackEnabled", "WebXREnabled", "InputTypeColorEnabled", "DeveloperExtrasEnabled",
+    "AllowTopNavigationToDataURLs", "JavaScriptCanOpenWindowsAutomatically", "AllowFileAccessFromFileURLs", "AllowUniversalAccessFromFileURLs",
+]
+/// Nothing else would close this one if WebKit gave it another name.
+const KIT_MUST: str = "PeerConnectionEnabled"
+/// How long the user's copying may take.
+const COPY_TIME: u64 = 1_000 * bfazai.MS
+/// How many times in a row a page's memory may go unread.
+const BLIND_MOST: u64 = 3
+
+/// Nothing but what the page has already or bfazai answers itself.
+fn kit_rules() -> str {
+    let out: Vec<str> = ["{\"trigger\":{\"url-filter\":\".*\"},\"action\":{\"type\":\"block\"}}"]
+    for s in [SCHEME, "blob", "data"] { out.push("{\"trigger\":{\"url-filter\":\"^$s:\"},\"action\":{\"type\":\"ignore-previous-rules\"}}") }
+    bfazai.list(out)
+}
+
+struct Kit {
+    page: Page = Page {}
+    files: Option<bfazai.sys.Root> = .None
+    /// Whether what may be loaded is known, and why it can't be.
+    ruled: bool = false
+    /// Counts pages: what an ended one still says is dropped.
+    run: u64 = 1
+    web: u64 = 0
+    /// The window it is in.
+    home: u64 = 0
+    at: Vec<i32> = [0, 0, 0, 0]
+    light: bool = false
+    mode: str = ""
+    copy_until: u64 = 0
+    look_at: u64 = 0
+    blind: u64 = 0
+}
+
+pub fn serve_kit() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let why: str = bfazai.sys.kit_missing()
+    let r: Room = open_room()?
+    if why != "" { return r.kit_cannot(why) }
+    r.conn.hosts_pages()
+    let folder: str = "${std.sys.Env.var("XDG_CACHE_HOME") ?? ""}/bfazai/page-rules"
+    std.sys.Fs.make_dir_all(folder) catch { std.sys.IoError { .. } => return r.kit_cannot("can't make a folder for WebKit's rules") }
+    bfazai.sys.kit_begin(kit_rules(), folder)
+    let k: Kit = Kit {}
+    let bad: str = try { r.run_kit(mut k)?; "" } catch { bfazai.Fail { msg } => msg }
+    k.end()
+    if k.files is .Some(f) { f.close() }
+    r.shut()
+    if bad != "" { fail bfazai.Fail { msg: bad } }
+}
+
+fn Room.kit_cannot(mut r: Room, why: str) needs { bfazai.sys.Sys } {
+    r.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text(why)}}")
+    while r.link.pending() && bfazai.sys.wait_one(1, bfazai.sys.POLLOUT, 1000) { if !r.link.flush(1) { break } }
+}
+
+fn Room.run_kit(mut r: Room, mut k: Kit) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    loop {
+        // WebKit is spoken with all the time, and what that makes goes with each round.
+        let p: u64 = bfazai.sys.pool()
+        defer bfazai.sys.drained(p)
+        let now: u64 = std.sys.Clock.now()
+        let next: u64 = k.page.watch(now)
+        if k.page.proving != 0 {
+            next = k.page.proving + PROOF_TIME
+            if now >= next { k.fail() }
+        } else if k.web != 0 && k.page.loaded && k.page.state == .Working {
+            if k.page.ping(now) { bfazai.sys.kit_ask_pong(k.web) }
+            if k.page.waiting == 0 { next = k.page.heard + PING_EVERY }
+        }
+        if k.web != 0 && now >= k.look_at { k.weigh(now) }
+        if bfazai.sys.kit_copying() {
+            if now >= k.copy_until && k.copy_until != 0 {
+                bfazai.sys.kit_copy_over()
+                k.copy_until = 0
+            } else {
+                if k.copy_until == 0 { k.copy_until = now + COPY_TIME }
+                next = now + 20 * bfazai.MS
+            }
+        }
+        let rest: i32 = r.rest(now)
+        if next > now { rest = std.num.min(rest, ((next - now) / bfazai.MS + 1).to_i32()) }
+        r.wait_round(if bfazai.sys.kit_waits() { 0 } else { rest })?
+        while r.link.next() is .Some(line) { r.told_kit(mut k, std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => continue })? }
+        if r.link.ended || r.link.too_long { return }
+        r.hear_all()?
+        while bfazai.sys.kit_news(k.run) is .Some(n) { r.kit_news(mut k, n) }
+        if bfazai.sys.kit_copied() { k.copy_until = 0 }
+        let state: PageState = k.page.state
+        if state == .Flooded && k.web != 0 { k.end() }
+        r.with({ s => s.set_note(state.note()) })
+        r.step(std.sys.Clock.now())?
+        r.settle_kit(mut k)
+        r.tell_reader()
+        if r.scene is .Some(s) && s.closed && r.surface != 0 {
+            k.end()
+            r.drop_surface()
+        }
+    }
+}
+
+/// Something the daemon says.
+fn Room.told_kit(mut r: Room, mut k: Kit, v: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    match bfazai.plugin.text_of(v, "op") {
+        "show" => {
+            r.told(v)?
+            let .Some(raw) = v.get_view("view") else { return }
+            let view: bfazai.plugin.View = tidied(bfazai.plugin.view_from(raw))
+            k.mode = view.mode.clone()
+            if k.page.html == view.html && k.page.assets == view.assets { return }
+            if k.files is .Some(f) { f.close() }
+            k.files = if view.assets == "" { .None } else { (try bfazai.sys.root(view.assets)).ok() }
+            k.page.load(view.html, view.assets)
+            // A check that runs goes on, and this page comes after it.
+            if k.page.proving != 0 { return }
+            if k.web != 0 { bfazai.sys.kit_load(k.web) } else if k.home != 0 { r.begin_kit(mut k) }
+        },
+        "post" => for m in k.page.post(bfazai.plugin.text_of(v, "data")) { k.hand(m) },
+        // The window stays, and the page with it.
+        "hide" => if bfazai.sys.out_of_captures() {
+            // Pictures leave the window out, but not the lists.
+            if k.web != 0 { bfazai.sys.kit_close_lists(k.web) }
+            r.say("{\"op\":\"done\"}")
+        } else {
+            r.hidden = true
+            if k.web != 0 { bfazai.sys.kit_show(k.web, false) }
+            bfazai.sys.cloak_window(r.conn.window_of(r.surface), true)
+            r.say("{\"op\":\"done\"}")
+        },
+        "back" => if r.hidden {
+            r.hidden = false
+            if r.surface == 0 { r.open_surface()? } else { bfazai.sys.cloak_window(r.conn.window_of(r.surface), false) }
+        },
+        "through" => {
+            if k.web != 0 {
+                if flag(v, "on") { bfazai.sys.kit_close_lists(k.web) }
+                bfazai.sys.kit_mute(k.web, flag(v, "on"))
+            }
+            r.told(v)?
+        },
+        _ => r.told(v)?,
+    }
+}
+
+fn Room.kit_news(mut r: Room, mut k: Kit, n: bfazai.sys.KitNews) needs { bfazai.sys.Sys, std.sys.Host } {
+    match n {
+        .Ruled(why) => {
+            k.ruled = why == ""
+            if !k.ruled {
+                k.fail()
+                r.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text("WebKit didn't take the rules for pages: $why")}}")
+            } else if k.home != 0 && k.page.html != "" && k.web == 0 { r.begin_kit(mut k) }
+        },
+        .Loaded => for m in k.page.finished() { k.hand(m) },
+        .Broke(uri) => k.page.broke(uri),
+        .Ended => k.fail(),
+        .Pong => {
+            k.page.heard = std.sys.Clock.now()
+            for m in k.page.called() { k.hand(m) }
+        },
+        .Flood => if k.page.state != .Failed { k.page.state = .Flooded },
+        .Request(task) => k.serve(task),
+        .Message { size, text } => {
+            if k.page.proving != 0 {
+                let open: Vec<str> = if (try std.json.Value.parse(text)) is .Ok(v) { open_doors(v) } else { ["an answer that isn't the check's"] }
+                if !open.is_empty() {
+                    k.fail()
+                    r.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text("a page could get out of its sandbox here (${std.text.join(open, ", ")})")}}")
+                    return
+                }
+                k.page.proving = 0
+                k.page.loaded = false
+                bfazai.sys.kit_load(k.web)
+                return
+            }
+            if k.page.takes(std.sys.Clock.now(), size) && size > 0 && size <= PAGE_MESSAGE && (try std.json.Value.parse(text)) is .Ok(v) { r.say("{\"op\":\"event\",\"fields\":{\"view\":${bfazai.plugin.json_text(r.view_id())},\"kind\":\"message\",\"data\":${v.encode()}}}") }
+        },
+    }
+}
+
+/// Puts the page where its place in the window is.
+fn Room.settle_kit(mut r: Room, mut k: Kit) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(s) = r.scene else { return }
+    if s.closed { return }
+    let win: u64 = r.conn.window_of(r.surface)
+    if win == 0 { return }
+    if win != k.home {
+        // It went with its window.
+        k.end()
+        k.home = win
+        if k.page.html != "" { r.begin_kit(mut k) }
+    }
+    if k.web == 0 { return }
+    let p: bfazai.Rect = s.port()
+    let f: f64 = r.scale()
+    let (x, y): (i32, i32) = ((p.x * f).round().to_i32(), (p.y * f).round().to_i32())
+    let at: Vec<i32> = [x, y, ((p.x + p.w) * f).round().to_i32() - x, ((p.y + p.h) * f).round().to_i32() - y]
+    if at != k.at {
+        k.at = at.clone()
+        bfazai.sys.kit_place(k.web, at[0], at[1], at[2], at[3])
+    }
+    let on: bool = !r.hidden && k.page.state == .Working && k.page.proving == 0 && r.shown is .Some(_)
+    bfazai.sys.kit_show(k.web, on)
+    if s.light != k.light {
+        k.light = s.light
+        bfazai.sys.dress_window(win, !s.light)
+    }
+    if r.front && on && k.mode != "panel" { bfazai.sys.kit_keys(k.web) }
+}
+
+/// Makes a page that is checked before the plugin's comes into it.
+fn Room.begin_kit(mut r: Room, mut k: Kit) needs { bfazai.sys.Sys, std.sys.Host } {
+    k.end()
+    if !k.ruled { return }
+    let (html, assets): (str, str) = (k.page.html.clone(), k.page.assets.clone())
+    k.page.load(html, assets)
+    k.page.prove(std.sys.Clock.now())
+    k.light = if r.scene is .Some(s) { s.light } else { false }
+    bfazai.sys.dress_window(k.home, !k.light)
+    let off: Vec<str> = []
+    for x in KIT_OFF { off.push(x.clone()) }
+    match bfazai.sys.kit_page(k.home, k.run, bfazai.sys.KitRules { scheme: SCHEME.clone(), policy: POLICY.clone(), script: whole_script(k.mode != "panel", k.light), off, must: [KIT_MUST.clone()] }) {
+        .Ok(web) => {
+            k.web = web
+            k.at = [0, 0, 0, 0]
+            k.blind = 0
+            if r.through { bfazai.sys.kit_mute(web, true) }
+            bfazai.sys.kit_load(web)
+        },
+        .Err(why) => {
+            k.fail()
+            r.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text("WebKit can't be used for pages: $why")}}")
+        },
+    }
+}
+
+/// It can't be held to the rules, or ended: no page is shown in it.
+fn Kit.fail(mut k: Kit) needs { bfazai.sys.Sys } {
+    k.end()
+    k.page.proving = 0
+    k.page.gone()
+}
+
+fn Kit.end(mut k: Kit) needs { bfazai.sys.Sys } {
+    k.run += 1
+    if k.web != 0 { bfazai.sys.kit_end(k.web) }
+    k.web = 0
+}
+
+fn Kit.hand(k: Kit, data: str) needs { bfazai.sys.Sys } {
+    if k.web == 0 { return }
+    bfazai.sys.kit_hand(k.web, data)
+    bfazai.sys.kit_ask_pong(k.web)
+}
+
+/// Ends a page that uses too much memory.
+fn Kit.weigh(mut k: Kit, now: u64) needs { bfazai.sys.Sys } {
+    k.look_at = now + PING_EVERY
+    match bfazai.sys.kit_memory(k.web) {
+        .Some(n) => {
+            k.blind = 0
+            if n > PAGE_MEMORY { k.fail() }
+        },
+        .None => {
+            k.blind += 1
+            if k.blind >= BLIND_MOST { k.fail() }
+        },
+    }
+}
+
+/// Gives the page what it may have.
+fn Kit.serve(k: Kit, task: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (method, uri): (str, str) = bfazai.sys.kit_wants(task)
+    if !uri.starts_with(PAGE_URI) { return bfazai.sys.kit_refuse(task) }
+    let path: str = "/${uri[PAGE_URI.len()..uri.len()]}"
+    for c in ["?", "#"] { if path.contains(c) { path = path.split(c)[0].clone() } }
+    match k.page.gives(method, path) {
+        .Itself => return bfazai.sys.kit_give(task, std.bytes.of_str(if k.page.proving != 0 { PROOF.clone() } else { k.page.html.clone() }), kit_heads("text/html; charset=utf-8")),
+        .File(name) => if k.page.proving == 0 && k.files is .Some(r) {
+            let fd: i32 = r.read(name) catch { bfazai.sys.SysError { .. } => -1 }
+            if fd >= 0 {
+                let got: Result<Option<std.bytes.Bytes>, bfazai.sys.SysError> = try bfazai.sys.read_all(fd, FILE_LARGEST)
+                bfazai.sys.close(fd)
+                if got is .Ok(x) && x is .Some(d) { return bfazai.sys.kit_give(task, d.view_of(), kit_heads(kind_of(name))) }
+            }
+        },
+        .No => {},
+    }
+    bfazai.sys.kit_refuse(task)
+}
+
+fn kit_heads(kind: str) -> Vec<(str, str)> { [("Content-Type", kind.clone()), ("Content-Security-Policy", POLICY.clone()), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")] }

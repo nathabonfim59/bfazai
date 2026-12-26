@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.nathabonfim59.bfazai</string>
+	<key>CFBundleName</key>
+	<string>bfazai</string>
+	<key>CFBundleDisplayName</key>
+	<string>bfazai</string>
+	<key>CFBundleExecutable</key>
+	<string>bfazai</string>
+	<key>CFBundleIconFile</key>
+	<string>bfazai</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<!-- app.sh puts the version of package.blood here. -->
+	<key>CFBundleShortVersionString</key>
+	<string>0.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>0.0.0</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>15.0</string>
+	<!-- It lives in the menu bar, without an icon in the Dock. -->
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- For commands the user approved: macOS asks in bfazai's name when one reaches into such a folder. The
+	     microphone isn't here, for Hex records and bfazai never does. -->
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>A command you approved in bfazai uses files on your desktop.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>A command you approved in bfazai uses files in your Documents folder.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>A command you approved in bfazai uses files in your Downloads folder.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>A command you approved in bfazai uses files on a removable disk.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>A command you approved in bfazai uses files on a network disk.</string>
+</dict>
+</plist>

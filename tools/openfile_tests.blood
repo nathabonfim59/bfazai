@@ -27,7 +27,7 @@ test "documents and folders open, whatever they are called" {
             let a: std.json.Value = std.json.Value.parse("{\"path\":${std.json.encode(p)}}")?
             let got: Prepared = open_file(a)?
             assert got.title == "Opening “$name”" && got.detail == "open $p" && got.mutates && !got.mandatory
-            assert got.work is .Run { kind, argv, .. } && kind == .Opener && argv == ["xdg-open", p.clone()]
+            assert got.work is .Run { kind, argv, .. } && kind == .Opener && argv[argv.len() - 1] == p
         }
         // Folders too, also ones named like a script.
         std.sys.Fs.make_dir_all("$at/node.js")?

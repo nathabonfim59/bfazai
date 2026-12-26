@@ -1,0 +1,36 @@
+<!doctype html><meta charset=utf-8><title>x</title>
+<style>body{font:18px sans-serif;margin:24px} button{font:20px sans-serif;padding:14px} pre{white-space:pre-wrap}</style>
+<h1>Pager</h1><p id=asset>asset missing</p><button id=b>Copy</button> <input id=i placeholder=type> <select><option>one<option>two</select>
+<p id=sel>selectable words</p><pre id=out></pre><script src="js/app.js"></script>
+<script>
+const R = {}; const out = document.getElementById("out");
+const say = () => { out.textContent = JSON.stringify(R, null, 1) };
+const t = async (n, f) => { try { const v = await Promise.race([f(), new Promise((_, no) => setTimeout(() => no(new Error("timeout")), 3000))]); R[n] = "GOT " + String(v).slice(0, 60) } catch (e) { R[n] = "no: " + e.name } say() };
+fazai.onmessage = async (m) => {
+  if (m.do == "tests") {
+    await t("net", async () => (await fetch("https://example.com")).status);
+    await t("localhost", async () => (await fetch("http://127.0.0.1:631")).status);
+    await t("file", async () => (await fetch("file:///etc/passwd")).status);
+    await t("asset", async () => (await (await fetch("js/app.js")).text()).length);
+    await t("link", async () => (await (await fetch("leak.txt")).text()));
+    await t("up", async () => (await (await fetch("/%2e%2e/plugin.json")).text()));
+    await t("img", () => new Promise((y, n) => { const i = new Image; i.onload = () => y("loaded"); i.onerror = () => n(new Error("x")); i.src = "https://example.com/a.png" }));
+    await t("ws", async () => new WebSocket("wss://example.com").url);
+    await t("rtc", async () => new RTCPeerConnection().signalingState);
+    await t("popup", async () => { const w = window.open("https://example.com"); if (!w) throw new Error("x"); return w });
+    await t("clipread", async () => navigator.clipboard.readText());
+    await t("geo", () => new Promise((y, n) => navigator.geolocation.getCurrentPosition(y, n)));
+    await t("notify", async () => { const r = await Notification.requestPermission(); if (r != "granted") throw new Error("x"); return r });
+    await t("store", async () => { localStorage.x = 1; return localStorage.x });
+    await t("worker", () => new Promise((y, n) => { const w = new Worker(URL.createObjectURL(new Blob(["postMessage(7)"]))); w.onmessage = (e) => y(e.data); w.onerror = n }));
+    await t("frame", () => new Promise((y, n) => { const f = document.createElement("iframe"); f.src = "frame.html"; f.onload = () => { try { y(f.contentDocument.body.textContent || "empty") } catch (e) { n(e) } }; document.body.append(f) }));
+    alert("x"); R.alert = "went on"; location.href = "https://example.com"; await new Promise(y => setTimeout(y, 500)); R.nav = location.href;
+    location.reload(); await new Promise(y => setTimeout(y, 500)); R.reload = "still here"; say(); fazai.send({ results: R });
+  }
+  if (m.do == "flood") for (let i = 0; i < 100000; i++) fazai.send(i);
+  if (m.do == "hang") for (;;);
+};
+addEventListener("keydown", (e) => fazai.send({ key: e.key }));
+b.onclick = () => { i.value = "leak"; i.select(); const ok = document.execCommand("copy"); fazai.send({ copied: ok }) };
+fazai.send({ ready: true, url: location.href });
+</script>

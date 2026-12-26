@@ -55,17 +55,17 @@ pub fn up_of(p: str) -> Option<str> { up_in(std.os.windows(), p) }
 
 fn names_of(p: str) -> Vec<str> { p.split("/").filter { x => x != "" } }
 
-/// Whether `path` is `dir` or in it. Windows tells no upper case from lower.
-fn inside_in(windows: bool, dir: str, path: str) -> bool {
-    if windows { return under(low(dir), low(path)) }
+/// Whether `path` is `dir` or in it. The usual disks of Windows and macOS tell no upper case from lower.
+fn inside_in(loose: bool, dir: str, path: str) -> bool {
+    if loose { return under(low(dir), low(path)) }
     under(dir, path)
 }
 
 fn under(dir: str, path: str) -> bool { path == dir || path.starts_with(if dir.ends_with("/") { dir.clone() } else { "$dir/" }) }
 
-pub fn inside(dir: str, path: str) -> bool { inside_in(std.os.windows(), dir, path) }
+pub fn inside(dir: str, path: str) -> bool { inside_in(!std.os.linux(), dir, path) }
 
-pub fn same_path(a: str, b: str) -> bool { a == b || std.os.windows() && low(a) == low(b) }
+pub fn same_path(a: str, b: str) -> bool { a == b || !std.os.linux() && low(a) == low(b) }
 
 /// The way from `dir` down to `path`, which is in it: "" when they are the same.
 pub fn way(dir: str, path: str) -> str {

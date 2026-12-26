@@ -410,12 +410,22 @@ pub fn own_console() -> bool needs { Sys } {
         for i in [0xffff_fff5u32, 0xffff_fff4u32] { if Sys.w_get_mode(Sys.w_std(i), mut mode.items.slice_mut(0, 1)) == 0 { return false } }
         return Sys.w_console_users(mut ids.items.slice_mut(0, 2), 2) == 1
     }
+    if std.os.macos() {
+        // The Finder and the login start programs with nowhere to say something.
+        return try { at_path("/dev/null")?.same(look_fd(2)?) } catch { SysError { .. } => false }
+    }
     false
 }
 
 /// Lets go of the console window, which closing by hand would end this process, and writes what it says to
-/// `log` from then on.
-pub fn leave_console(log: str) needs { Sys } { if std.os.target() is .Windows {
+/// `log` from then on, or with "" nowhere.
+pub fn leave_console(to: str) needs { Sys } { if std.os.macos() {
+    // Only adds to it, and it starts empty; a link in its place isn't followed.
+    let fd: i32 = Sys.open(cstr(if to == "" { "/dev/null" } else { to }), 1 | 8 | 0x200 | 0x400 | o_nofollow() | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => return }
+    for n in [1i32, 2] { let _ = Sys.dup2(fd, n) catch { std.os.Errno { .. } => -1 } }
+    close(fd)
+} else if std.os.target() is .Windows {
+    let log: str = if to == "" { "NUL" } else { to }
     // Only adds to it, others may read and remove it, and it starts empty.
     let h: u64 = Sys.w_create_file(wide(log.replace("/", "\\")), 4, 7, 0, 2, 0x80, 0)
     if h == NO_HANDLE { return }

@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""Stands in for Claude Code in checks: calls the tools of the plan in $HOME/plan.txt through bfazai's own
+MCP server, and writes what came to $HOME/agent.txt."""
+import json, os, subprocess, sys
+home = os.path.expanduser("~")
+def log(s): open(home + "/agent.txt", "a").write(s + "\n")
+def out(o): print(json.dumps(o), flush=True)
+a = sys.argv[1:]
+if a[:1] == ["auth"]:
+    out({"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty"}); sys.exit()
+if "--mcp-config" not in a: print("2.1.300 (Claude Code)"); sys.exit()
+srv = json.loads(a[a.index("--mcp-config") + 1])["mcpServers"]["bfazai"]
+prompt = a[a.index("--append-system-prompt") + 1]
+log(f"started, prompt {len(prompt)} chars, Mac {'Mac' in prompt}")
+mcp, n = None, 0
+def rpc(method, params):
+    global n; n += 1
+    mcp.stdin.write(json.dumps({"jsonrpc": "2.0", "id": n, "method": method, "params": params}) + "\n"); mcp.stdin.flush()
+    for line in mcp.stdout:
+        d = json.loads(line)
+        if d.get("id") == n: return d.get("result", d.get("error"))
+    return "closed"
+for line in sys.stdin:
+    if '"type":"user"' not in line.replace(" ", ""): continue
+    if mcp is None:
+        mcp = subprocess.Popen([srv["command"]] + srv.get("args", ["mcp"]), env={**os.environ, **srv.get("env", {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "1"}})
+        tools = ["mcp__bfazai__" + t["name"] for t in rpc("tools/list", {})["tools"]]
+        log(f"{len(tools)} tools")
+        out({"type": "system", "subtype": "init", "session_id": "s", "model": "fake", "tools": tools, "mcp_servers": [{"name": "bfazai", "status": "connected"}], "permissionMode": "default", "apiKeySource": "none"})
+    last = ""
+    for step in open(home + "/plan.txt").read().splitlines():
+        if not step.strip(): continue
+        name, args = step.split(" ", 1)
+        # "@some words@" stands for the first element of the last list whose line has these words, "@snapshot@" for the list.
+        args = args.replace("@snapshot@", next((l.split()[1] for l in last.splitlines() if l.startswith("Snapshot:")), "none"))
+        while args.count("@") >= 2:
+            want = args.split("@")[1]
+            args = args.replace(f"@{want}@", next((l.split("ref=")[1].split()[0] for l in last.splitlines() if "ref=" in l and want in l), "9999"))
+        r = rpc("tools/call", {"name": name, "arguments": json.loads(args)})
+        text = "".join(c.get("text", "[" + c["type"] + "]") for c in r["content"]) if isinstance(r, dict) and "content" in r else json.dumps(r)
+        if name == "elements": last = text
+        log(f"> {name} {args}\n{text[:2500]}")
+    out({"type": "assistant", "uuid": f"u{n}", "message": {"id": f"m{n}", "content": [{"type": "text", "text": "All done with the plan."}]}})
+    out({"type": "result", "subtype": "success", "is_error": False, "result": "All done with the plan.", "total_cost_usd": 0})
