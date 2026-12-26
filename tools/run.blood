@@ -50,11 +50,11 @@ pub fn Tools.stop(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job) -> bool nee
     if j.command != "" { t.browser.leave(j.command, std.sys.Clock.now()) }
     let ok: bool = true
     if j.work is .Run { kind, .. } && kind == .Opener { t.leave(mut j) }
-    if j.child is .Some(c) {
+    if std.mem.take(mut j.child) is .Some(taken) {
+        let c = taken
         ok = c.kill_group()
         let _ = c.try_wait()
         c.close_pipes()
-        j.child = .None
     }
     ok
 }
