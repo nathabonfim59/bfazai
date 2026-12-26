@@ -22,7 +22,6 @@ fn id_of(d: Do) -> u64 {
         .Keep => 203,
         .Shut => 204,
         .Edit => 205,
-        .Language => 206,
         .Check => 207,
         .Still => 208,
         .Full => 209,
@@ -78,10 +77,6 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
             t.kind = .Choice
             t.name = "${p.one_of(all, f).title}: ${value(p.one_of(all, f))}"
             t.more = p.one_of(all, f).hint.clone()
-        },
-        .Language => {
-            t.name = "${all[LANGUAGE].title}: ${typed_value(all[LANGUAGE])}"
-            t.more = all[LANGUAGE].hint.clone()
         },
         .Still => {
             t.kind = .Entry

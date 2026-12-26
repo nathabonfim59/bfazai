@@ -27,6 +27,8 @@ pub struct Settings {
     pub need_takeover: bool = true
     /// Nanoseconds after which a new request starts a new conversation; 0 always does.
     pub continue_within: u64 = 180_000_000_000
+    /// The language the user and the agent speak with each other, such as "en" or "pt-BR"; "" to go by
+    /// what the user says. Any other text is kept and means the same as "", see `language_in`.
     pub language: str = ""
     pub show_overlay: bool = true
     pub hud_edge: str = "top"
@@ -146,6 +148,15 @@ fn validate(s: Settings) fails { bfazai.Fail } {
     if !bfazai.chord.fits(s.talk_shortcut) { fail wrong("talk_shortcut ${bfazai.quote(s.talk_shortcut)} is not a shortcut like ctrl+alt+shift+v, off or empty") }
     if !bfazai.chord.fits(s.type_shortcut) { fail wrong("type_shortcut ${bfazai.quote(s.type_shortcut)} is not a shortcut like ctrl+alt+shift+space, off or empty") }
     if junk(s.language, false) { fail wrong("language ${bfazai.quote(s.language)} contains control characters") }
+}
+
+/// The languages bfazai has a voice, plugin phrases and instructions for, as they are saved.
+pub const LANGUAGES: [str; 2] = ["en", "pt-BR"]
+
+/// "en" or "pt" for a tag such as "pt_BR", or "" for a language bfazai doesn't speak.
+pub fn language_in(tag: str) -> str {
+    let l: str = std.text.ascii_lower_str(tag.trim()).replace("_", "-").split("-")[0].clone()
+    if l == "en" || l == "pt" { l } else { "" }
 }
 
 fn junk(s: str, space: bool) -> bool {

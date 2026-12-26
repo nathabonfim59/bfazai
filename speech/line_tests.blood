@@ -174,7 +174,11 @@ test "what is read of an answer" {
 test "which language a text is in" {
     for (text, hint, want) in [
         ("I opened the calendar and added lunch.", "pt-BR", "en"),
-        ("Done.", "pt-BR", "en"),
+        ("Done.", "", "en"),
+        // One word is no reason to leave the chosen voice.
+        ("Done.", "pt-BR", "pt"),
+        ("Está listo.", "pt-BR", "pt"),
+        ("Das Fenster ist noch nicht offen, und ich warte.", "pt-BR", ""),
         ("Abri a agenda e adicionei o almoço.", "en", "pt"),
         ("Pronto.", "", "pt"),
         ("Não encontrei nada.", "", "pt"),
@@ -225,8 +229,9 @@ test "no secret is read in a whole answer, wherever it stands" {
 
 test "each part of an answer is read in its own language" {
     assert read_all("It is open now.\n\nA agenda não está aberta.\n\nDas Fenster ist nicht offen.", "") == "en:It is open now.|pt:A agenda não está aberta."
-    // Too short to tell: as the rest, or as the user dictates.
-    assert read_all("Kubernetes\n\nA agenda não está aberta.", "en") == "pt:Kubernetes|pt:A agenda não está aberta."
+    // Too short to tell: as the user chose, or as the rest.
+    assert read_all("Kubernetes\n\nA agenda não está aberta.", "en") == "en:Kubernetes|pt:A agenda não está aberta."
+    assert read_all("Kubernetes\n\nA agenda não está aberta.", "") == "pt:Kubernetes|pt:A agenda não está aberta."
     assert read_all("Kubernetes", "en-US") == "en:Kubernetes" && read_all("Kubernetes", "") == ""
 }
 
@@ -244,4 +249,10 @@ test "a long sentence is read in parts, and nothing of it is lost" {
         std.test.assert_eq(word, n, 100)
     }
     assert pieces(std.text.join(Vec.filled<str>(500, "é"), "")).len() == 3
+}
+
+test "a whole answer is read in the chosen language, except the parts clearly in another" {
+    let md: str = "Spotify\n\nDone.\n\nI opened the calendar and added lunch.\n\nDas Fenster ist noch nicht offen, und ich warte."
+    assert read_all(md, "pt-BR") == "pt:Spotify|pt:Done.|en:I opened the calendar and added lunch."
+    assert read_all(md, "") == "en:Spotify|en:Done.|en:I opened the calendar and added lunch."
 }

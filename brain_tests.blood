@@ -414,3 +414,20 @@ test "the status says the settings in force" {
         b.close()
     }
 }
+
+test "an agent that was told another language is replaced, one that only got another tag isn't" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Consequential)?
+        assert !outdated(b, b.session[0])
+        b.settings.language = "fr"
+        assert !outdated(b, b.session[0])
+        b.settings.language = "pt-BR"
+        assert outdated(b, b.session[0])
+        b.session[0].language = bfazai.agent.language_name("pt-BR")
+        b.settings.language = "pt"
+        assert !outdated(b, b.session[0])
+        b.settings.language = ""
+        assert outdated(b, b.session[0])
+        b.close()
+    }
+}
