@@ -36,7 +36,7 @@ test "only what is weaker than agreed waits for a yes" {
 
 /// Every setting either needs a yes or is listed here as free; a new one fails until somebody decided.
 test "every setting is guarded or free" {
-    let free: Vec<str> = ["effort", "talk_shortcut", "type_shortcut", "continue_within", "language", "show_overlay", "hud_edge", "theme", "speak_replies", "speak_whole", "speak_steps", "speak_engine", "speak_voice_en", "speak_voice_pt", "speak_speed", "speak_volume"]
+    let free: Vec<str> = ["effort", "talk_shortcut", "type_shortcut", "continue_within", "language", "show_overlay", "hud_edge", "theme", "speak_replies", "speak_whole", "speak_steps", "speak_plugins", "speak_engine", "speak_voice_en", "speak_voice_pt", "speak_speed", "speak_volume"]
     let guarded: Vec<str> = ["approvals", "need_takeover", "allow_html", "agent", "model"]
     let v: std.json.Value = std.json.Value.parse(show(Settings {}))?
     assert v.len() == free.len() + guarded.len()

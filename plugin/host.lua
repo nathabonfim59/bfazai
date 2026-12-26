@@ -54,7 +54,7 @@ local function fault(kind, message) error(setmetatable({ kind = kind, message = 
 local tools, phrases, timers, handlers, context = {}, {}, {}, {}, nil
 
 fazai = { store = {}, settings = {}, json = {} }
-for _, n in ipairs { "guidance", "tool_name", "language", "run", "which", "http", "secret", "read", "write", "edit", "list", "stat", "exists", "remove", "show", "close", "view", "html", "ask", "notify", "sleep", "log" } do fazai[n] = H[n] end
+for _, n in ipairs { "guidance", "tool_name", "language", "run", "which", "http", "secret", "read", "write", "edit", "list", "stat", "exists", "remove", "show", "close", "view", "html", "ask", "notify", "speech", "wake", "sleep", "log" } do fazai[n] = H[n] end
 for n, v in pairs(H.about()) do fazai[n] = v end
 
 function fazai.tool(t)
@@ -143,7 +143,7 @@ local function message(e)
 end
 
 -- Runs one of the plugin's functions and answers { ok, value } or { false, message }.
-function _enter(what, i, a, marks, b)
+function _enter(what, i, a, marks, b, c)
   local f
   if what == "main" then f = function() modules[i](fazai, require, os) end
   elseif what == "context" then f = context
@@ -152,7 +152,7 @@ function _enter(what, i, a, marks, b)
   elseif what == "timer" then f = timers[i]
   elseif what == "on" then f = handlers[i][b]
   else f = tools[i][what] end
-  local ok, v = pcall(f, unpacked(a, marks), b)
+  local ok, v = pcall(f, unpacked(a, marks), b, c)
   if ok then return { true, v } end
   -- A mistake Lua itself found; what bfazai's functions say names them already.
   if type(v) == "string" and v ~= plain and not v:find("^fazai%.") then v = here(v) end

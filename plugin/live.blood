@@ -15,7 +15,7 @@ pub struct Offer {
     pub description: str
     /// JSON.
     pub schema: str
-    /// always, or never.
+    /// never, consequential, always or lasting.
     pub approval: str
     pub title: str
     pub html: bool = false
@@ -44,7 +44,7 @@ pub struct Done {
     pub error: str = ""
 }
 
-/// Something the plugin wants of bfazai: `op` is call, allow, show, close, post, ask or notify.
+/// Something the plugin wants of bfazai: `op` is call, allow, show, close, post, ask, notify, speech or wake.
 pub struct Want {
     pub key: u64
     pub id: str

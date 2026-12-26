@@ -25,6 +25,8 @@ pub struct Setup {
     pub only: str = ""
     /// The plugins that come with bfazai, by default all.
     pub own: bool = true
+    /// Starts a plugin again whose process ended by itself.
+    pub again: bool = true
 }
 
 pub struct Record {
@@ -43,6 +45,22 @@ pub struct Record {
     live: Vec<Live> = []
     stamp: str = ""
     pub log: Vec<str> = []
+    /// When its process is started again after it ended by itself, 0 for not; how often that was in a row,
+    /// and since when the last one ran.
+    again: u64 = 0
+    falls: u64 = 0
+    since: u64 = 0
+}
+
+/// A plugin that ends by itself is started again after these, and then every last one of them.
+const PAUSES: [u64; 5] = [SECOND, 5 * SECOND, 30 * SECOND, 120 * SECOND, 600 * SECOND]
+/// One that ran this long before starts counting anew.
+const STEADY: u64 = 600 * SECOND
+
+fn Record.fell(mut r: Record, now: u64) {
+    if r.falls != 0 && now >= r.since + STEADY { r.falls = 0 }
+    r.falls += 1
+    r.again = now + PAUSES[std.num.min(r.falls, PAUSES.len()) - 1]
 }
 
 /// A phrase that fits what the user said.
@@ -338,6 +356,7 @@ fn Plugins.launch(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host 
     match started {
         .Ok(l) => {
             p.records[i].problem = ""
+            p.records[i].since = std.sys.Clock.now()
             p.records[i].live.push(l)
         },
         .Err(e) => p.records[i].problem = e.msg.clone(),
@@ -470,9 +489,22 @@ pub fn Plugins.matched(p: Plugins, text: str) -> Option<Matched> {
     best
 }
 
-pub fn Plugins.phrase(mut p: Plugins, m: Matched, text: str) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+/// `by` is who said it: user, plugin or program.
+pub fn Plugins.phrase(mut p: Plugins, m: Matched, text: str, by: str) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
     let .Some(i) = p.at_key(m.key) else { fail No { msg: "the plugin isn't running any more" } }
-    p.send(i, true, "phrase", ",\"index\":${m.index},\"captures\":{${std.text.join(m.captures.map { c => "${json_text(c.0)}:${json_text(c.1)}" }, ",")}},\"text\":${json_text(text)}")
+    p.send(i, true, "phrase", ",\"index\":${m.index},\"captures\":{${std.text.join(m.captures.map { c => "${json_text(c.0)}:${json_text(c.1)}" }, ",")}},\"text\":${json_text(text)},\"by\":\"$by\"")
+}
+
+/// Runs what a plugin asked for with fazai.wake.
+pub fn Plugins.wake(mut p: Plugins, key: u64, id: str) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    let .Some(i) = p.at_key(key) else { fail No { msg: "the plugin isn't running any more" } }
+    p.send(i, true, "wake", ",\"id\":${json_text(id)}")
+}
+
+/// Tells a plugin that what it asked for with fazai.wake didn't run, or not to its end.
+pub fn Plugins.wake_missed(mut p: Plugins, key: u64, id: str, why: str) needs { bfazai.sys.Sys } {
+    let .Some(i) = p.at_key(key) else { return }
+    p.records[i].live[0].tell("{\"op\":\"event\",\"name\":\"wake_missed\",\"fields\":{\"id\":${json_text(id)},\"why\":${json_text(why)}}}")
 }
 
 /// Asks every plugin that has something to say about a request: numbers for `take`, and names.
@@ -516,7 +548,7 @@ pub fn Plugins.sync(mut p: Plugins, id: str) -> Option<u64> needs { bfazai.sys.S
     .Some(p.send(i, false, "sync", ""))
 }
 
-/// Answers a want that waits: call, allow, show or ask. `fields` is what goes into the object.
+/// Answers a want that waits: call, allow, show, speech or ask. `fields` is what goes into the object.
 pub fn Plugins.answer(mut p: Plugins, key: u64, fields: str) needs { bfazai.sys.Sys } {
     let .Some(i) = p.at_key(key) else { return }
     p.records[i].live[0].tell("{\"op\":\"answer\",$fields}")
@@ -532,6 +564,9 @@ pub fn Plugins.view_is(mut p: Plugins, key: u64, view: str) needs { bfazai.sys.S
     }
     p.records[i].live[0].tell("{\"op\":\"view\",\"id\":${json_text(view)}}")
 }
+
+/// Whether the errand `n` is over.
+pub fn Plugins.done_with(p: Plugins, n: u64) -> bool { p.done.any({ d => d.n == n }) }
 
 /// What came of the errand `n`, given out once.
 pub fn Plugins.take(mut p: Plugins, n: u64) -> Option<Done> {
@@ -571,7 +606,10 @@ pub fn Plugins.due(p: Plugins) -> u64 {
     let at: u64 = 0
     let all: Vec<u64> = p.leaving.map { l => std.num.min(l.1, l.1 - GRACE + 50 * bfazai.MS) }
     if p.records.any({ r => r.kept.link != "" && r.enabled }) { all.push(p.next_look) }
-    for r in p.records { for l in r.live { all.push(l.next_due()) } }
+    for r in p.records {
+        for l in r.live { all.push(l.next_due()) }
+        if r.live.is_empty() && p.running >= 0 { all.push(r.again) }
+    }
     for t in p.trials { all.push(t.live.next_due()) }
     if !p.done.is_empty() || !p.wants.is_empty() || !p.marks.is_empty() { all.push(1) }
     for t in all { if t != 0 && (at == 0 || t < at) { at = t } }
@@ -585,8 +623,15 @@ pub fn Plugins.tick(mut p: Plugins, now: u64) needs { bfazai.sys.Sys, std.sys.Ho
     p.follow_trials(now)
     let news: bool = false
     for i in 0..p.records.len() {
-        if p.records[i].live.is_empty() { continue }
         let id: str = p.records[i].id.clone()
+        if p.records[i].live.is_empty() {
+            if p.records[i].again != 0 && now >= p.records[i].again {
+                p.records[i].again = 0
+                p.launch(id)
+                if p.records[i].live.is_empty() && p.running >= 0 && p.records[i].enabled { p.records[i].fell(now) }
+            }
+            continue
+        }
         let (wants, done) = p.records[i].live[0].pump(id, now)
         for d in done { p.done.push(d.clone()) }
         for w in wants {
@@ -603,8 +648,14 @@ pub fn Plugins.tick(mut p: Plugins, now: u64) needs { bfazai.sys.Sys, std.sys.Ho
         }
         let dead: str = p.records[i].live[0].dead.clone()
         if dead != "" {
+            // One that never loaded has a mistake that another start won't mend.
+            let ran: bool = p.records[i].live[0].loaded || p.records[i].falls > 0
             p.halt(i, "the plugin stopped: $dead")
             p.records[i].problem = dead
+            if ran && p.setup.again {
+                p.records[i].fell(now)
+                if p.records[i].falls == 1 { p.wants.push(Want { key: 0, id: id.clone(), op: "notify", v: std.json.Value.parse("{\"text\":\"it stopped, so it is being started again\"}") ?? .Null }) }
+            }
             news = true
         }
     }

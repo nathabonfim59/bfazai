@@ -57,7 +57,7 @@ fn from_plugin(c: Caller) -> bool { c.conn == FROM_PLUGIN }
 
 /// Answers the plugin that made a call. After a no the rest of its run gets one too.
 fn Brain.answer_plugin(mut b: Brain, key: u64, r: bfazai.tools.Reply) {
-    let kind: str = if !r.error { "" } else if r.text == DENIED || r.text == EXPIRED || r.text == NO_MORE { "refused" } else if [PAUSED, TASK_CANCELLED, CALL_CANCELLED, WATCH_LOST].any({ s => r.text == s }) { "stopped" } else { "failed" }
+    let kind: str = if !r.error { "" } else if r.text == DENIED || r.text == EXPIRED || r.text == NO_MORE || r.text == NOT_ASKED { "refused" } else if [PAUSED, TASK_CANCELLED, CALL_CANCELLED, WATCH_LOST].any({ s => r.text == s }) { "stopped" } else { "failed" }
     if kind == "refused" { if b.calls.is_empty() { b.turn.refused = true } else { b.calls[0].refused = true } }
     b.to_plugins.push((key, "\"text\":${std.json.encode(r.text)},\"kind\":\"$kind\""))
 }
@@ -118,6 +118,7 @@ fn Brain.readied(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } 
     p.mutates = approval != "never"
     p.consequential = approval == "consequential"
     p.mandatory = approval == "always"
+    p.always = approval == "lasting"
     p.heading = "Allow this action?"
     p.risk = RISK_PLUGIN.clone()
     admit(mut b, p, now)
@@ -187,6 +188,10 @@ fn Brain.serve_wants(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
                     b.plugins.answer(w.key, "\"text\":${std.json.encode(NO_MORE)},\"kind\":\"refused\"")
                     continue
                 }
+                if b.turn.woken && !(w.op == "call" && WAKE_TOOLS.any({ t => t == str_in(w.v, "tool") })) {
+                    b.plugins.answer(w.key, "\"denied\":${std.json.encode("what fazai.wake runs can only use ${std.text.join(WAKE_TOOLS.to_vec().map { t => t.clone() }, ", ")}")}")
+                    continue
+                }
                 if w.op == "call" {
                     let tool: str = str_in(w.v, "tool")
                     if !b.plugins.may_use(w.id, tool) {
@@ -200,11 +205,19 @@ fn Brain.serve_wants(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
                     b.call_inside(w.key, "plugin_folder", .Null, .Folder { id: w.id.clone(), path: place.path.clone(), write: w.v.get_view("write") is .Some(x) && x.as_bool() == .Some(true), place })
                 }
             },
-            "notify" => b.notice("${b.plugins.name_of(w.id)}: ${str_in(w.v, "text")}"),
+            "notify" => {
+                b.notice("${b.plugins.name_of(w.id)}: ${str_in(w.v, "text")}")
+                if w.v.get_view("speak") is .Some(s) && s.as_bool() == .Some(true) { b.aloud.say(str_in(w.v, "text"), str_in(w.v, "language"), std.sys.Clock.now()) }
+            },
+            "speech" => b.plugins.answer(w.key, "\"why\":${std.json.encode(b.aloud.deaf())}"),
+            "wake" => {
+                let what: str = str_in(w.v, "id")
+                if b.wakes.filter({ x => x.key == w.key }).len() >= WAKES_MOST { b.plugins.wake_missed(w.key, what, "too many wait already") } else { b.wakes.push(Wake { key: w.key, what, until: std.sys.Clock.now() + WAKE_LIMIT }) }
+            },
             "ask" => {
                 let ok: bool = !b.state.busy() && !b.closed
                 b.plugins.answer(w.key, "\"ok\":$ok")
-                if ok { b.ask(str_in(w.v, "text")) }
+                if ok { b.ask_by(str_in(w.v, "text"), .Plugin) }
             },
             _ => b.screen(w),
         }
@@ -323,7 +336,7 @@ fn Brain.created(mut b: Brain, made: bfazai.plugin.Bundle, yes: bfazai.plugin.Ag
 /// Runs the phrase of a plugin that fits what the user said, without the agent. False when none does.
 fn Brain.begin_local(mut b: Brain, text: str) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
     let .Some(m) = b.plugins.matched(text) else { return false }
-    match try b.plugins.phrase(m, text) {
+    match try b.plugins.phrase(m, text, b.turn.by.name()) {
         .Err(_) => false,
         .Ok(n) => {
             b.turn.local = n
@@ -339,6 +352,17 @@ fn Brain.begin_local(mut b: Brain, text: str) -> bool needs { bfazai.sys.Sys, st
 fn Brain.finish_local(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.turn.local == 0 { return }
     let .Some(d) = b.plugins.take(b.turn.local) else { return }
+    if b.turn.woken {
+        // Whatever it returned: it never goes on with the agent.
+        if d.error != "" {
+            b.notice("${b.turn.local_title}: ${bfazai.clip(d.error, 200)}")
+            b.plugins.wake_missed(b.turn.local_key, b.turn.wake, bfazai.clip(d.error, 200))
+        }
+        b.turn.local = 0
+        end_turn(mut b, d.error != "")
+        set_state(mut b, .Idle, "")
+        return
+    }
     if d.error != "" {
         let what: str = b.turn.local_title.clone()
         b.miss("It failed: ${bfazai.clip(d.error, MISSED_TEXT)}")
@@ -365,7 +389,7 @@ fn Brain.finish_local(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// Keeps what a phrase did for an agent that runs already and took no part in it.
 fn Brain.miss(mut b: Brain, how: str) {
-    if b.turn.local == 0 || b.session.is_empty() { return }
+    if b.turn.local == 0 || b.turn.woken || b.session.is_empty() { return }
     let out: Vec<str> = b.session[0].missed.clone()
     for i in b.turn.past..b.talk.messages.len() {
         let m: view bfazai.Message = b.talk.messages[i]
@@ -377,6 +401,54 @@ fn Brain.miss(mut b: Brain, how: str) {
     }
     if how != "" { out.push(how.clone()) }
     b.session[0].missed = if out.len() > MISSED_LINES { out.slice(out.len() - MISSED_LINES, out.len()) } else { out }
+}
+
+// ---- what plugins put off ----
+
+/// Something a plugin wants to open by itself, once the user is there and isn't doing anything.
+struct Wake {
+    /// The plugin's key, and its own name for it.
+    key: u64
+    what: str
+    until: u64
+}
+
+const WAKES_MOST: u64 = 8
+/// How long it waits for a good moment. After that it is the user's to start.
+const WAKE_LIMIT: u64 = 120_000 * bfazai.MS
+const WAKE_LOOK: u64 = 250 * bfazai.MS
+/// The hands must be still for this long, and must have been seen within the other.
+const HANDS_STILL: u64 = 3_000 * bfazai.MS
+const HANDS_SEEN: u64 = 600_000 * bfazai.MS
+
+/// Why nothing may be opened by itself now, or "". Unlike for the agent, it also counts here that takeover
+/// can be noticed when the user's settings don't require that.
+fn Brain.unready(b: Brain, now: u64) -> str needs { bfazai.sys.Sys } {
+    if watch_problem(b) != "" || b.held { return "bfazai can't tell whether you are using the computer" }
+    // A hand can be seen after `now` was read.
+    let still: u64 = if now > b.hand { now - b.hand } else { 0 }
+    if b.hand == 0 || still >= HANDS_SEEN { return "you weren't at the computer" }
+    if !std.os.linux() && !bfazai.sys.at_desk() { return "the screen is locked" }
+    if b.closed || b.turn.phase != .None || b.state.busy() || !b.calls.is_empty() || b.shown() is .Some(_) || b.hud.wants_keys() || (b.state == .Done || b.state == .Error) && b.hud.showing() { return "bfazai was busy" }
+    if still < HANDS_STILL { "you were using the computer" } else { "" }
+}
+
+/// Runs what plugins put off, one at a time, or tells them why it didn't.
+fn Brain.tend_wakes(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if b.wakes.is_empty() { return }
+    let why: str = b.unready(now)
+    let left: Vec<Wake> = []
+    for w in std.mem.take(mut b.wakes) {
+        if b.plugins.id_of(w.key) == "" { continue }
+        if why != "" && now >= w.until { b.plugins.wake_missed(w.key, w.what, why) } else if why != "" || b.turn.phase != .None { left.push(w.clone()) } else {
+            let n: u64 = b.plugins.wake(w.key, w.what) catch { bfazai.plugin.No { .. } => continue }
+            // Not `begin_turn`: the user's conversation stays as it is.
+            b.serial += 1
+            b.turn = Turn { phase: .Agent, by: .Plugin, woken: true, wake: w.what.clone(), serial: b.serial, start: now, local: n, local_key: w.key, local_title: b.plugins.name_of(b.plugins.id_of(w.key)) }
+            set_state(mut b, .Thinking, "")
+        }
+    }
+    b.wakes = left
 }
 
 // ---- what plugins add to a request ----

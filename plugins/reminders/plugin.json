@@ -1,0 +1,23 @@
+{
+  "id": "reminders",
+  "name": "Reminders",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Reminds you at a time, or when an agent in ttb is done",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": {
+    "commands": [
+      "ttb agents"
+    ],
+    "tools": [
+      "open_url",
+      "open_file",
+      "launch_app"
+    ],
+    "ui": true,
+    "ask": true,
+    "speak": true,
+    "wake": true
+  }
+}

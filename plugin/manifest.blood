@@ -140,10 +140,10 @@ fn read_manifest(raw: str, own: bool) -> Manifest fails { bfazai.Fail } {
     must(file_problem(m.main))?
     if !m.main.ends_with(".lua") { fail bad("\"main\" must be a .lua file") }
     if v.get_view("permissions") is .Some(p) {
-        known(p, ["http", "commands", "secrets", "read", "write", "tools", "ui", "html", "ask"], "permissions: ")?
+        known(p, ["http", "commands", "secrets", "read", "write", "tools", "ui", "html", "ask", "speak", "wake"], "permissions: ")?
         m.permissions = Permissions {
             http: read_list(p, "http")?, commands: read_list(p, "commands")?, secrets: read_list(p, "secrets")?, read: read_list(p, "read")?, write: read_list(p, "write")?,
-            tools: read_list(p, "tools")?, ui: read_flag(p, "ui")?, html: read_flag(p, "html")?, ask: read_flag(p, "ask")?,
+            tools: read_list(p, "tools")?, ui: read_flag(p, "ui")?, html: read_flag(p, "html")?, ask: read_flag(p, "ask")?, speak: read_flag(p, "speak")?, wake: read_flag(p, "wake")?,
         }
         must(m.permissions.problem())?
     }

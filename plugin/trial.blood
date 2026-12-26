@@ -9,7 +9,7 @@ const TRIAL_LINE_MOST: u64 = 4 * MB
 const TRIAL_KEYS: [str; 6] = ["left", "right", "up", "down", "space", "enter"]
 const NO_VIEW: str = "no view is open"
 
-const STEPS_TRIED: [(str, str); 24] = [
+const STEPS_TRIED: [(str, str); 26] = [
     ("say", "say <request>: what the user says or types"),
     ("tool", "tool <name> [json]: the agent uses a tool of the plugin"),
     ("press", "press <id>: the user presses a button or card"),
@@ -21,6 +21,8 @@ const STEPS_TRIED: [(str, str); 24] = [
     ("event", "event <turn_started, turn_done, turn_failed or step_done> [json]"),
     ("wait", "wait <seconds>: for fazai.every"),
     ("restart", "restart: load the plugin again, with what it stored"),
+    ("speech", "speech on|off: whether what the plugin says is read aloud, off at first"),
+    ("away", "away on|off: whether nobody is at the computer, so that fazai.wake runs nothing; off at first"),
     ("html", "html on|off: the setting for HTML pages, off at first"),
     ("language", "language <code>: the user's language"),
     ("answer", "answer yes|no …: to the next questions, in order; without it the answer is no"),
@@ -66,6 +68,11 @@ pub struct Trying {
     refused: bool = false
     /// Of fazai.ask, to run once the plugin is through.
     asks: Vec<str> = []
+    wakes: Vec<str> = []
+    speech: bool = false
+    away: bool = false
+    /// What fazai.wake asked for runs.
+    woken: bool = false
     open: Option<Shown> = .None
     /// What the last step that wasn't an expectation did, and each error an expect has to name.
     did: str = ""
@@ -113,6 +120,7 @@ fn own_program() -> str needs { std.sys.Host } fails { bfazai.Fail } { std.sys.P
 pub fn trying(b: Bundle, program: str, argv: Vec<str>) -> Trying needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let s: Setup = scratch(false)?
     s.program = program.clone()
+    s.again = false
     s.argv = argv.clone()
     s.html_off = "they are turned off in bfazai's settings"
     let home: str = s.home.clone()
@@ -273,15 +281,22 @@ fn Trying.settle(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } {
         }
         let _ = t.wait(n)
         let asks: Vec<str> = std.mem.take(mut t.asks)
-        if asks.is_empty() { return }
-        for a in asks { t.request(a) }
+        let wakes: Vec<str> = std.mem.take(mut t.wakes)
+        if asks.is_empty() && wakes.is_empty() { return }
+        for a in asks { t.request(a, "plugin") }
+        for w in wakes { t.wake(w) }
     }
 }
 
 fn Trying.serve(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.Host } {
     match w.op {
         "log" => if text_of(w.v, "wrong") == "" { t.say("log", text_of(w.v, "text")) } else { t.wrong("error in ${text_of(w.v, "wrong")}", text_of(w.v, "text")) },
-        "notify" => t.say("notify", text_of(w.v, "text")),
+        "notify" => t.say(if flag_of(w.v, "speak") && t.speech { "notify, aloud" } else { "notify" }, text_of(w.v, "text")),
+        "speech" => t.p.answer(w.key, "\"why\":\"${if t.speech { "" } else { "reading reminders and plugins aloud is off in the settings, under Voice" }}\""),
+        "wake" => {
+            t.wakes.push(text_of(w.v, "id"))
+            t.say("fazai.wake", text_of(w.v, "id"))
+        },
         "ask" => {
             let ok: bool = t.asks.is_empty()
             if ok {
@@ -344,6 +359,7 @@ fn Trying.answer_allow(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.H
 fn Trying.answer_call(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.Host } {
     let name: str = text_of(w.v, "tool")
     if !t.p.may_use(t.id, name) { return t.p.answer(w.key, "\"denied\":${json_text("${bfazai.quote(cut(name, 60))} is not in permissions.tools")}") }
+    if t.woken && !["open_url", "open_file", "launch_app"].any({ k => k == name }) { return t.p.answer(w.key, "\"denied\":\"what fazai.wake runs can only use open_url, open_file, launch_app\"") }
     let args: std.json.Value = if w.v.get_view("args") is .Some(a) { a.to_owned() } else { .Null }
     t.say("fazai.call", "$name ${args.encode()}")
     if t.refused {
@@ -387,7 +403,7 @@ fn call_mistake(name: str, args: std.json.Value) -> str {
 fn Trying.step(mut t: Trying, name: str, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
     match name {
         "say" => if rest == "" { t.problem(t.line, "say what?") } else {
-            t.request(rest)
+            t.request(rest, "user")
             t.settle()
         },
         "tool" => t.do_tool(rest),
@@ -422,6 +438,10 @@ fn Trying.step(mut t: Trying, name: str, rest: str) needs { bfazai.sys.Sys, std.
             t.gone("")
             t.p.refresh(t.id, "its files") catch { No { msg, .. } => t.wrong("error", msg) }
             t.settle()
+        },
+        "speech" | "away" => {
+            if rest != "on" && rest != "off" { return t.problem(t.line, "say $name on or $name off") }
+            if name == "away" { t.away = rest == "on" } else { t.speech = rest == "on" }
         },
         "html" => {
             if rest != "on" && rest != "off" { return t.problem(t.line, "say html on or html off") }
@@ -462,15 +482,36 @@ fn Trying.step(mut t: Trying, name: str, rest: str) needs { bfazai.sys.Sys, std.
     }
 }
 
+/// Runs what the plugin put off with fazai.wake, as if the user were there.
+fn Trying.wake(mut t: Trying, id: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let i: u64 = t.p.find(t.id) ?? return
+    if t.p.records[i].live.is_empty() { return }
+    let key: u64 = t.p.records[i].live[0].key
+    if t.away {
+        t.say("nobody is there", id)
+        return t.p.wake_missed(key, id, "you weren't at the computer")
+    }
+    t.woken = true
+    let d: Done = match try t.p.wake(key, id) {
+        .Ok(n) => t.wait(n),
+        .Err(e) => Done { n: 0, error: e.msg },
+    }
+    t.woken = false
+    t.refused = false
+    if d.error == "" { return }
+    t.wrong("error", d.error)
+    t.p.wake_missed(key, id, d.error)
+}
+
 /// What bfazai does with something the user said, short of starting an agent.
-fn Trying.request(mut t: Trying, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
+fn Trying.request(mut t: Trying, text: str, by: str) needs { bfazai.sys.Sys, std.sys.Host } {
     t.p.event("turn_started", "{\"request\":${json_text(text)}}")
     let .Some(m) = t.p.matched(text) else {
         t.say("no phrase matched; this would go to the agent", "")
         return t.for_agent(text)
     }
     t.say("matched", m.title)
-    let d: Done = match try t.p.phrase(m, text) {
+    let d: Done = match try t.p.phrase(m, text, by) {
         .Ok(n) => t.wait(n),
         .Err(e) => Done { n: 0, error: e.msg },
     }

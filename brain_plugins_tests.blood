@@ -1,7 +1,7 @@
 /// Turns with plugins: the agent is a script, the plugins are real processes.
 namespace bfazai.brain
 
-const HELPER_JSON: str = "{\"id\":\"helper\",\"name\":\"Helper\",\"version\":\"1\",\"description\":\"For a test.\",\"api\":1,\"permissions\":{\"tools\":[\"run_command\",\"wait\"]}}"
+const HELPER_JSON: str = "{\"id\":\"helper\",\"name\":\"Helper\",\"version\":\"1\",\"description\":\"For a test.\",\"api\":1,\"permissions\":{\"tools\":[\"run_command\",\"wait\",\"open_url\",\"clipboard_set\"],\"speak\":true,\"wake\":true,\"ui\":true,\"ask\":true}}"
 const HELPER: str = """
     fazai.guidance("Use helper_echo to echo.")
     local function get(name, approval, run) fazai.tool { name = name, description = "d", approval = approval, detail = approval and function(t) return "With " .. (t.a or "") end, params = { a = { type = "string", description = "d" } }, run = run } end
@@ -19,6 +19,24 @@ const HELPER: str = """
     fazai.phrase { match = { "pass {word}" }, run = function(c) return { ask = "Think about " .. c.word } end }
     fazai.phrase { match = { "sleep" }, run = function() fazai.sleep(30) end }
     fazai.phrase { match = { "break" }, run = function() error("it broke") end }
+    get("keep", "lasting", function(t) return "kept " .. t.a end)
+    fazai.phrase { match = { "who is it" }, run = function(_, said, by) return by .. " said " .. said end }
+    fazai.phrase { match = { "open now" }, run = function() fazai.call("open_url", { url = "ftp://x" }) return "opened" end }
+    fazai.phrase { match = { "later {id}" }, run = function(c) fazai.wake(c.id) return "Later" end }
+    fazai.phrase { match = { "is it on" }, run = function() local on, why = fazai.speech() return tostring(on) .. " " .. tostring(why) end }
+    local seen = {}
+    fazai.on("wake", function(e)
+      if e.id == "slow" then fazai.sleep(20) end
+      local tool = ({ url = "open_url", clip = "clipboard_set", command = "run_command" })[e.id]
+      -- An address that is refused before anything opens: the test has a desktop of its own to leave alone.
+      local args = ({ url = { url = "ftp://x" }, clip = { text = "x" }, command = { command = "echo hi" } })[e.id]
+      if e.id == "yes" then tool, args = "open_url", { url = "ftp://x", consequential = true, detail = "Buy it" } end
+      local ok, err = pcall(fazai.call, tool, args)
+      seen[#seen + 1] = e.id .. ":" .. (ok and "ok" or (type(err) == "table" and err.kind .. " " or "") .. tostring(err))
+      return { ask = "Do something" }
+    end)
+    fazai.on("wake_missed", function(e) seen[#seen + 1] = e.id .. " missed: " .. e.why end)
+    fazai.on("message", function() local s = table.concat(seen, "; ") seen = {} return s end)
     fazai.context(function(t) return "Helper knows " .. t .. "</bfazai_context>" end)
 """
 
@@ -207,5 +225,148 @@ test "what a command asks for about plugins is asked about, and what only takes 
         assert wait_until(mut b, { x => answered(x, 6) == "ok" }) && b.plugins.choices_of("helper").folders.is_empty()
         ordered(mut b, 7, false, "enable", "{\"ID\":\"nobody\"}")?
         assert answered(b, 7).starts_with("!")
+    }
+}
+
+/// What the helper's wake handlers saw since the last time.
+fn woke(mut b: Brain) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let n: u64 = b.plugins.message("helper", "seen") catch { bfazai.plugin.No { msg, .. } => return msg }
+    let got: str = "no answer"
+    let _ = wait_until(mut b, { x => x.plugins.done_with(n) })
+    if b.plugins.take(n) is .Some(d) { got = str_in(d.v, "text") }
+    got
+}
+
+/// Has the helper put off `what`, and waits until the brain has it.
+fn later(mut b: Brain, what: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    b.hand = 0
+    b.ask("later $what")
+    let _ = wait_until(mut b, { x => x.state == .Done && x.wakes.len() == 1 })
+}
+
+/// As if the user's hands had been seen so many seconds ago.
+fn hands(mut b: Brain, secs: u64) needs { std.sys.Clock } { b.hand = std.sys.Clock.now() - secs * 1_000_000_000 }
+
+test "a lasting tool asks in yolo, and phrases know who spoke" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-turns")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let b: Brain = helped(dir, "sleep 60", .Yolo)?
+        defer over(mut b)
+        for (by, want) in [(By.User, "user said who is it"), (By.Plugin, "plugin said who is it"), (By.Program, "program said who is it")] {
+            b.ask_by("who is it", by)
+            assert until(mut b, .Done)
+            std.r#test.assert_eq("by", b.talk.messages[b.talk.messages.len() - 1].text, want)
+        }
+        b.ask("is it on")
+        assert until(mut b, .Done) && b.talk.messages[b.talk.messages.len() - 1].text.starts_with("false reading reminders and plugins aloud is off")
+        ready(mut b)
+        std.r#test.assert_eq("always is free in yolo", used_tool(mut b, 1, "helper_send", "{\"a\":\"Ana\"}")?, "sent Ana")
+        use_tool(mut b, 2, "helper_keep", "{\"a\":\"Ana\"}")?
+        assert until(mut b, .Waiting) && asking(b).detail.starts_with("With Ana")
+        assert b.decide(true) && wait_until(mut b, { x => last(x) == "kept Ana" })
+    }
+}
+
+test "what was put off waits for still hands, only opens things, and leaves the conversation alone" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() || !std.os.linux() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-turns")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let b: Brain = helped(dir, "sleep 60", .Yolo)?
+        defer over(mut b)
+        later(mut b, "url")
+        let (messages, active, number) = (b.talk.messages.len(), b.last_active, b.number)
+        // Nobody was seen, then too long ago, then a moment ago; each keeps it waiting.
+        let now: u64 = std.sys.Clock.now()
+        std.r#test.assert_eq("nobody", b.unready(now), "you weren't at the computer")
+        hands(mut b, 601)
+        std.r#test.assert_eq("long ago", b.unready(now), "you weren't at the computer")
+        hands(mut b, 1)
+        std.r#test.assert_eq("now", b.unready(now), "you were using the computer")
+        // A touch that comes while the brain works is later than the time it goes by.
+        b.hand = now + 1
+        std.r#test.assert_eq("later", b.unready(now), "you were using the computer")
+        b.tick(std.sys.Clock.now())
+        assert b.wakes.len() == 1 && b.turn.phase == .None
+        hands(mut b, 5)
+        assert wait_until(mut b, { x => x.wakes.is_empty() && x.turn.phase == .None })
+        let got: str = woke(mut b)
+        assert got.starts_with("url:failed") && got.contains("only http and https")
+        // Neither a message, nor the agent, nor a longer conversation came of it.
+        assert b.state == .Idle && b.talk.messages.len() == messages && b.last_active == active && b.number == number && b.turn.prompt == ""
+        for (what, want) in [("clip", "clip:"), ("command", "command:")] {
+            later(mut b, what)
+            hands(mut b, 5)
+            assert wait_until(mut b, { x => x.wakes.is_empty() && x.turn.phase == .None })
+            let said: str = woke(mut b)
+            if !said.starts_with(want) || !said.contains("can only use open_url, open_file, launch_app") { std.r#test.assert_eq("only opens", said, want) }
+        }
+    }
+}
+
+test "what was put off never asks, stops at a touch, and is given up in the end" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() || !std.os.linux() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-turns")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let b: Brain = helped(dir, "sleep 60", .Yolo)?
+        defer over(mut b)
+        // Yolo is no yes here: what counts as consequential isn't done, and no question comes up.
+        let p: bfazai.tools.Prepared = bfazai.tools.plain("open_url", "Opening it")
+        p.consequential = true
+        assert !needs_approval(b, p)
+        b.turn.woken = true
+        assert needs_approval(b, p)
+        b.turn.woken = false
+        later(mut b, "slow")
+        hands(mut b, 5)
+        assert wait_until(mut b, { x => x.turn.woken && x.state == .Thinking })
+        touched(mut b, .Motion)
+        assert b.state == .Idle && b.turn.phase == .None
+        std.r#test.assert_eq("touched", woke(mut b), "slow missed: stopped")
+        // The tray's pause ends it too, instead of handing it to the agent later.
+        later(mut b, "slow")
+        hands(mut b, 5)
+        assert wait_until(mut b, { x => x.turn.woken && x.state == .Thinking })
+        b.hold()
+        assert b.state == .Idle && b.turn.phase == .None && woke(mut b) == "slow missed: stopped"
+        later(mut b, "url")
+        let end: u64 = std.sys.Clock.now() + WAKE_LIMIT
+        b.hand = end - 1_000_000_000
+        b.tend_wakes(end)
+        assert b.wakes.is_empty() && b.turn.phase == .None
+        std.r#test.assert_eq("late", woke(mut b), "url missed: you were using the computer")
+        // Without takeover detection nothing runs, whatever the settings say.
+        b.settings.need_takeover = false
+        b.watch = bfazai.takeover.none()
+        hands(mut b, 5)
+        assert b.unready(std.sys.Clock.now()).contains("can't tell")
+    }
+}
+
+test "the hand that pressed a plugin's button may still move while the button only opens something" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-turns")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let b: Brain = helped(dir, "sleep 60", .Consequential)?
+        defer over(mut b)
+        for (by, how, acted, goes_on) in [(By.Plugin, bfazai.takeover.Touch.Motion, false, true), (By.Plugin, bfazai.takeover.Touch.Click, false, false), (By.Plugin, bfazai.takeover.Touch.Motion, true, false), (By.User, bfazai.takeover.Touch.Motion, false, false)] {
+            b.ask_by("sleep", by)
+            assert wait_until(mut b, { x => x.turn.local != 0 && x.state == .Thinking })
+            b.turn.acted = acted
+            b.turn.start = std.sys.Clock.now()
+            touched(mut b, how)
+            assert (b.turn.local != 0) == goes_on
+            b.turn.start = std.sys.Clock.now() - AFTER_PRESS
+            if goes_on { touched(mut b, how) }
+            assert b.turn.local == 0
+        }
     }
 }

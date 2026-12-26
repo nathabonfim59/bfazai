@@ -23,7 +23,7 @@ test "the plugins' own tests pass" {
         let _ = vm.eval(PRELUDE)?
         // A chunk of its own for every file: a module is a function of what it may see.
         let _ = vm.eval("os = { time = test_clock, clock = test_clock, date = test_date }; modules = {}")?
-        for plugin in ["automations", "canvas", "gallery", "notes", "ttb"] {
+        for plugin in ["automations", "canvas", "gallery", "notes", "reminders", "ttb"] {
             for e in std.sys.Fs.list("plugins/$plugin")? {
                 if !e.name.ends_with(".lua") { continue }
                 let _ = vm.eval(older("modules['$plugin/${e.name}'] = function(fazai, require, os) ${std.sys.Fs.read_text("plugins/$plugin/${e.name}")?}\nend"))?
@@ -32,6 +32,13 @@ test "the plugins' own tests pass" {
         let _ = vm.eval(older("mock = (function() ${std.sys.Fs.read_text("plugins/testdata/mock.lua")?}\nend)()"))?
         let out: lua.Value = provide { Files } { vm.eval_with_host(older(std.sys.Fs.read_text("plugins/testdata/run.lua")?))? }
         assert out == .Num(0.0)
+    }
+}
+
+test "the plugins' copies of text.lua are equal" {
+    provide { std.sys.Host } {
+        let first: str = std.sys.Fs.read_text("plugins/notes/text.lua")?
+        for plugin in ["automations", "canvas", "gallery", "reminders"] { assert std.sys.Fs.read_text("plugins/$plugin/text.lua")? == first }
     }
 }
 

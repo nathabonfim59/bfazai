@@ -91,9 +91,9 @@ expires within the hour, is refused: use `opencode` once to renew it.
 
 ## Plugins
 
-A plugin adds tools for the agent, phrases that run right away without it, and screens of its own. Six come with
+A plugin adds tools for the agent, phrases that run right away without it, and screens of its own. Seven come with
 bfazai: the browser, [ttb](https://github.com/nathabonfim59/ttb), a gallery to review files by voice, screens the
-agent makes, automations and notes for apps. Others are installed from a zip, or made by saying *"make a plugin out
+agent makes, automations, notes for apps and reminders. Others are installed from a zip, or made by saying *"make a plugin out
 of this"*. They are written in Lua, run in a process of their own, and can do only what you agreed to.
 [docs/plugins.md](docs/plugins.md) is the guide and [docs/plugins-api.md](docs/plugins-api.md) the reference.
 
@@ -162,7 +162,8 @@ opens, and when you take over, cancel, press Esc, close the capsule or start ane
 dropped with it. Using the mouse after the task is over doesn't stop an answer.
 
 `bfazai voice list`, `download`, `remove` and `test "text"` do the same from a terminal. In the
-settings file the names are `speak_steps`, `speak_replies`, `speak_whole`, `speak_engine` (`local` or `system`),
+settings file the names are `speak_steps`, `speak_replies`, `speak_whole`, `speak_plugins` (reminders and
+plugins), `speak_engine` (`local` or `system`),
 `speak_voice_en`, `speak_voice_pt`, `speak_speed` and `speak_volume` (percent).
 
 ## Screenshots

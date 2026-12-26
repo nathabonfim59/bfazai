@@ -1,5 +1,5 @@
 -- Comparing what people say: case, accents and punctuation don't count, numbers may be words.
--- automations, canvas, gallery and notes each have a copy, because a plugin can only load its own
+-- automations, canvas, gallery, notes and reminders each have a copy, because a plugin can only load its own
 -- files; a test keeps the copies equal.
 local M = {}
 

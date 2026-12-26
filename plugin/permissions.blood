@@ -19,6 +19,10 @@ pub struct Permissions {
     pub ui: bool = false
     pub html: bool = false
     pub ask: bool = false
+    /// Its notices may be read aloud.
+    pub speak: bool = false
+    /// It may open things later, without the user doing anything then.
+    pub wake: bool = false
 }
 
 /// One parsed `http` entry.
@@ -116,6 +120,8 @@ pub fn Permissions.keys(p: Permissions) -> Vec<str> {
     if p.ui { out.push("ui") }
     if p.html { out.push("html") }
     if p.ask { out.push("ask") }
+    if p.speak { out.push("speak") }
+    if p.wake { out.push("wake") }
     out.sort()
     out
 }
@@ -174,6 +180,8 @@ pub fn Permissions.sentences(p: Permissions) -> Vec<str> {
     if p.ui { out.push("Show its own screens") }
     if p.html { out.push("Show its own HTML pages, if “Custom HTML screens” is on in the settings") }
     if p.ask { out.push("Start a request to the agent when you use its screen") }
+    if p.speak { out.push("Speak to you, if “Read reminders and plugins aloud” is on in the settings") }
+    if p.wake { out.push("Open apps, links and files by itself at a later time, while you are at the computer") }
     out
 }
 
