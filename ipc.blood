@@ -7,7 +7,7 @@ const MAX_CONNS: u64 = 64
 /// Answers a client may leave unread before it is dropped.
 const MAX_UNREAD: u64 = 67108864
 
-pub const NOT_RUNNING: str = "bfazai is not running (start it with `bfazai` or `systemctl --user start bfazai`)"
+pub const NOT_RUNNING: str = "bfazai is not running (start it with `bfazai`)"
 
 pub fn socket_path() -> str needs { bfazai.sys.Sys, std.sys.Host } {
     if std.sys.Env.var("BFAZAI_SOCKET") is .Some(p) && p != "" { return p }
@@ -49,8 +49,8 @@ pub fn open(path: str) -> Server needs { bfazai.sys.Sys, std.sys.Host } fails { 
     let _ = bfazai.sys.private_umask(false, old)
     if !made { fail bad("can't create $dir") }
     let st: std.sys.Stat = std.sys.Fs.lstat(dir) catch { std.sys.IoError { .. } => fail bad("can't read $dir") }
-    // Under /tmp someone else could have made it first.
-    if st.kind != .Dir || st.mode & 0o077 != 0 { fail bad("$dir must be a directory only you can open (chmod 700)") }
+    // Under /tmp someone else could have made it first. On Windows it is in the user's own profile.
+    if st.kind != .Dir || (!std.os.windows() && st.mode & 0o077 != 0) { fail bad("$dir must be a directory only you can open (chmod 700)") }
     let other: i32 = bfazai.sys.unix_connect(path) catch { bfazai.sys.SysError { .. } => -1 }
     if other >= 0 {
         bfazai.sys.close(other)

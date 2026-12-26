@@ -9,7 +9,7 @@ fn user_bins() -> Vec<str> { [".local/bin", ".claude/local", ".opencode/bin", ".
 pub fn find(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     if std.sys.which(program, .AllowScripts) is .Some(p) { return .Some(p) }
     let home: str = std.sys.Env.var("HOME") ?? ""
-    if program.contains("/") || !home.starts_with("/") { return .None }
+    if program.contains("/") || !bfazai.sys.rooted(home) { return .None }
     for d in user_bins() { if std.sys.which("$home/$d/$program", .AllowScripts) is .Some(p) { return .Some(p) } }
     .None
 }

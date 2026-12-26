@@ -365,7 +365,7 @@ fn w_console_mode(fd: i32) -> Option<u32> needs { Sys } {
 
 /// Gets Windows ready: sockets, short pauses, UTF-8 in the console. Nothing we start inherits our own
 /// standard handles by accident.
-pub fn begin() needs { Sys } {
+pub fn begin() needs { Sys, std.sys.Host } {
     if std.os.target() is .Windows {
         let about: Vec<u64> = std.Vec.filled(64, 0u64)
         let _ = Sys.w_startup(0x202, mut about.items.slice_mut(0, 64))
@@ -373,8 +373,35 @@ pub fn begin() needs { Sys } {
         for i in 0..3u32 { let _ = Sys.w_handle_info(Sys.w_std(0xffff_fff6 - i), 1, 0) }
         let _ = Sys.w_output_page(65001)
         let _ = Sys.w_input_page(65001)
+        // The folders the rest of bfazai asks for by the names they have on Linux. Nothing else gets them.
+        let home: str = std.sys.Env.var("USERPROFILE") ?? "C:/"
+        let local: str = std.sys.Env.var("LOCALAPPDATA") ?? "$home/AppData/Local"
+        for (name, at) in [("HOME", home.clone()), ("XDG_CONFIG_HOME", std.sys.Env.var("APPDATA") ?? "$home/AppData/Roaming"), ("XDG_STATE_HOME", local.clone()), ("XDG_DATA_HOME", local.clone()),
+            ("XDG_CACHE_HOME", local.clone()), ("XDG_RUNTIME_DIR", "$local/bfazai/run"), ("TMPDIR", std.sys.Env.var("TEMP") ?? "$local/Temp")] {
+            let _ = Sys.w_set_env(wide(name), wide(slashes(at)))
+        }
     }
 }
+
+/// What programs on Windows need of the environment, without anything that could be a secret.
+const NEEDED: [str; 24] = [
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME",
+    "SystemRoot", "SystemDrive", "windir", "OS", "PATHEXT", "ComSpec", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+    "CommonProgramFiles", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PUBLIC",
+]
+
+/// Those variables as `NAME=value`; none on other systems.
+pub fn needed_env() -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    if std.os.windows() { for k in NEEDED { if std.sys.Env.var(k) is .Some(v) { out.push("$k=$v") } } }
+    out
+}
+
+/// Whether a variable is one `begin` made up, for this program alone.
+pub fn made_up(name: str) -> bool { std.os.windows() && (name.starts_with("XDG_") || name == "HOME" || name == "TMPDIR") }
+
+/// The folders of a `PATH`.
+pub fn folders(path: str) -> Vec<str> { if std.os.windows() { slashes(path).split(";") } else { path.split(":") } }
 
 /// Paths are written with `/`, which Windows takes too.
 pub fn slashes(s: str) -> str { if std.os.target() is .Windows { s.replace("\\", "/") } else { s.clone() } }
@@ -413,7 +440,9 @@ fn w_which(name: str, path: str) -> str needs { Sys } {
 /// when this process dies, and that nothing gets out of.
 fn w_spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
     if std.os.target() is .Windows {
-        let program: str = w_which(if s.program == "" { s.argv[0] } else { s.program }, env_value(s.env, "PATH"))
+        let asked: str = if s.program == "" { s.argv[0].clone() } else { s.program.clone() }
+        // This program itself, by the name it has on Linux.
+        let program: str = if asked == "/proc/self/exe" { w_own_program() } else { w_which(asked, env_value(s.env, "PATH")) }
         if program == "" { fail SysError { code: 2, what: "start ${s.argv[0]}" } }
         if w_unsafe(s.argv, program) { fail SysError { code: 22, what: "start ${s.argv[0]}: a word in its command line isn't safe there" } }
         let none: FdPair = FdPair { a: -1, b: -1 }
@@ -850,4 +879,21 @@ fn w_lock(path: str) -> i32 needs { Sys } {
         return if h == NO_HANDLE { -1 } else { h.to_i32() }
     }
     -1
+}
+
+/// How a command line is run. On Windows that is the system's own cmd.exe: neither `ComSpec` nor `PATH`
+/// may choose the program that runs what the user agreed to.
+pub fn shell_argv(line: str) -> Vec<str> needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u16> = std.Vec.filled(512, 0u16)
+        let _ = Sys.w_system_dir(mut b.items.slice_mut(0, 512), 512)
+        return ["${slashes(narrow(b))}/cmd.exe", "/c", line.clone()]
+    }
+    ["/bin/sh", "-c", line.clone()]
+}
+
+/// The folder this program was started in.
+pub fn here() -> str needs { Sys, std.sys.Fs } fails { std.sys.IoError } {
+    if std.os.target() is .Windows { return w_here() }
+    std.sys.Fs.read_link("/proc/self/cwd")?
 }

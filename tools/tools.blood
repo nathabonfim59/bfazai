@@ -658,11 +658,11 @@ fn duration(secs: u64) -> str { if secs < 60 { "${secs}s" } else { "${secs / 60}
 
 fn home() -> str needs { std.sys.Env } fails { bfazai.Fail } {
     let d: str = std.sys.Env.var("HOME") ?? ""
-    if !d.starts_with("/") { fail bfazai.Fail { msg: "tools: cannot find the home directory to run in" } }
+    if !bfazai.sys.rooted(d) { fail bfazai.Fail { msg: "tools: cannot find the home directory to run in" } }
     d
 }
 
-fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { bfazai.Fail } {
+fn run_command(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Env } fails { bfazai.Fail } {
     let cmd: str = str_arg(a, "command")
     if cmd.trim() == "" { fail bfazai.Fail { msg: "tools: run_command: \"command\" must not be empty" } }
     if cmd.len() > COMMAND_MAX { fail bfazai.Fail { msg: "tools: run_command: command is longer than $COMMAND_MAX bytes" } }
@@ -676,7 +676,7 @@ fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { bfaz
         how: command_how(home()?, secs.to_u64()),
         mutates: true,
         mandatory: true,
-        work: .Run { kind: .Shell, name: "run_command", argv: ["/bin/sh", "-c", cmd.clone()], input: "", secs: secs.to_u64(), hint: "", done: "" },
+        work: .Run { kind: .Shell, name: "run_command", argv: bfazai.sys.shell_argv(cmd), input: "", secs: secs.to_u64(), hint: "", done: "" },
     }
 }
 

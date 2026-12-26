@@ -18,7 +18,7 @@ pub fn usual(exe: str, s: bfazai.config.Settings) -> Setup needs { std.sys.Host 
     let state: str = "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai"
     let own: Vec<str> = [state.clone(), "${bfazai.config.base("XDG_CONFIG_HOME", ".config")}/bfazai"]
     let private: Vec<str> = []
-    for k in PRIVATE_KEYS { if std.sys.Env.var(k) is .Some(v) && v.starts_with("/") { private.push(std.path.normalize(v)) } }
+    for k in PRIVATE_KEYS { if std.sys.Env.var(k) is .Some(v) && bfazai.sys.rooted(v) { private.push(std.path.normalize(v)) } }
     for d in own { private.push(d.clone()) }
     Setup {
         dir: "$state/plugins",

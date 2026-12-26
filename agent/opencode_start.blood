@@ -22,7 +22,7 @@ fn opencode_exe() -> str needs { std.sys.Host } fails { bfazai.Fail } {
 
 pub fn cache_dir() -> str needs { std.sys.Env } {
     let base: str = std.sys.Env.var("XDG_CACHE_HOME") ?? ""
-    if !base.starts_with("/") { base = "${std.sys.Env.var("HOME") ?? ""}/.cache" }
+    if !bfazai.sys.rooted(base) { base = "${std.sys.Env.var("HOME") ?? ""}/.cache" }
     "$base/bfazai"
 }
 

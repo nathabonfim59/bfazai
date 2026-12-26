@@ -14,7 +14,8 @@ const ENV_KEEP: [str; 32] = [
 /// The environment for commands and helpers, as `NAME=value`.
 pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = ["PATH=${std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin"}"]
-    for k in ENV_KEEP { if std.sys.Env.var(k) is .Some(v) { out.push("$k=$v") } }
+    for k in ENV_KEEP { if !bfazai.sys.made_up(k) && std.sys.Env.var(k) is .Some(v) { out.push("$k=$v") } }
+    for v in bfazai.sys.needed_env() { out.push(v.clone()) }
     out
 }
 

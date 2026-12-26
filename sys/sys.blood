@@ -222,6 +222,7 @@ pub shareable extern service Sys {
     @target(os: "windows") fn w_local_time(mut out: Tm, @ptr secs: [i64]) -> i32 = "_localtime64_s";
     @target(os: "windows") fn w_utc_time(mut out: Tm, @ptr secs: [i64]) -> i32 = "_gmtime64_s";
     @target(os: "windows") fn w_make_time(mut t: Tm) -> i64 = "_mktime64";
+    @target(os: "windows") fn w_system_dir(@ptr mut out: [u16], n: u32) -> u32 = "GetSystemDirectoryW";
     @target(os: "windows") fn w_search(@ptr path: [u16], @ptr name: [u16], @ptr end: [u16], n: u32, @ptr mut out: [u16], part: u64) -> u32 = "SearchPathW";
     @target(os: "windows") fn w_set_job(job: u64, what: i32, @ptr info: [u64], size: u32) -> i32 = "SetInformationJobObject";
     @target(os: "windows") fn w_ask_job(job: u64, what: i32, @ptr mut info: [u64], size: u32, @ptr mut got: [u32]) -> i32 = "QueryInformationJobObject";
@@ -348,6 +349,7 @@ pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
 }
 
 pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { fail SysError { code: 38, what: "write shared memory" } }
     let done: u64 = 0
     while done < bytes.len() {
         let n: i64 = Sys.pwrite(fd, bytes[done..bytes.len()], (at + done).to_i64()) catch { std.os.Errno { code } => fail SysError { code, what: "write shared memory" } }
@@ -357,6 +359,7 @@ pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError 
 }
 
 pub fn pread_all(fd: i32, len: u64) -> std.bytes.Bytes needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { fail SysError { code: 38, what: "read shared memory" } }
     let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
     let done: u64 = 0
     while done < len {

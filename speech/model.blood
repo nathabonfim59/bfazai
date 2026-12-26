@@ -254,6 +254,7 @@ fn Download.fetch(mut d: Download, url: str) needs { bfazai.sys.Sys, std.sys.Hos
     d.said.clear()
     d.heard = std.sys.Clock.now()
     let env: Vec<str> = []
+    for v in bfazai.sys.needed_env() { env.push(v.clone()) }
     for k in CURL_ENV { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
     let argv: Vec<str> = [
         d.model.curl.clone(), "-q", "-sS", "--proto", "=https", "--connect-timeout", "30", "-A", "bfazai",

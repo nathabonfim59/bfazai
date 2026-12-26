@@ -45,13 +45,13 @@ pub struct Settings {
     pub speak_volume: u64 = 0
     /// The window's look: "light", "dark", or "" to follow the desktop.
     pub theme: str = ""
-    /// Whether plugins and the agent may show pages of their own. Kept and guarded; nothing shows any yet.
+    /// Whether plugins and the agent may show pages of their own.
     pub allow_html: bool = false
 }
 
 pub fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
     let dir: str = std.sys.Env.var(xdg) ?? ""
-    if dir.starts_with("/") { dir } else { "${std.sys.Env.var("HOME") ?? ""}/$fallback" }
+    if bfazai.sys.rooted(dir) { dir } else { "${std.sys.Env.var("HOME") ?? ""}/$fallback" }
 }
 
 pub fn settings_path() -> str needs { std.sys.Host } { "${base("XDG_CONFIG_HOME", ".config")}/bfazai/settings.json" }

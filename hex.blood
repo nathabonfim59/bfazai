@@ -39,7 +39,7 @@ struct Call {
 
 fn server() -> Server needs { std.sys.Host } fails { bfazai.Fail } {
     let base: str = std.sys.Env.var("XDG_DATA_HOME") ?? ""
-    if !base.starts_with("/") { base = "${std.sys.Env.var("HOME") ?? ""}/.local/share" }
+    if !bfazai.sys.rooted(base) { base = "${std.sys.Env.var("HOME") ?? ""}/.local/share" }
     let path: str = "$base/hex/local-api.json"
     let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 65536) catch { _ => fail bfazai.Fail { msg: NOT_RUNNING.clone() } }
     parse_server(raw.view_of())?

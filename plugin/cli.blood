@@ -218,14 +218,14 @@ fn info(i: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError } {
 }
 
 /// A path as the user typed it, made full.
-fn absolute(path: str) -> str needs { std.sys.Host } fails { bfazai.Fail } {
-    if path.starts_with("/") { return std.path.normalize(path) }
-    let cwd: str = std.sys.Fs.read_link("/proc/self/cwd") catch { _ => fail cant("can't tell which folder this is") }
+fn absolute(path: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if bfazai.sys.rooted(path) { return std.path.normalize(bfazai.sys.slashes(path)) }
+    let cwd: str = bfazai.sys.here() catch { _ => fail cant("can't tell which folder this is") }
     std.path.normalize("$cwd/$path")
 }
 
 /// The same as bfazai shows it, with ~ for the home folder, which the shell may have replaced.
-fn typed_path(path: str) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+fn typed_path(path: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let home: str = std.sys.Env.var("HOME") ?? ""
     tilde(home, if path.starts_with("~/") { std.path.normalize("$home/${path[2..path.len()]}") } else { absolute(path)? })
 }
@@ -309,10 +309,10 @@ fn send(mut d: Desk, rest: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fail
 // ---- settings ----
 
 /// The JSON of what was typed for a setting.
-fn typed_setting(s: std.json.Value, words: Vec<str>) -> str needs { std.sys.Host } fails { bfazai.Fail } { setting_from(s, words, true)? }
+fn typed_setting(s: std.json.Value, words: Vec<str>) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } { setting_from(s, words, true)? }
 
 /// The same; with `typed` a path is one of the command line, and else as it is.
-fn setting_from(s: std.json.Value, words: Vec<str>, typed: bool) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+fn setting_from(s: std.json.Value, words: Vec<str>, typed: bool) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let said: str = std.text.join(words, " ")
     match text_of(s, "kind") {
         "toggle" => match std.text.ascii_lower_str(said) {

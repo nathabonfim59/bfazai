@@ -147,7 +147,7 @@ fn Web.begin(mut w: Web) -> str needs { bfazai.sys.Sys, std.sys.Host, Lib, std.U
 /// The function of a name that is only known while running.
 fn by_name(name: str) -> u64 needs { Lib, std.Unsafe } {
     let n: u64 = given(name)
-    let f: u64 = Lib.find(0, n)
+    let f: u64 = if std.os.target() is .Linux { Lib.find(0, n) } else { 0 }
     Lib.free(n)
     f
 }

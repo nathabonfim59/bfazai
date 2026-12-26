@@ -159,7 +159,8 @@ fn Local.start(mut l: Local) -> str needs { bfazai.sys.Sys, std.sys.Host } {
     }
     argv.push(l.model.dir.clone())
     let env: Vec<str> = []
-    for k in LOCAL_ENV { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    for v in bfazai.sys.needed_env() { env.push(v.clone()) }
+    for k in LOCAL_ENV { if !bfazai.sys.made_up(k) && std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
     // The root and not bfazai's own folder, which could then not be unmounted or deleted.
     let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", stdin: true }) catch { bfazai.sys.SysError { .. } => return "the voice program couldn't be started" }
     l.run.push(Helper { child, io: bfazai.sys.lines(MAX_EVENT) })

@@ -144,10 +144,10 @@ fn args(c: Config) -> Vec<str> {
 /// A private directory in memory for Claude to run in, so nothing it leaves reaches a disk and no
 /// project settings are found around it.
 /// Removes the private directories of a bfazai that ended without doing so; they can hold a login.
-fn sweep(base: str) needs { std.sys.Host } {
+fn sweep(base: str) needs { bfazai.sys.Sys, std.sys.Host } {
     for e in std.sys.Fs.list(base) catch { std.sys.IoError { .. } => [] } {
         let owner: u64 = owner_of(e.name)
-        if owner != 0 && !(std.sys.Fs.exists("/proc/$owner") catch { std.sys.IoError { .. } => true }) { remove_dir("$base/${e.name}") }
+        if owner != 0 && owner < 0x7fff_ffff && bfazai.sys.look(owner.to_i32()) is .Gone { remove_dir("$base/${e.name}") }
     }
 }
 
@@ -160,13 +160,14 @@ fn owner_of(name: str) -> u64 {
 
 fn private_dir() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     for base in [std.sys.Env.var("XDG_RUNTIME_DIR") ?? "", "/dev/shm"] {
-        if !base.starts_with("/") || !bfazai.sys.in_memory(base) { continue }
+        if !bfazai.sys.rooted(base) || (!std.os.windows() && !bfazai.sys.in_memory(base)) { continue }
         let made: str = try {
+            if std.os.windows() { std.sys.Fs.make_dir_all(base)? }
             let st: std.sys.Stat = std.sys.Fs.lstat(base)?
             if st.kind != .Dir { continue }
             let raw: Vec<u8> = std.sys.Random.bytes(12)?
             sweep(base)
-            let dir: str = "$base/bfazai-agent-${std.sys.Fs.read_link("/proc/self")?}-${std.enc.hex_str(raw)}"
+            let dir: str = "$base/bfazai-agent-${bfazai.sys.my_pid()}-${std.enc.hex_str(raw)}"
             std.sys.Fs.create_dir_mode(dir, 0o700)?
             dir
         } catch { std.sys.IoError { .. } => "", std.os.Errno { .. } => "" }
@@ -178,7 +179,8 @@ fn private_dir() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fa
 /// The parts of bfazai's environment Claude gets.
 pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = []
-    for k in ENV_KEEP { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    for k in ENV_KEEP { if !bfazai.sys.made_up(k) && std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    for v in bfazai.sys.needed_env() { env.push(v.clone()) }
     env
 }
 

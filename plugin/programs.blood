@@ -26,11 +26,11 @@ pub struct Ran {
 /// lacks them.
 pub fn program_folders(home: str) -> Vec<str> needs { std.sys.Env } {
     let out: Vec<str> = []
-    let all: Vec<str> = (std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin").split(":")
+    let all: Vec<str> = bfazai.sys.folders(std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin")
     for d in ["$home/.local/bin", "/usr/local/bin", "/opt/homebrew/bin"] { all.push(d.clone()) }
     for d in all {
         let n: str = std.path.normalize(d)
-        if d.starts_with("/") && !out.contains(n) { out.push(n) }
+        if bfazai.sys.rooted(d) && !out.contains(n) { out.push(n) }
     }
     out
 }
@@ -45,6 +45,11 @@ fn trusted(d: str) -> bool needs { bfazai.sys.Sys } {
 pub fn find_program(home: str, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env } {
     for d in program_folders(home) {
         if !trusted(d) { continue }
+        if std.os.windows() {
+            // What can be started without a shell in between.
+            for p in ["$d/$name.exe", "$d/$name"] { if std.text.ascii_lower_str(p).ends_with(".exe") && try { bfazai.sys.at_path(p)? } is .Ok(f) && f.what == .File { return p.clone() } }
+            continue
+        }
         if try { bfazai.sys.at_path("$d/$name")? } is .Ok(i) && i.what == .File && i.mode & 0o111 != 0 { return "$d/$name" }
     }
     ""

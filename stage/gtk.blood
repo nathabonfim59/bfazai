@@ -85,7 +85,7 @@ extern service Lib {
 }
 
 /// The function of this name, 0 for none. The libraries are open to all, and layer-shell's came first.
-fn named(name: std.ffi.CStr) -> u64 needs { Lib } { Lib.dlsym(0, name) }
+fn named(name: std.ffi.CStr) -> u64 needs { Lib } { if std.os.target() is .Linux { Lib.dlsym(0, name) } else { 0 } }
 
 fn g0(f: std.ffi.CStr) -> u64 needs { Lib, std.Unsafe } { Lib.c0(named(f)) }
 fn g1(f: std.ffi.CStr, a: u64) -> u64 needs { Lib, std.Unsafe } { Lib.c1(named(f), a) }
