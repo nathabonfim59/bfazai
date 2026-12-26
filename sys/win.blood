@@ -398,8 +398,8 @@ pub fn begin() needs { Sys, std.sys.Host } {
 }
 
 /// What programs on Windows need of the environment, without anything that could be a secret.
-const NEEDED: [str; 24] = [
-    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME",
+const NEEDED: [str; 25] = [
+    "BFAZAI_SEEN_IN_CAPTURES", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME",
     "SystemRoot", "SystemDrive", "windir", "OS", "PATHEXT", "ComSpec", "ProgramData", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
     "CommonProgramFiles", "NUMBER_OF_PROCESSORS", "PROCESSOR_ARCHITECTURE", "PUBLIC",
 ]

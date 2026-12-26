@@ -719,6 +719,7 @@ pub fn Hud.clear(mut h: Hud, id: str) {
 /// Takes everything off the screen and waits until the compositor did, so a screenshot shows the
 /// desktop alone.
 pub fn Hud.hide(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if bfazai.sys.out_of_captures() { return }
     h.stages.hide()
     if !h.on { return }
     h.hidden = true

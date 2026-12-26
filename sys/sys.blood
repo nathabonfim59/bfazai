@@ -252,6 +252,8 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_shell() -> u64 = "GetShellWindow";
     @target(os: "windows") fn u_relative(win: u64, what: u32) -> u64 = "GetWindow";
     @target(os: "windows") fn u_get_long(win: u64, at: i32) -> u64 = "GetWindowLongPtrW";
+    @target(os: "windows") fn u_keep_out(win: u64, how: u32) -> i32 = "SetWindowDisplayAffinity";
+    @target(os: "windows") fn u_kept_out(win: u64, @ptr mut how: [u32]) -> i32 = "GetWindowDisplayAffinity";
     @target(os: "windows") fn u_iconic(win: u64) -> i32 = "IsIconic";
     @target(os: "windows") fn u_title(win: u64, @ptr mut out: [u16], n: i32) -> i32 = "GetWindowTextW";
     @target(os: "windows") fn u_kind_of(win: u64, @ptr mut out: [u16], n: i32) -> i32 = "GetClassNameW";

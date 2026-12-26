@@ -54,6 +54,8 @@ struct Pane {
     told_h: i32 = -1
     told_scale: f64 = 0.0
     shown: bool = false
+    /// It stays under the capsule, which may have a question.
+    low: bool = false
 }
 
 @derive(Copy)
@@ -233,8 +235,11 @@ fn Conn.asked(mut c: Conn, move m: Msg) needs { bfazai.sys.Sys } {
             let id: u32 = m.u32()
             let surface: u32 = m.u32()
             let screen: u32 = m.u32()
+            let _ = m.u32()
+            let name: str = m.text()
             let .Some(i) = c.pane_at(surface) else { return }
             c.g.kinds.insert(id, "layer")
+            c.g.panes[i].low = name == "bfazai-view"
             c.g.panes[i].role = id
             for s in c.g.screens { if s.obj == screen { c.g.panes[i].home = bfazai.sys.room_at(s.monitor.at) } }
         },
@@ -416,7 +421,7 @@ fn Conn.commit(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
     if c.g.panes[i].role == 0 { return }
     let at: bfazai.sys.Box = place(c.g.panes[i], scale)
     if c.g.panes[i].win == 0 {
-        c.g.panes[i].win = bfazai.sys.new_window(false, "bfazai", at)
+        c.g.panes[i].win = bfazai.sys.new_window(false, if c.g.panes[i].low { "bfazai-view" } else { "bfazai" }, at)
         if c.g.panes[i].win == 0 {
             c.dead = "Windows refused a window"
             return
@@ -446,6 +451,7 @@ fn Conn.commit(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
         // A started unit at the edge would reach onto the next monitor.
         bfazai.sys.show_glass(win, s, std.num.min(s.w, at.w), std.num.min(s.h, at.h), at.x, at.y)
         c.g.changed = true
+        if c.g.panes[i].low && !c.g.panes[i].shown { bfazai.sys.lift_glass() }
         c.g.panes[i].shown = true
     }
     // Only a window that is there can have the keyboard.
@@ -623,7 +629,11 @@ fn Conn.woken(mut c: Conn, i: u64, what: u64) needs { bfazai.sys.Sys } {
             if top != 0 { c.tell(top, 1, args()) }
         },
         5 => c.resized(i),
-        7 => c.keyboard_at(surface),
+        7 => {
+            // Taking the keyboard also brought it above the capsule.
+            if c.g.panes[i].low { bfazai.sys.lift_glass() }
+            c.keyboard_at(surface)
+        },
         8 => if c.g.focus == surface { c.keyboard_at(0) },
         26 => if c.g.panes[i].framed { bfazai.sys.dress_window(win, !bfazai.sys.wants_light()) },
         _ => {
