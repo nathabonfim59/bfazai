@@ -1,0 +1,107 @@
+namespace bfazai.speech
+
+fn at(ms: u64) -> u64 { 1_000_000_000 + ms * 1_000_000 }
+
+fn step_line(id: str) -> Line { Line { sort: .Step, text: "Clicking $id", id: id.clone() } }
+
+/// The id of the line that starts now, or "".
+fn starts(mut p: Pace, ms: u64) -> str { if p.next(at(ms)) is .Some(l) { l.id.clone() } else { "" } }
+
+// Ten steps 200 ms apart, each line lasting 1 s: speech keeps up by skipping, never by queueing.
+test "speech keeps up with fast steps" {
+    let p: Pace = Pace {}
+    let said: str = ""
+    let end: u64 = 0
+    for tick in 0..=600 {
+        let ms: u64 = tick * 10
+        let i: u64 = ms / 200
+        if ms % 200 == 0 && i < 10 {
+            if i > 0 { p.ended(at(ms), "${i - 1}") }
+            p.offer(at(ms), step_line("$i"))
+        }
+        if ms == 2000 { p.ended(at(ms), "9") }
+        if ms == end { p.finished() }
+        let id: str = starts(mut p, ms)
+        if id != "" {
+            said.push("$id ")
+            end = ms + 1000
+        }
+    }
+    assert said == "9 "
+}
+
+test "the newest line waits" {
+    let p: Pace = Pace {}
+    p.offer(at(0), step_line("a"))
+    assert starts(mut p, 100) == ""
+    assert p.due() == at(250)
+    assert starts(mut p, 250) == "a"
+    p.offer(at(300), step_line("b"))
+    p.offer(at(700), step_line("c"))
+    assert starts(mut p, 1000) == ""
+    assert p.due() == 0
+    p.finished()
+    assert starts(mut p, 1250) == "c"
+}
+
+test "a line about a step long over is dropped" {
+    let cases: Vec<(u64, bool)> = [(0, false), (299, false), (301, true), (9999, true)]
+    for (ended, want) in cases {
+        let p: Pace = Pace { playing: true }
+        p.offer(at(0), step_line("a"))
+        if ended != 9999 { p.ended(at(ended), "a") }
+        p.finished()
+        std.test.assert_eq("ended at $ended ms", starts(mut p, 1000) == "a", want)
+    }
+}
+
+test "the same words aren't said again soon" {
+    let p: Pace = Pace {}
+    let cases: Vec<(u64, bool)> = [(0, true), (5000, false), (9000, false), (10_000, true)]
+    for (ms, want) in cases {
+        p.offer(at(ms), step_line("a"))
+        std.test.assert_eq("at $ms ms", starts(mut p, ms + 250) == "a", want)
+        p.finished()
+    }
+}
+
+test "a question goes ahead of everything" {
+    let p: Pace = Pace {}
+    let ask: Line = Line { sort: .Urgent, text: "I need your answer.", id: "ap" }
+    p.offer(at(0), step_line("a"))
+    assert starts(mut p, 250) == "a"
+    assert !p.offer(at(300), step_line("b"))
+    assert p.offer(at(400), ask)
+    // This must not take its place.
+    p.offer(at(410), step_line("c"))
+    p.finished()
+    assert starts(mut p, 420) == "ap"
+    p.finished()
+    // The same question for another step is asked again; an answered one isn't.
+    p.offer(at(1000), ask)
+    assert starts(mut p, 1000) == "ap"
+    p.finished()
+    p.offer(at(2000), ask)
+    p.answered("ap")
+    assert starts(mut p, 2000) == ""
+}
+
+test "a look gives way to a step" {
+    let p: Pace = Pace {}
+    p.offer(at(0), step_line("a"))
+    p.offer(at(10), Line { sort: .Look, text: LOOK.clone() })
+    assert starts(mut p, 300) == "a"
+}
+
+test "a line that failed is said again, unless a newer one waits" {
+    let p: Pace = Pace {}
+    p.offer(at(0), step_line("a"))
+    assert starts(mut p, 250) == "a"
+    p.finished()
+    p.retry(at(300), step_line("a"))
+    assert starts(mut p, 300) == "a"
+    p.offer(at(400), step_line("b"))
+    p.finished()
+    p.retry(at(500), step_line("a"))
+    assert starts(mut p, 700) == "b"
+}

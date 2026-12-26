@@ -1,0 +1,82 @@
+/// Which line is said next: one plays, one waits, and a newer line takes the waiting one's place, so
+/// speech never falls behind the screen. The caller says what time it is and does the speaking.
+namespace bfazai.speech
+
+/// A newer step within this replaces the last one unheard.
+const STEP_DELAY: u64 = 250_000_000
+/// How long after its end a step is still worth saying.
+const STEP_FRESH: u64 = 700_000_000
+/// The same words aren't said again within this.
+const REPEAT_WAIT: u64 = 10_000_000_000
+
+struct Waiting {
+    line: Line
+    /// When it may start.
+    due: u64
+    /// When its step ended.
+    ended: Option<u64> = .None
+    /// It was started before and failed: not a repeat.
+    again: bool = false
+}
+
+struct Pace {
+    playing: bool = false
+    waiting: Option<Waiting> = .None
+    /// When each recent line was started.
+    said: Vec<(str, u64)> = []
+}
+
+/// Proposes a line. True says that what is playing must be stopped for it.
+fn Pace.offer(mut p: Pace, now: u64, l: Line) -> bool {
+    if l.sort == .Nothing { return false }
+    let urgent: bool = false
+    if p.waiting is .Some(w) {
+        // Anything else says more than a look.
+        if l.sort == .Look { return false }
+        urgent = w.line.sort == .Urgent
+    }
+    if urgent && l.sort != .Urgent { return false }
+    p.waiting = .Some(Waiting { line: l.clone(), due: if l.sort == .Step || l.sort == .Look { now + STEP_DELAY } else { now } })
+    l.sort == .Urgent && p.playing
+}
+
+/// The step with this id is over.
+fn Pace.ended(mut p: Pace, now: u64, id: str) {
+    if p.waiting is .Some(w) && w.line.id == id && w.ended is .None {
+        let late: Waiting = w.clone()
+        late.ended = .Some(now)
+        p.waiting = .Some(late)
+    }
+}
+
+/// Drops the question with this id when it wasn't asked aloud yet.
+fn Pace.answered(mut p: Pace, id: str) { if p.waiting is .Some(w) && w.line.sort == .Urgent && w.line.id == id { p.waiting = .None } }
+
+fn Pace.clear(mut p: Pace) { p.waiting = .None }
+
+/// When the waiting line is due, or 0 while none can start.
+fn Pace.due(p: Pace) -> u64 { if p.playing { 0 } else if p.waiting is .Some(w) { std.num.max(w.due, 1) } else { 0 } }
+
+/// The line to start now, which then counts as playing until `finished`.
+fn Pace.next(mut p: Pace, now: u64) -> Option<Line> {
+    if p.playing { return .None }
+    let .Some(kept) = p.waiting else { return .None }
+    let w: Waiting = kept.clone()
+    if now < w.due { return .None }
+    p.waiting = .None
+    p.said.retain { s => now - s.1 < REPEAT_WAIT }
+    if w.line.sort == .Step || w.line.sort == .Look {
+        if w.ended is .Some(at) && now - at >= STEP_FRESH { return .None }
+        if !w.again && p.said.any({ s => s.0 == w.line.text }) { return .None }
+    }
+    p.said.retain { s => s.0 != w.line.text }
+    p.said.push((w.line.text.clone(), now))
+    p.playing = true
+    .Some(w.line.clone())
+}
+
+/// The playing line ended or was stopped.
+fn Pace.finished(mut p: Pace) { p.playing = false }
+
+/// Puts a line that failed back, unless something newer waits.
+fn Pace.retry(mut p: Pace, now: u64, l: Line) { if p.waiting is .None { p.waiting = .Some(Waiting { line: l.clone(), due: now, again: true }) } }

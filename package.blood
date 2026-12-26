@@ -10,5 +10,5 @@ Package {
             "socket", "socketpair", "connect", "bind", "listen", "accept4", "getsockopt", "umask",
         ]
     }
-    deps: [Dep { name: "lua", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]
+    deps: [Dep { name: "lua", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "regex", source: .Blood }]
 }

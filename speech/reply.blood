@@ -1,0 +1,120 @@
+/// Which sentence of an answer is read, and in which language.
+namespace bfazai.speech
+
+/// How much of an answer is read aloud, in characters.
+const MAX_REPLY: u64 = 200
+
+/// What is read of an answer: its first sentence, without code, links, lists, tables and anything that
+/// looks private. "" when nothing is left worth hearing.
+pub fn Filter.reply(f: Filter, md: str) -> str {
+    if !f.whole() { return "" }
+    for p in f.paragraphs(md) {
+        // Without the secret there is no sentence left.
+        if found(f.secret, p) { return "" }
+        let s: str = first_sentence(f.prose(p))
+        for c in s.chars() { if std.text.is_alphabetic(c) { return shorten(s, MAX_REPLY) } }
+    }
+    ""
+}
+
+/// The parts of `md` that are plain prose.
+fn Filter.paragraphs(f: Filter, md: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let fence: str = ""
+    // A list's items can go on for several lines.
+    let in_list: bool = false
+    for raw in md.lines() {
+        let s: str = raw.trim()
+        if fence != "" {
+            if s.starts_with(fence) { fence = "" }
+            continue
+        }
+        let fenced: bool = s.starts_with("```") || s.starts_with("~~~")
+        let item: bool = found(f.item, s)
+        let code: bool = raw.starts_with("    ") || raw.starts_with("\t")
+        if fenced { fence = s[0..3].clone() }
+        if s == "" { in_list = false }
+        if !fenced && item { in_list = true }
+        if fenced || item || code || s == "" || s.starts_with("#") || s.starts_with(">") || s.starts_with("|") || std.text.count(s, "|") > 1 {
+            if cur != "" { out.push(cur.clone()) }
+            cur = ""
+        } else if !in_list { cur = if cur == "" { s } else { "$cur $s" } }
+    }
+    if cur != "" { out.push(cur) }
+    out
+}
+
+fn Filter.prose(f: Filter, p: str) -> str {
+    let s: str = without(f.link, without(f.image, p, false), true)
+    s = f.words(plain(without(f.emphasis, without(f.code, s, false), false)))
+    // What was taken out leaves a space before the punctuation after it.
+    for mark in [".", ",", ";", ":", "!", "?"] { while s.contains(" $mark") { s = s.replace(" $mark", mark) } }
+    s
+}
+
+/// Abbreviations end in a full stop that doesn't end the sentence.
+const SHORT: str = " e.g. i.e. mr. mrs. ms. dr. dra. sr. sra. st. vs. p. pág. ex. no. approx. "
+
+/// Cuts `s` after its first sentence. A full stop inside a number, a file name or an abbreviation
+/// doesn't end one.
+fn first_sentence(s: str) -> str {
+    for i in 0..s.len() {
+        let b: u8 = s.byte(i)
+        if b != '.' && b != '!' && b != '?' { continue }
+        let rest: str = s[i + 1..s.len()].clone()
+        let more: bool = true
+        while more && rest != "" {
+            more = false
+            for t in [".", "!", "?", ")", "\"", "'", "”", "’"] {
+                if rest.starts_with(t) {
+                    rest = rest[t.len()..rest.len()].clone()
+                    more = true
+                }
+            }
+        }
+        if rest != "" && rest.byte(0) != ' ' { continue }
+        if b == '.' && rest != "" {
+            let from: u64 = i
+            while from > 0 && s.byte(from - 1) != ' ' { from -= 1 }
+            if SHORT.contains(" ${std.text.lower(s[from..i + 1])} ") { continue }
+        }
+        return s[0..s.len() - rest.len()].clone()
+    }
+    s.clone()
+}
+
+/// Common words that belong to one language of the two. Words both use ("a", "as", "do", "no") are left
+/// out.
+const ENGLISH: str = " i the an and is are was were be been i i'm i've it it's its this that these those you your to of to in on at for from with by not don't didn't can can't could will would have has had here there done opened closed found saved sent added created moved clicked finished ready now please which what when new page file window email message calendar nothing all your my we they "
+const PORTUGUESE: str = " o os um uma uns umas e é são foi foram ser está estão estava eu ele ela isso isto este esta esse essa você seu sua seus suas de da das dos em na nas nos ao à às para por pelo pela com não sim mais já aqui ali pronto feito abri fechei encontrei salvei enviei adicionei criei movi cliquei terminei que qual quando como agora novo nova página arquivo janela mensagem agenda nada tudo meu minha também foi aberto aberta enviado enviada salvo salva "
+/// Keep Spanish, above all, and German, French and Italian from passing for either.
+const OTHERS: str = " el la los las y es en un una unos con por lo del al está pero más aquí hecho listo he abierto usted tu ya sí muy archivo página ahora der die das ist und nicht ich le les est et je dans il di che sono "
+
+/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the dictation language, such as
+/// "pt-BR", and only settles a tie. "" means neither is likely: the text is then not spoken, because a
+/// voice of another language is worse than silence.
+pub fn guess(text: str, hint: str) -> str {
+    let en: u64 = 0
+    let pt: u64 = 0
+    let other: u64 = if text.contains("¿") || text.contains("¡") { 1 } else { 0 }
+    let word: str = ""
+    for c in "${std.text.lower(text)} ".chars() {
+        let v: u32 = if c == 0x2019 { 0x27 } else { c }
+        if v == 0x27 || std.text.is_alphabetic(c) {
+            std.text.push_scalar(mut word, v)
+            continue
+        }
+        if word == "" { continue }
+        if ENGLISH.contains(" $word ") { en += 1 }
+        if PORTUGUESE.contains(" $word ") { pt += 1 }
+        if OTHERS.contains(" $word ") { other += 1 }
+        if word.contains("ã") || word.contains("õ") || word.contains("ç") { pt += 1 } else if word.contains("ñ") { other += 1 }
+        word = ""
+    }
+    if other > en && other > pt { return "" }
+    if en > pt { return "en" }
+    if pt > en { return "pt" }
+    let lang: str = std.text.ascii_lower_str(hint).replace("_", "-").split("-")[0].clone()
+    if lang == "en" || lang == "pt" { lang } else { "" }
+}
