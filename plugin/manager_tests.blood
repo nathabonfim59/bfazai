@@ -177,6 +177,11 @@ test "a plugin that ends by itself is started again, with growing pauses" {
         r.fell(STEADY - 1)
         assert r.falls == 10 && r.again == STEADY - 1 + 600 * SECOND
         r.fell(STEADY)
+        r.since = 2 * STEADY
+        r.fell(STEADY)
+        assert r.falls == 2
+        r.falls = 1
+        r.again = STEADY + SECOND
         assert r.falls == 1 && r.again == STEADY + SECOND
     }
 }

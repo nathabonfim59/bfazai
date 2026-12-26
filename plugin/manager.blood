@@ -58,7 +58,7 @@ const PAUSES: [u64; 5] = [SECOND, 5 * SECOND, 30 * SECOND, 120 * SECOND, 600 * S
 const STEADY: u64 = 600 * SECOND
 
 fn Record.fell(mut r: Record, now: u64) {
-    if r.falls != 0 && now - r.since >= STEADY { r.falls = 0 }
+    if r.falls != 0 && now >= r.since + STEADY { r.falls = 0 }
     r.falls += 1
     r.again = now + PAUSES[std.num.min(r.falls, PAUSES.len()) - 1]
 }

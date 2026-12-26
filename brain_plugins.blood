@@ -425,10 +425,12 @@ const HANDS_SEEN: u64 = 600_000 * bfazai.MS
 /// can be noticed when the user's settings don't require that.
 fn Brain.unready(b: Brain, now: u64) -> str needs { bfazai.sys.Sys } {
     if watch_problem(b) != "" || b.held { return "bfazai can't tell whether you are using the computer" }
-    if b.hand == 0 || now - b.hand >= HANDS_SEEN { return "you weren't at the computer" }
+    // A hand can be seen after `now` was read.
+    let still: u64 = if now > b.hand { now - b.hand } else { 0 }
+    if b.hand == 0 || still >= HANDS_SEEN { return "you weren't at the computer" }
     if !std.os.linux() && !bfazai.sys.at_desk() { return "the screen is locked" }
     if b.closed || b.turn.phase != .None || b.state.busy() || !b.calls.is_empty() || b.shown() is .Some(_) || b.hud.wants_keys() || (b.state == .Done || b.state == .Error) && b.hud.showing() { return "bfazai was busy" }
-    if now - b.hand < HANDS_STILL { "you were using the computer" } else { "" }
+    if still < HANDS_STILL { "you were using the computer" } else { "" }
 }
 
 /// Runs what plugins put off, one at a time, or tells them why it didn't.

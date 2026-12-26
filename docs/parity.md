@@ -80,7 +80,7 @@ Smaller differences that are left on Linux:
 What was made, but not seen to work where it says:
 
 - **Linux:** the portal's file chooser, a real screen reader, two plugins' panels at once, and HTML pages with the installed package. `fazai.wake` can't know whether the screen is locked, so it goes only by when a hand was last seen.
-- **Everywhere:** reminders in the running app: the panel over a full-screen app, the voice, a sleep in between, a press on **Open** by a hand, and an agent in ttb that ends.
+- **Everywhere:** reminders with the voice, over a full-screen app, with a sleep in between, with a press by a real hand, and with an agent in ttb that ends. On Linux the running app was tried in a headless sway: typing one, its panel, the buttons, opening a page by itself, and a restart.
 - **Windows:** sound, the real Hex, several monitors, Codex and OpenCode, takeover by a real hand, a click on the tray's icon by a hand, clicking and filling in the browser. After those checks the loops of our own windows, the notice of a page that hangs and how a missing copy of the settings is asked about changed, and so did what happens when a command ends its own keeper: that was only compiled for Windows.
 - **macOS:** sound by ear, `fazai-voice`, the real Hex, the real Claude, Codex and OpenCode, the bundled plugins in the running app, VoiceOver, several or finer screens, Intel, the permission questions answered by a person, and the app signed with a certificate.
 

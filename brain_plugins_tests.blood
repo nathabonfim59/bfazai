@@ -287,6 +287,9 @@ test "what was put off waits for still hands, only opens things, and leaves the 
         std.r#test.assert_eq("long ago", b.unready(now), "you weren't at the computer")
         hands(mut b, 1)
         std.r#test.assert_eq("now", b.unready(now), "you were using the computer")
+        // A touch that comes while the brain works is later than the time it goes by.
+        b.hand = now + 1
+        std.r#test.assert_eq("later", b.unready(now), "you were using the computer")
         b.tick(std.sys.Clock.now())
         assert b.wakes.len() == 1 && b.turn.phase == .None
         hands(mut b, 5)

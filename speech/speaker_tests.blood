@@ -408,7 +408,8 @@ test "what a plugin says is read by its own switch, without a turn" {
     let r: Rig = rig(hearing())
     r.after(100)
     r.sp.say("Reminder: call Ana.", "en", r.now)
-    r.sp.say("Lembrete: pão.", "pt", r.now)
+    // Said a moment after the time the speaker goes by.
+    r.sp.say("Lembrete: pão.", "pt", r.now + 1)
     r.after(3000)
     std.test.assert_eq("read", r.texts(), "Reminder: call Ana.|Lembrete: pão.")
     assert r.said[1].lang == "pt"

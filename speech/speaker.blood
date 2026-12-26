@@ -330,7 +330,7 @@ pub fn Speaker.next(mut s: Speaker, now: u64) -> Want {
     }
     if s.may_say() {
         let m: (Line, u64) = s.messages.remove(0) ?? (Line {}, 0)
-        if now - m.1 < MESSAGE_FRESH { let _ = s.pace.offer(now, m.0) }
+        if now < m.1 + MESSAGE_FRESH { let _ = s.pace.offer(now, m.0) }
     }
     if s.pace.next(now) is .Some(l) {
         if s.blocked() || s.muted || s.status != "" || s.kind == .None {

@@ -129,6 +129,8 @@ The notes go to the agent with every request, and it decides which ones apply. Y
 
 Tells you something later, in a small panel that stays until you put it away.
 
+<img src="images/reminder.webp" width="640" alt="Typing “remind me in 8 seconds to call Ana” into the capsule, its answer “In 8 seconds: Call Ana”, and the panel 8 seconds later with the buttons Done and 10 more minutes">
+
 | say | |
 |---|---|
 | “remind me in five minutes to call Ana” / “me lembra em cinco minutos de ligar para a Ana” | a time from now |
@@ -145,6 +147,8 @@ Tells you something later, in a small panel that stays until you put it away.
 - What the phrases can't read goes to the agent, which can set one too: also to open an app, or for when a script runs `bfazai plugin send reminders NAME`. **The agent's reminders ask you every time, in yolo mode too**, because it also reads pages and screens, which must never set one.
 - To hear them, turn on **Read reminders and plugins aloud** under **Voice**.
 - Asking for something to be opened at a time is your yes to opening it then, [if you are there](#what-turning-one-on-means). Otherwise the panel says why it wasn't opened and keeps the button.
+
+  <img src="images/reminder-opens.webp" width="640" alt="example.com in Firefox, opened by a reminder, with the reminder's panel in the corner saying Opened">
 - **Nothing comes while bfazai isn't running or the computer sleeps.** What was missed is shown afterwards with its time, and opens nothing by itself. Let bfazai start with your computer if you rely on this.
 - bfazai can't start the agent at a time, or watch the screen, a page or a download for you.
 - The texts are kept in the plugin's store, unencrypted.
