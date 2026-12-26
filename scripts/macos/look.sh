@@ -21,4 +21,21 @@ echo '{"op":"speak","id":1,"voice":"'$v1'","text":"One two.","speed":100,"volume
 echo '{"op":"speak","id":2,"voice":"'$v1'","text":"This is a long sentence that goes on and on, so that there is time to stop it before it is over, which takes a while.","speed":100,"volume":50}' >&8; sleep 2; echo '{"op":"stop","id":2}' >&8; sleep 1
 said=$(tr '\n' ' ' <"$work/vsaid"); echo "$said"; exec 8>&-; sleep 1; kill $v 2>/dev/null
 case "$said" in *ready*done*1*stopped*2*) echo "ok   the voice speaks to the end and falls silent";; *) echo "FAIL the voice: $said"; bad=1;; esac
+# How often something escapes a command's keeper that does all it can: a session of its own, one of macOS'
+# protected programs, whose mark can't be read, and a parent that ends at once. Counted, not judged; one
+# whose parent stays for a moment must not escape.
+mkfifo "$work/kin"
+escapes() { # name, what the parent does after it started it
+    local left=0 n=20 i
+    for i in $(seq $n); do
+        sleep 20 >"$work/kin" & local hold=$!
+        BFAZAI_COMMAND="look$1$i" "$b" bfazai-keeper /bin/sh -c "(/usr/bin/perl -e 'use POSIX; setsid(); exec \"/bin/sleep\", \"7$i.5\"' & $2); sleep 0.3" 3<"$work/kin" 4>"$work/kept" >/dev/null 2>&1
+        kill $hold; wait $hold 2>/dev/null
+        [ $i = 1 ] && cat "$work/kept"
+        if pkill -f "^/bin/sleep 7$i.5"; then left=$((left + 1)); fi
+    done
+    echo "escaped, $1: $left of $n"; count=$left
+}
+echo "-- keeper"; escapes gone-at-once :; escapes stays-a-moment "sleep 0.2"
+[ "$count" = 0 ] && echo "ok   nothing escapes whose parent was seen" || { echo "FAIL $count escaped"; bad=1; }
 exit $bad

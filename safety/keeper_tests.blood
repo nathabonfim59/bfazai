@@ -25,7 +25,7 @@ pub fn mark_here() -> str needs { bfazai.sys.Sys } { "m${bfazai.sys.my_pid()}" }
 fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
     // A program that macOS sees for the first time is looked at before it runs. And its keeper only knows
     // by looking what lost its parent: each parent stays long enough here to be seen.
-    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 6").replace("sleep 60' &)", "sleep 60' & sleep 0.5)").replace("sleep 60\" &)'", "sleep 60\" & /bin/sleep 0.5)'").replace("0.5)' &)", "0.5)' & sleep 0.5)") } else { script }
+    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 6").replace("sleep 60' &)", "sleep 60' & sleep 0.5)").replace("sleep 60\" &)'", "sleep 60\" & /bin/sleep 0.5)'").replace("0.5)' &)", "0.5)' & sleep 0.5)").replace("sleep 1; done' &)", "sleep 1; done' & sleep 0.5)") } else { script }
     start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(line)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=${mark_here()}"], cwd: "/" })?
 }
 

@@ -22,6 +22,10 @@ pub struct Proc {
     pub name: str
     /// It runs no more code of its own.
     pub exiting: bool = false
+    /// macOS: a number no other process ever gets, and that of the one that started it, which stays when
+    /// that one ends. 0 when they can't be told.
+    unique: u64 = 0
+    starter: u64 = 0
 }
 
 pub enum Look {
