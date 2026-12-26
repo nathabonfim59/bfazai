@@ -1,0 +1,118 @@
+/// A plugin's requests, by the real curl to a server in the test. Nothing leaves this computer.
+namespace bfazai.plugin
+
+/// Answers one request with `response` and gives back what was asked, "" when nobody came in ten seconds.
+fn answer_one(l: std.os.Fd, response: str) -> str needs { std.sys.Net, std.sys.Clock, bfazai.sys.Sys } {
+    let end: u64 = std.sys.Clock.now() + 10 * SECOND
+    loop {
+        if std.sys.Clock.now() > end { return "" }
+        let s: std.os.Fd = std.sys.Net.accept_nonblocking(l) catch { _ => {
+            bfazai.sys.nap(5)
+            continue
+        } }
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        while std.sys.Clock.now() < end {
+            let n: u64 = std.sys.Net.recv(s, mut b) catch { _ => {
+                bfazai.sys.nap(2)
+                continue
+            } }
+            let text: str = std.text.from_utf8_lossy(b.view_of())
+            // The bodies in these tests end with "!".
+            if n == 0 || text.ends_with("\r\n\r\n") || text.ends_with("!") { break }
+        }
+        let _ = try std.sys.Net.send(s, std.bytes.of_str(response))
+        std.sys.Net.close_quiet(move s)
+        return std.text.from_utf8_lossy(b.view_of())
+    }
+}
+
+fn reply(status: str, headers: str, body: str) -> str { "HTTP/1.1 $status\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n$headers\r\n$body" }
+
+const GET_TOOLS: str = """
+    local function tool(name, run) fazai.tool { name = name, description = "d", params = { url = { type = "string", description = "d" } }, run = run } end
+    local function told(ok, r) if ok then return r.status .. " " .. (r.body or r.path) .. " " .. (r.headers["x-one"] or "") end return "no: " .. tostring(r) end
+    tool("get", function(t) return told(pcall(fazai.http, { url = t.url, headers = { Authorization = "k\\"ey", Accept = "a/b" } })) end)
+    tool("post", function(t) return told(pcall(fazai.http, { url = t.url, json = { list = fazai.json.array(), a = "x!" }, headers = { ["X-End"] = "e" } })) end)
+    tool("form", function(t) return told(pcall(fazai.http, { url = t.url, form = { ["a b"] = "c&d", } , method = "put", timeout = 5 })) end)
+    tool("save", function(t) return told(pcall(fazai.http, { url = t.url, save_to = "in/file.bin" })) end)
+    tool("host", function(t) return told(pcall(fazai.http, { url = t.url, headers = { Host = "x" } })) end)
+    tool("kept", function(t) return fazai.read("in/file.bin") end)
+    tool("left", function(t) local n = {} for _, f in ipairs(fazai.list(".")) do n[#n + 1] = f.name end return table.concat(n, ",") end)
+    """
+
+fn asks(tool: str, url: str) -> str { "{\"op\":\"tool\",\"n\":1,\"tool\":\"small_$tool\",\"args\":${json_text("{\"url\":${json_text(url)}}")}}" }
+
+fn Side.result(mut s: Side) -> str needs { bfazai.sys.Sys, std.sys.Clock } {
+    let v: std.json.Value = s.hear("done", 1)
+    if text_of(v, "error") == "" { text_of(v, "text") } else { "error: ${text_of(v, "error")}" }
+}
+
+test "requests reach the listed hosts only, with redirects, bodies and files" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-http")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/home")?
+        let one: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move one)
+        let two: std.os.Fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move two)
+        let (p, q) = (std.sys.Net.local_port(one)?, std.sys.Net.local_port(two)?)
+        let s: Side = started(small(dir, "{\"http\":[\"http://localhost:$p\",\"http://127.0.0.1:$q\"]}", GET_TOOLS))?
+        assert text_of(s.hear("loaded", 0), "op") == "loaded"
+
+        s.tell(asks("get", "http://localhost:$p/a%20b/../c?x=[1]"))
+        let asked: str = answer_one(one, reply("200 OK", "X-One: 1\r\nx-one: 2\r\n", "body"))
+        assert asked.starts_with("GET /a%20b/../c?x=[1] HTTP/1.1\r\n")
+        assert asked.contains("\r\nAuthorization: k\"ey\r\n") && asked.contains("\r\nUser-Agent: bfazai-plugin\r\n")
+        assert s.result() == "200 body 1, 2"
+
+        // Another host gets none of the plugin's keys, and a POST that is sent on becomes a GET.
+        s.tell(asks("get", "http://localhost:$p/"))
+        let _ = answer_one(one, reply("302 Found", "Location: http://127.0.0.1:$q/there\r\n", ""))
+        let moved: str = answer_one(two, reply("404 Not Found", "", "none"))
+        assert moved.starts_with("GET /there HTTP/1.1\r\n") && !moved.contains("Authorization") && moved.contains("Accept: a/b")
+        assert s.result() == "404 none "
+        s.tell(asks("post", "http://localhost:$p/p"))
+        let posted: str = answer_one(one, reply("303 See Other", "Location: seen\r\n", ""))
+        assert posted.starts_with("POST /p HTTP/1.1\r\n") && posted.contains("Content-Type: application/json\r\n") && posted.contains("\"list\":[]")
+        let then: str = answer_one(one, reply("200 OK", "", "ok"))
+        assert then.starts_with("GET /seen HTTP/1.1\r\n") && !then.contains("Content-Type")
+        assert s.result() == "200 ok "
+
+        // Nowhere else, however it is written.
+        for bad in ["https://example.com/", "http://localhost:1/", "http://user@localhost:$p/", "file:///etc/passwd", "http://localhost:$p@example.com/", "http://localhost\\@x:$p/"] {
+            s.tell(asks("get", bad))
+            assert s.result().starts_with("no: fazai.http: ")
+        }
+        s.tell(asks("get", "http://localhost:$p/"))
+        let _ = answer_one(one, reply("302 Found", "Location: https://example.com/\r\n", ""))
+        assert s.result().contains("redirected: ")
+        s.tell(asks("host", "http://localhost:$p/"))
+        assert s.result().contains("the header Host can't be set")
+
+        s.tell(asks("save", "http://localhost:$p/f"))
+        let _ = answer_one(one, reply("200 OK", "", "the file"))
+        assert s.result() == "200 $dir/data/in/file.bin "
+        assert s.use(2, "small_kept", "{}") == "the file"
+        // What was needed on the way is gone.
+        assert s.use(3, "small_left", "{}") == "in"
+        s.end()
+    }
+}
+
+test "addresses of private networks are told from public ones" {
+    for a in ["127.0.0.1", "10.1.2.3", "192.168.0.1", "169.254.169.254", "0.0.0.0", "::1", "fe80::1", "fc00::1", "::ffff:10.0.0.1", "64:ff9b::a00:1", "2002:a00:1::", "2001:db8::1", "ff02::1", "2001:0:1::1", "x"] { assert !public_text(a) }
+    for a in ["1.1.1.1", "2606:4700:4700::1111", "64:ff9b::101:101"] { assert public_text(a) }
+}
+
+test "an address is read one way only" {
+    assert (url_of("HTTPS://Example.com:8443/é?q#frag")?).text() == "https://example.com:8443/%c3%a9?q"
+    assert (url_of("https://a.b?x")?).text() == "https://a.b:443/?x"
+    let u: Url = url_of("https://a.b/c/d?x=/")?
+    assert (u.follow("e")?).text() == "https://a.b:443/c/e"
+    assert (u.follow("/e")?).text() == "https://a.b:443/e"
+    assert (u.follow("//x.y/e")?).text() == "https://x.y:443/e"
+    assert (u.follow("?z")?).text() == "https://a.b:443/c/d?z"
+}
