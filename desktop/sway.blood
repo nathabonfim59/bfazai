@@ -145,7 +145,7 @@ fn front_output(root: std.json.Value) -> str {
 }
 
 /// The output with keyboard focus, or "".
-pub fn focused_output(path: str) -> str needs { bfazai.sys.Sys, std.sys.Clock } { try { front_output(tree(path)?) } catch { bfazai.Fail { .. } => "" } }
+pub fn focused_output(path: str) -> str needs { bfazai.sys.Sys, std.sys.Clock } { if (try tree(path)) is .Ok(t) { front_output(t) } else { "" } }
 
 pub fn focus(path: str, id: str) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let bad: str = "sway: not a sway window id: ${bfazai.quote(id)}"

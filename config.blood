@@ -254,7 +254,7 @@ pub fn read_old(v: std.json.Value) -> Old {
 /// The conversation in one file of the history.
 pub fn one(name: str) -> Option<Old> needs { std.sys.Host } {
     if !name.ends_with(".json") { return .None }
-    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow("${history_dir()}/$name", HISTORY_MAX) catch { _ => return .None }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow("${history_dir()}/$name", HISTORY_MAX) catch { std.sys.IoError { .. } => return .None }
     let .Some(o) = old(std.text.from_utf8_lossy(raw.view_of())) else { return .None }
     if name == "${o.id}.json" { .Some(o.clone()) } else { .None }
 }

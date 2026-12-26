@@ -133,7 +133,6 @@ fn browser_reply(name: str, method: str, json: str) -> Reply fails { bfazai.Fail
     let .Some(text) = tv.as_str() else { fail wrong_arg(name, "browser result text must be a string") }
     if text.len() > PAGE_TEXT_MAX { fail wrong_arg(name, "browser result text is larger than $PAGE_TEXT_MAX bytes") }
     if method != "screenshot" { return Reply { text } }
-    let data: str = str_arg(v, "data")
     if text == "" { fail wrong_arg(name, "browser result is missing text") }
     let kind: image.Format = match str_arg(v, "mimeType") {
         "image/png" => .Png,

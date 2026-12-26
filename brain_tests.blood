@@ -210,3 +210,13 @@ test "a failed step keeps one line, the agent gets everything" {
     for _ in 0..400 { long.push("é") }
     assert std.text.char_count(headline(long)) == 300 && headline(long).ends_with("é…")
 }
+
+test "the status says the settings in force" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Everything)?
+        let v: std.json.Value = std.json.Value.parse(b.status())?
+        let .Some(s) = v.get_view("settings") else { fail bfazai.Fail { msg: "no settings" } }
+        assert s.get_view("approvals") is .Some(a) && a.as_str() == .Some(bfazai.config.Approvals.Everything.name())
+        b.close()
+    }
+}

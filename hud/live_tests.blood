@@ -32,7 +32,7 @@ test "live: a question takes the keyboard, is read to its end, is answered and g
     provide { bfazai.sys.Sys, std.sys.Host } {
         if !headless() { return }
         let dir: str = std.sys.Env.var("BFAZAI_LIVE_DIR") ?? "/tmp"
-        let _ = std.sys.Fs.remove("$dir/typed.txt") catch { std.sys.IoError { .. } => {} }
+        std.sys.write_text("$dir/typed.txt", "")?
         let foot: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["foot", "-T", "Typed", "sh", "-c", "read x; echo \"$$x\" > $dir/typed.txt; sleep 20"], env: bfazai.tools.clean_env(), cwd: "/", capture: false })?
         let t: bfazai.tools.Tools = bfazai.tools.open()
         // The keyboard has to be there before the capsule can ask for it.
@@ -59,7 +59,7 @@ test "live: a question takes the keyboard, is read to its end, is answered and g
         h.free_keys()
         let _ = bfazai.tools.go(mut t, "type_text", r#"{"text":"for the terminal\n"}"#)?
         let _ = h.live(500)
-        let typed: str = std.sys.Fs.read_text("$dir/typed.txt") catch { _ => "" }
+        let typed: str = std.sys.Fs.read_text("$dir/typed.txt")?
         h.close()
         t.desk.close()
         let _ = foot.kill_group()
@@ -113,7 +113,7 @@ test "live: a reply is scrolled, selected with the mouse and copied" {
         let said: str = h.take_copied() ?? ""
         let clip: bfazai.clip.Clip = bfazai.clip.none()
         clip.put(said)
-        while clip.pump(std.sys.Clock.now()) { std.sys.Clock.sleep(std.time.millis(10)) }
+        while clip.pump(std.sys.Clock.now()) { let _ = h.live(10) }
         let back: str = bfazai.tools.go(mut t, "clipboard_get", "{}")?.text
         h.close()
         t.desk.close()

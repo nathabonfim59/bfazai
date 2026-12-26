@@ -85,11 +85,9 @@ fn short(t: bfazai.paint.Type, s: str, style: bfazai.theme.Style, wide: f64) -> 
 /// "14:05", with the day when it isn't today's.
 pub fn clock(at: i64, now: i64) -> str needs { std.sys.Clock } {
     if at == 0 { return "" }
-    try {
-        let t: std.time.DateTime = std.time.local(std.time.Timestamp { ns: at })?
-        let n: std.time.DateTime = std.time.local(std.time.Timestamp { ns: now })?
-        std.time.format_civil(t, if t.date == n.date { "%H:%M" } else if t.date.year == n.date.year { "%b %e, %H:%M" } else { "%b %e, %Y, %H:%M" }).replace("  ", " ")
-    } catch { std.sys.IoError { .. } => "" }
+    let t: std.time.DateTime = std.time.local(std.time.Timestamp { ns: at }) catch { std.sys.IoError { .. } => return "" }
+    let n: std.time.DateTime = std.time.local(std.time.Timestamp { ns: now }) catch { std.sys.IoError { .. } => return "" }
+    std.time.format_civil(t, if t.date == n.date { "%H:%M" } else if t.date.year == n.date.year { "%b %e, %H:%M" } else { "%b %e, %Y, %H:%M" }).replace("  ", " ")
 }
 
 /// Lays out a conversation; `when` gives the time each line shows, "" for none.

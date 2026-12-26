@@ -671,7 +671,7 @@ fn list_windows(mut t: Tools) -> Vec<bfazai.windows.Window> needs { bfazai.sys.S
 }
 
 /// Asks for a window to be focused; `has_focus` tells when it happened.
-fn focus_now(mut t: Tools, id: str) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+fn focus_now(mut t: Tools, id: str) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     if t.windows.kind == .Other { t.desk.activate(id)? } else { t.windows.focus(id)? }
 }
 

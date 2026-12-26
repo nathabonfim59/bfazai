@@ -18,7 +18,6 @@ fn next(mut f: Feed, mut s: bfazai.ipc.Server, answers: Vec<str>, mut asked: Vec
             asked.push(if r.params.get_view("Known") is .Some(k) { k.as_str() ?? "" } else { "?" })
             s.reply(r.conn, r.id, answers[i], "")
         }
-        std.sys.Clock.sleep(std.time.millis(1))
     }
     []
 }
@@ -45,7 +44,6 @@ test "a window hears how the conversation goes on, and when the daemon is gone" 
         for _ in 0..100 {
             last = f.pump(std.sys.Clock.now())
             if !last.is_empty() { break }
-            std.sys.Clock.sleep(std.time.millis(1))
         }
         assert last.len() == 1 && last[0] is .Gone && !f.up
         f.close()

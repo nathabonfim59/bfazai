@@ -926,6 +926,7 @@ pub fn Brain.status(b: Brain) -> str {
     o.raw("pending", if b.pending() is .Some(a) { a.json() } else { "null" })
     o.raw("health", b.health.json())
     o.text("approvals", b.settings.approvals.name())
+    o.raw("settings", bfazai.config.show(b.settings))
     o.end()
 }
 

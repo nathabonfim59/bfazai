@@ -155,7 +155,7 @@ fn set_text(t: Tools, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
 
 /// Suggests `click_element` when a click lands on a control of the latest snapshot, as long as
 /// nothing has changed since and the same application is in front.
-fn Tools.tip(t: Tools, p: bfazai.Point) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
+fn Tools.tip(t: Tools, p: bfazai.Point) -> str needs { bfazai.sys.Sys, std.sys.Clock } {
     let .Some(n) = control_at(t, p) else { return "" }
     if t.windows.focused_pid() != t.elements.pid { return "" }
     // Names come from the screen: quoted and cut, they can't read as part of this.
