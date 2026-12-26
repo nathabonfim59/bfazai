@@ -23,8 +23,9 @@ pub fn mark_here() -> str needs { bfazai.sys.Sys } { "m${bfazai.sys.my_pid()}" }
 
 /// Starts `script` below a keeper.
 fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
-    // A program that macOS sees for the first time is looked at before it runs.
-    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 6") } else { script }
+    // A program that macOS sees for the first time is looked at before it runs. And its keeper only knows
+    // by looking what lost its parent: each parent stays long enough here to be seen.
+    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 6").replace("sleep 60' &)", "sleep 60' & sleep 0.5)").replace("sleep 60\" &)'", "sleep 60\" & /bin/sleep 0.5)'").replace("0.5)' &)", "0.5)' & sleep 0.5)") } else { script }
     start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(line)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=${mark_here()}"], cwd: "/" })?
 }
 
@@ -111,6 +112,30 @@ test "stopping a command ends all of it, also what ignores the request" {
         let r: Report = report(s)
         assert r.error == "" && r.stopped && r.left.is_empty()
         assert !alive(pids[0]) && !alive(pids[1])
+    }
+}
+
+test "the keeper's first line names the command" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_str("12")
+    assert named(mut b) == 0 && b.len() == 2
+    b.push_str("34\n{\"error\":\"\"}\n")
+    assert named(mut b) == 1234 && parse(b.view_of()) is .Some(_)
+}
+
+test "a command that ends its own keeper ends too, with what it started" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let k: Kept = keeping("sh -c 'echo $$$$; exec sleep 60' & setsid sh -c 'echo $$$$; exec sleep 60' & echo $$$$; sleep 0.5; kill -9 $$PPID; exec sleep 60")?
+        let (s, out) = outcome(mut k)
+        assert s is .Lost
+        let pids: Vec<str> = out.trim().split("\n")
+        std.r#test.assert_eq("pids in $out", pids.len(), 3)
+        let end: u64 = std.sys.Clock.now() + 5_000_000_000
+        for p in pids {
+            while alive(p) && std.sys.Clock.now() < end { let _ = bfazai.sys.wait_one(-1, 0, 5) }
+        }
+        std.r#test.assert_eq("alive", pids.filter({ p => alive(p) }).len(), 0)
     }
 }
 

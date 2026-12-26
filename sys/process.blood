@@ -196,6 +196,22 @@ pub fn end_process(p: Proc, force: bool) -> str needs { Sys } {
     "it can't be done on this system"
 }
 
+/// Ends a command whose keeper is gone, with all of it that can still be found: what is below it (macOS
+/// lets it live on), in its group, or has its mark in the variable `name`. On Windows its job did that.
+pub fn end_unkept(leader: i32, name: str, mark: str) needs { Sys, std.sys.Fs } {
+    if std.os.windows() { return }
+    if std.os.target() is .MacOs {
+        // Its children first, as they are only found through it.
+        let f: Family = Family { leader }
+        for _ in 0..4 { for p in f.look(leader) ?? [] { let _ = end_process(p, true) } }
+    }
+    // Without a name it only has the mark.
+    if leader > 1 { let _ = Sys.kill(-leader, SIGKILL) catch { std.os.Errno { .. } => -1 } }
+    if mark == "" { return }
+    let all: Vec<Proc> = if std.os.macos() { m_table() ?? [] } else { below(1, mut Family {}) ?? [] }
+    for p in all { if p.pid != my_pid() && (environment_of(p.pid, name) ?? "") == mark { let _ = end_process(p, true) } }
+}
+
 /// The running processes below `root`, or `.None` when the system doesn't say.
 pub fn below(root: i32, mut family: Family) -> Option<Vec<Proc>> needs { Sys, std.sys.Fs } {
     if std.os.target() is .Windows { return w_below(root) }

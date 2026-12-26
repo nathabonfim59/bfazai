@@ -504,13 +504,17 @@ fn m_asked_to_end(kq: i32) -> bool needs { Sys } {
     false
 }
 
+/// Lets a command go that `start_leader` started; elsewhere it runs already.
+pub fn let_run(leader: i32) needs { Sys } { if std.os.target() is .MacOs { let _ = Sys.kill(leader, 19) catch { std.os.Errno { .. } => -1 } } }
+
 fn m_start_leader(program: str, argv: Vec<str>, env: Vec<str>) -> i32 needs { Sys } fails { SysError } {
     if std.os.target() is .MacOs {
         let actions: Actions = Actions { words: [0; 12] }
         let attrs: Attrs = Attrs { words: [0; 48] }
         let _ = Sys.actions_init(mut actions)
         let _ = Sys.attrs_init(mut attrs)
-        let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF)
+        // POSIX_SPAWN_START_SUSPENDED: `let_run` lets it go.
+        let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | 0x80)
         let _ = Sys.attrs_pgroup(mut attrs, 0)
         let defaults: Mask = Mask { words: [0; 16] }
         defaults.words[0] = 0x7fff_ffff & ~(1 << 8) & ~(1 << 16)

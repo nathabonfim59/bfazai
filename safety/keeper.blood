@@ -61,6 +61,9 @@ fn watch(args: Vec<str>) -> Report needs { bfazai.sys.Sys, std.sys.Host } fails 
     if args.is_empty() { fail bfazai.sys.SysError { code: 22, what: "keep a command" } }
     let signals: i32 = bfazai.sys.become_keeper()?
     let leader: i32 = bfazai.sys.start_leader(args[0], args)?
+    // Before it does anything: it could end this process, and then bfazai has to find it.
+    if !std.os.windows() { let _ = bfazai.sys.write_some(bfazai.sys.report_fd(), std.bytes.of_str("$leader\n")) }
+    bfazai.sys.let_run(leader)
     bfazai.sys.leave_stdio()
     let me: i32 = bfazai.sys.my_pid()
     let family: bfazai.sys.Family = bfazai.sys.Family { name: bfazai.origin.MARK.clone(), mark: std.sys.Env.var(bfazai.origin.MARK) ?? "", leader }
@@ -123,6 +126,9 @@ pub struct Kept {
     said: std.bytes.Bytes
     /// When a keeper that was told to stop counts as stuck, 0 before that.
     patience: u64 = 0
+    /// The command's own process, which the keeper names first. Not on Windows.
+    leader: i32 = 0
+    mark: str = ""
 }
 
 pub enum State {
@@ -148,9 +154,11 @@ pub fn start(how: Starter, move s: bfazai.sys.Spawn) -> Kept needs { bfazai.sys.
     }
     if how is .Bfazai { for a in s.argv { argv.push(a.clone()) } }
     s.argv = argv
+    let mark: str = ""
+    for e in s.env { if e.starts_with("${bfazai.origin.MARK}=") { mark = e[bfazai.origin.MARK.len() + 1..e.len()].clone() } }
     s.program = bfazai.sys.own_program()
     let k: bfazai.sys.KeptChild = bfazai.sys.spawn_keeper(move s)?
-    Kept { child: k.child, control: k.control, report: k.report, said: std.bytes.Bytes.new() }
+    Kept { child: k.child, control: k.control, report: k.report, said: std.bytes.Bytes.new(), mark }
 }
 
 /// Stops the command and all it started. `look` tells when that is done.
@@ -163,18 +171,32 @@ pub fn Kept.stop(mut k: Kept, now: u64) needs { bfazai.sys.Sys } {
 
 /// What the keeper says by now. After anything but `.Running` it is about to exit, and `child` is only
 /// left to be reaped and its pipes to be read.
-pub fn Kept.look(mut k: Kept, now: u64) -> State needs { bfazai.sys.Sys } {
+pub fn Kept.look(mut k: Kept, now: u64) -> State needs { bfazai.sys.Sys, std.sys.Fs } {
     let got: bfazai.sys.Got = bfazai.sys.read_some(k.report, mut k.said, REPORT_MAX)
+    if !std.os.windows() && k.leader == 0 { k.leader = named(mut k.said) }
     let whole: bool = !k.said.is_empty() && k.said.byte(k.said.len() - 1) == '\n'
     let stuck: bool = k.patience != 0 && now >= k.patience
     if !whole && got != .Closed && !stuck && k.said.len() < REPORT_MAX { return .Running }
     let r: Option<Report> = if whole { parse(k.said.view_of()) } else { .None }
     // Its death takes the command along.
-    if r is .None { let _ = k.child.kill_group() }
+    if r is .None {
+        let _ = k.child.kill_group()
+        bfazai.sys.end_unkept(k.leader, bfazai.origin.MARK, k.mark)
+    }
     for fd in [k.control, k.report] { bfazai.sys.close(fd) }
     k.control = -1
     k.report = -1
     if r is .Some(x) { .Over(x.clone()) } else { .Lost }
+}
+
+/// Takes the line with the command's process off, 0 while it isn't there.
+fn named(mut said: std.bytes.Bytes) -> i32 {
+    let n: u64 = 0
+    while n < said.len() && said.byte(n) >= '0' && said.byte(n) <= '9' { n += 1 }
+    if n == 0 || n == said.len() || said.byte(n) != '\n' { return 0 }
+    let pid: u64 = std.num.parse_u64(std.text.from_utf8_lossy(said.view_range(0, n))) ?? 0
+    said.consume(n + 1)
+    pid.to_i32()
 }
 
 /// The descriptor that has something to read when `look` does.
