@@ -44,7 +44,7 @@ fn entries(state: bfazai.State, yolo: bool) -> Vec<Entry> {
     let still: bool = !state.busy() && state != .Listening && state != .Paused
     let paused: bool = state == .Paused
     [
-        Entry { id: 1, act: .Talk, label: if state == .Listening { "Stop listening" } else { "Talk" }, on: still || state == .Listening },
+        Entry { id: 1, act: .Talk, label: if state == .Listening { "Stop listening" } else { "Talk" }, on: state != .Transcribing },
         Entry { id: 7, act: .Type, label: "Type a request", on: still },
         Entry { id: 2, act: .New, label: "New conversation" },
         Entry { id: 8, act: .Open, label: "Open bfazai" },

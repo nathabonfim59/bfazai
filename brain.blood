@@ -21,6 +21,8 @@ const TOO_MANY: str = "This conversation made too many tool calls; ask the user 
 const UNAUTHORIZED: str = "tool call is not authorized for the current agent session"
 const BAD_ID: str = "tool request id is missing or malformed"
 const STALE_ID: str = "tool request is stale or was already used"
+/// How much of an interrupted request the agent is reminded of.
+const STEER_TEXT: u64 = 600
 const HELD: str = "Couldn't release keys or buttons bfazai may hold; it won't act until that works"
 
 @derive(Copy, Eq)
@@ -53,6 +55,8 @@ struct Turn {
     local: u64 = 0
     local_key: u64 = 0
     local_title: str = ""
+    /// The request the user interrupted to say this one.
+    instead_of: str = ""
     /// The user said no to something in it.
     refused: bool = false
     /// What a phrase passed on to the agent.
@@ -420,16 +424,20 @@ fn finish_resume(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
 
 // ---- turns ----
 
-fn begin_turn(mut b: Brain, phase: Phase) needs { bfazai.sys.Sys, std.sys.Host } {
+fn begin_turn(mut b: Brain, phase: Phase) needs { bfazai.sys.Sys, std.sys.Host } { start_turn(mut b, phase, "") }
+
+/// `instead_of` is the request this turn interrupted; it goes on in the same conversation, whatever the
+/// settings say of a new one.
+fn start_turn(mut b: Brain, phase: Phase, instead_of: str) needs { bfazai.sys.Sys, std.sys.Host } {
     let now: u64 = std.sys.Clock.now()
-    if !b.talk.messages.is_empty() && (b.settings.continue_within == 0 || now >= b.last_active + b.settings.continue_within) {
+    if instead_of == "" && !b.talk.messages.is_empty() && (b.settings.continue_within == 0 || now >= b.last_active + b.settings.continue_within) {
         revoke(mut b)
         reset_talk(mut b)
     }
     if b.held { release(mut b) }
     b.number += 1
     b.serial += 1
-    b.turn = Turn { phase, serial: b.serial, start: now }
+    b.turn = Turn { phase, serial: b.serial, start: now, instead_of: instead_of.clone() }
 }
 
 fn end_turn(mut b: Brain, abort: bool) needs { bfazai.sys.Sys, std.sys.Host } {
@@ -510,8 +518,14 @@ fn send(mut b: Brain, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
     add_message(mut b, .User, text, .None)
     tell(mut b, .User(text.clone()))
     if b.begin_local(text) { return }
-    b.turn.prompt = text.clone()
+    b.turn.prompt = steered(b.turn.instead_of, text)
     set_state(mut b, .Thinking, "")
+}
+
+/// What the agent is told of a request that interrupted another. That one may never have reached it.
+fn steered(old: str, text: str) -> str {
+    if old == "" { return text.clone() }
+    "The user interrupted you to change course. You were working on: ${bfazai.clip(old, STEER_TEXT)}\nWhat was running was stopped, and the screen may have changed. Follow what they say now, and keep of the earlier request only what still fits:\n$text"
 }
 
 /// Forgets the conversation and starts another.
@@ -554,9 +568,22 @@ fn flush_text(mut b: Brain) needs { std.sys.Host } {
 
 // ---- voice ----
 
+/// Listens at once. A task that runs, waits for an answer or is paused is stopped for it, and what the
+/// user says goes on in the same conversation.
 pub fn Brain.listen(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
-    if b.closed || b.state.busy() { return }
-    begin_turn(mut b, .Voice)
+    if b.closed || b.state == .Listening || b.state == .Transcribing { return }
+    let old: str = ""
+    if b.state.busy() {
+        // Nothing is given up when nobody could be heard. One that only isn't running is started.
+        let why: str = bfazai.hex.problem()
+        if why != "" && why != bfazai.hex.NOT_RUNNING {
+            b.notice("$why, so bfazai can't listen. The task isn't stopped.")
+            return
+        }
+        old = b.turn.request.clone()
+        stop_turn(mut b, "interrupted")
+    }
+    start_turn(mut b, .Voice, old)
     set_state(mut b, .Listening, "")
     // What is being read aloud must not reach the microphone.
     let now: u64 = std.sys.Clock.now()
@@ -601,8 +628,9 @@ fn hear(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
             .Transcript(t) => {
                 b.voice.clear()
                 if t.trim() == "" {
+                    let stopped: bool = b.turn.instead_of != ""
                     end_turn(mut b, false)
-                    set_state(mut b, .Idle, "Nothing was heard")
+                    set_state(mut b, .Idle, if stopped { "Nothing was heard, and the task was stopped" } else { "Nothing was heard" })
                 } else { send(mut b, t.trim()) }
             },
         }

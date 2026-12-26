@@ -304,6 +304,107 @@ test "cancelling and closing silence an answer whose turn is over" {
     }
 }
 
+const STOP: str = r#"{"type":"control_response","response":{"subtype":"success","request_id":"bfazai-interrupt-1"}}"#
+const CUT: str = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#
+
+/// An environment of its own in `dir`, where Hex says it listens at `port`. Nothing does.
+fn with_hex(dir: str, found: str) -> std.sys.EnvPatch needs { std.sys.Host } fails { std.sys.IoError, std.Malformed } {
+    let p: std.sys.EnvPatch = std.sys.EnvPatch.new().set("HOME", dir)?
+    for k in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] { p = p.set(k, dir)? }
+    provide { std.sys.Env.Overlay(p.clone()) } {
+        std.sys.Fs.make_dir_all(bfazai.hex.folder())?
+        std.sys.write_text("${bfazai.hex.folder()}/local-api.json", found)?
+    }
+    p
+}
+
+test "talking interrupts a task at any point and goes on in its conversation" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-steer")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Env.Overlay(with_hex(dir, "{\"port\":1,\"token\":\"t\"}")?) } {
+            for how in ["thinking", "acting", "waiting", "paused"] {
+                // It only answers a prompt that names both requests.
+                let b: Brain = brain("read b; echo '$STOP'; echo '$CUT'; read c; case \"$$c\" in *'do it'*'go left'*) echo '$RESULT';; esac; sleep 5", if how == "waiting" { .Consequential } else { .Yolo })?
+                // Even when each request is to start a conversation of its own.
+                b.settings.continue_within = 0
+                ready(mut b)
+                let talk: str = b.talk.id.clone()
+                if how != "thinking" { use_tool(mut b, 1, "run_command", r#"{"command":"sleep 9"}"#)? }
+                b.tick(std.sys.Clock.now())
+                if how == "paused" { touched(mut b, .Key) }
+                std.r#test.assert_eq(how, b.state == match how { "thinking" => .Thinking, "acting" => .Acting, "waiting" => .Waiting, _ => .Paused }, true)
+                b.listen()
+                std.r#test.assert_eq("$how: ${b.reason}", b.state == .Listening && b.calls.is_empty() && b.pending() is .None, true)
+                if how == "acting" { assert last(b) == "!$TASK_CANCELLED" && !b.commands.all.any({ c => !c.over }) }
+                // A second press while it listens is for sending, and never starts over.
+                let serial: u64 = b.turn.serial
+                b.listen()
+                assert b.turn.serial == serial
+                // What Hex heard.
+                b.voice.clear()
+                b.mic_by = 0
+                send(mut b, "go left")
+                std.r#test.assert_eq("$how: answered", until(mut b, .Done), true)
+                assert b.talk.id == talk && b.session.len() == 1
+                let said: str = std.text.join(b.talk.messages.filter({ m => m.role == .User }).map { m => m.text.clone() }, "|")
+                std.r#test.assert_eq(how, said, "do it|go left")
+                // The next request is no interruption.
+                b.ask("more")
+                assert b.turn.instead_of == "" && b.turn.prompt != "" && !b.turn.prompt.contains("interrupted")
+                b.close()
+            }
+        }
+    }
+}
+
+test "a task goes on when nobody could be heard" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-deaf")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Env.Overlay(with_hex(dir, "{}")?) } {
+            let b: Brain = brain("sleep 5", .Yolo)?
+            ready(mut b)
+            b.listen()
+            assert b.state == .Thinking && b.turn.request == "do it" && b.voice.is_empty()
+            b.close()
+        }
+    }
+}
+
+test "talking silences the step that is being read" {
+    if !std.os.linux() { return }
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-steer-aloud")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p: std.sys.EnvPatch = bfazai.speech.alone(dir)?
+        provide { std.sys.Env.Overlay(p) } {
+            let _ = with_hex(dir, "{\"port\":1,\"token\":\"t\"}")?
+            let f: bfazai.speech.Fake = bfazai.speech.fake(dir)?
+            f.length = 60_000
+            let b: Brain = brain("sleep 5", .Yolo)?
+            b.settings.speak_steps = true
+            b.settings.speak_engine = "system"
+            b.aloud.settings(b.settings, std.sys.Clock.now())
+            ready(mut b)
+            use_tool(mut b, 1, "run_command", r#"{"command":"sleep 9"}"#)?
+            assert beside(mut b, mut f, { x, y => x.state == .Acting && y.playing >= 0 })
+            b.listen()
+            // The microphone isn't open while the voice can still be heard.
+            assert b.state == .Listening && b.voice.is_empty()
+            assert beside(mut b, mut f, { x, _ => x.aloud.silent() || !x.voice.is_empty() }) && b.aloud.silent()
+            b.close()
+            assert beside(mut b, mut f, { x, _ => x.aloud.idle() })
+            f.close()
+        }
+    }
+}
+
 test "the status says the settings in force" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("sleep 5", .Everything)?
