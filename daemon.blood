@@ -28,7 +28,7 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
         "ctl.talk" => error = talk(mut b, text(r.params, "Action")),
         "ctl.ask" => {
             let t: str = text(r.params, "Text").trim()
-            if t == "" { error = "ask: empty text" } else if b.state().busy() { error = "ask: a turn is running (bfazai ctl cancel stops it)" } else { b.ask(t) }
+            if t == "" { error = "ask: empty text" } else if b.state().busy() { error = "ask: a turn is running (bfazai ctl cancel stops it)" } else { b.ask_by(t, .Program) }
         },
         "ctl.type" => error = compose(mut b),
         "ctl.cancel" => b.cancel(),

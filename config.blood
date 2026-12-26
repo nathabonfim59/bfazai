@@ -34,6 +34,8 @@ pub struct Settings {
     pub speak_replies: bool = false
     /// Reads the capsule's steps aloud.
     pub speak_steps: bool = false
+    /// Reads aloud what plugins with that permission say, such as reminders.
+    pub speak_plugins: bool = false
     /// What speaks: "local", "system", or "" when none is chosen yet.
     pub speak_engine: str = ""
     /// The engine's own names of its voices; "" is its default one.
@@ -101,6 +103,7 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.talk_shortcut = text(v, "talk_shortcut", s.talk_shortcut)?
     s.type_shortcut = text(v, "type_shortcut", s.type_shortcut)?
     s.speak_steps = flag(v, "speak_steps", s.speak_steps)?
+    s.speak_plugins = flag(v, "speak_plugins", s.speak_plugins)?
     s.speak_engine = text(v, "speak_engine", s.speak_engine)?
     s.speak_voice_en = text(v, "speak_voice_en", s.speak_voice_en)?
     s.speak_voice_pt = text(v, "speak_voice_pt", s.speak_voice_pt)?
@@ -167,6 +170,7 @@ pub fn show(s: Settings) -> str {
     o.text("hud_edge", s.hud_edge)
     o.flag("speak_replies", s.speak_replies)
     o.flag("speak_steps", s.speak_steps)
+    o.flag("speak_plugins", s.speak_plugins)
     o.text("speak_engine", s.speak_engine)
     o.text("speak_voice_en", s.speak_voice_en)
     o.text("speak_voice_pt", s.speak_voice_pt)

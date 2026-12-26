@@ -14,6 +14,10 @@ const REST_AFTER: u64 = 30_000 * MS
 /// Ends a line whose engine hangs. The longest line takes about 30 s at half speed.
 const SPEAK_LIMIT: u64 = 60_000 * MS
 
+/// What plugins say waits this long for the microphone or another line, and so many at a time.
+const MESSAGE_FRESH: u64 = 120_000 * MS
+const MESSAGES_MOST: u64 = 4
+
 const NOT_CHOSEN: str = "Nothing is spoken because no voice engine is chosen. Choose one in Settings"
 const STOPPED_WORKING: str = "the voice engine stopped working"
 
@@ -53,6 +57,8 @@ pub struct Speaker {
     filter: Filter
     set: bfazai.config.Settings
     pace: Pace = Pace {}
+    /// What plugins say, and since when it waits.
+    messages: Vec<(Line, u64)> = []
     playing: Playing = Playing {}
     /// The engine in use.
     kind: Kind = .None
@@ -91,11 +97,11 @@ pub struct Speaker {
 pub fn speaker(set: bfazai.config.Settings) -> Speaker { Speaker { filter: filter(), set: set.clone() } }
 
 /// Whether anything is to be spoken at all.
-pub fn on(s: bfazai.config.Settings) -> bool { s.speak_steps || s.speak_replies }
+pub fn on(s: bfazai.config.Settings) -> bool { s.speak_steps || s.speak_replies || s.speak_plugins }
 
 fn listening(s: bfazai.State) -> bool { s == .Listening || s == .Transcribing }
 
-/// The engine the settings ask for; none while both switches are off.
+/// The engine the settings ask for; none while every switch is off.
 fn Speaker.wanted(s: Speaker) -> Kind { if on(s.set) { kind(s.set.speak_engine) } else { .None } }
 
 /// Whether nothing may be spoken now.
@@ -139,7 +145,9 @@ pub fn Speaker.settings(mut s: Speaker, set: bfazai.config.Settings, now: u64) {
     let before: Kind = s.wanted()
     let steps: bool = s.set.speak_steps && !set.speak_steps
     let replies: bool = s.set.speak_replies && !set.speak_replies
+    let messages: bool = s.set.speak_plugins && !set.speak_plugins
     s.set = set.clone()
+    if messages { s.messages = [] }
     if s.wanted() != before {
         s.hush(now)
         // Another engine, or a new yes to this one: earlier trouble says nothing about it.
@@ -149,7 +157,7 @@ pub fn Speaker.settings(mut s: Speaker, set: bfazai.config.Settings, now: u64) {
         s.muted = false
         s.failing = false
         s.check = true
-    } else if steps || replies { s.hush(now) }
+    } else if steps || replies || messages { s.hush(now) }
 }
 
 /// Takes one piece of the brain's news. `turn` is the number of the turn it belongs to.
@@ -204,8 +212,34 @@ fn Speaker.enter(mut s: Speaker, state: bfazai.State, turn: u64, now: u64) {
             s.check = true
         }
     } else { s.rest_at = now + REST_AFTER }
-    if listening(state) || state == .Paused || state == .Idle { s.hush(now) }
+    if listening(state) || state == .Paused { s.hush(now) }
+    if state == .Idle {
+        s.pace.clear()
+        if s.playing.line.sort != .Message { s.halt(now) }
+    }
 }
+
+/// Why something a plugin says would not be heard, or "".
+pub fn Speaker.deaf(s: Speaker) -> str { if s.set.speak_plugins { s.problem() } else { "reading reminders and plugins aloud is off in the settings, under Voice" } }
+
+/// Takes something a plugin says. It is read once nothing else is and nobody is being listened to, through
+/// the same filter as an answer. `lang` is "en", "pt" or "" to find out.
+pub fn Speaker.say(mut s: Speaker, said: str, lang: str, now: u64) {
+    if !s.set.speak_plugins || s.set.speak_engine == "" || s.messages.len() >= MESSAGES_MOST { return }
+    let text: str = s.filter.reply(said)
+    let l: str = if lang == "" { guess(text, s.set.language) } else { lang.clone() }
+    if text == "" || l == "" { return }
+    s.messages.push((Line { sort: .Message, text, lang: l }, now))
+    if s.state.busy() { return }
+    // It starts afresh as a turn does.
+    s.restarted = false
+    s.muted = false
+    s.check = true
+    s.rest_at = std.num.max(s.rest_at, now + REST_AFTER)
+}
+
+/// Whether one of them can be read now.
+fn Speaker.may_say(s: Speaker) -> bool { !s.messages.is_empty() && !s.blocked() && s.pace.due() == 0 }
 
 fn Speaker.offer(mut s: Speaker, l: Line, now: u64) {
     if s.blocked() || l.sort == .Nothing { return }
@@ -244,7 +278,7 @@ pub fn Speaker.due(s: Speaker) -> u64 {
     if s.kind != s.wanted() || s.fresh { return 1 }
     if s.checking { return 0 }
     if s.check { return 1 }
-    let line: u64 = s.pace.due()
+    let line: u64 = if s.may_say() { 1 } else { s.pace.due() }
     let rest: u64 = if s.loaded { s.rest_at } else { 0 }
     if line == 0 { rest } else if rest == 0 { line } else { std.num.min(line, rest) }
 }
@@ -283,6 +317,10 @@ pub fn Speaker.next(mut s: Speaker, now: u64) -> Want {
             s.checking = true
             return .Check
         }
+    }
+    if s.may_say() {
+        let m: (Line, u64) = s.messages.remove(0) ?? (Line {}, 0)
+        if now - m.1 < MESSAGE_FRESH { let _ = s.pace.offer(now, m.0) }
     }
     if s.pace.next(now) is .Some(l) {
         if s.blocked() || s.muted || s.status != "" || s.kind == .None {

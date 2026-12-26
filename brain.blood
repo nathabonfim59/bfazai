@@ -23,11 +23,33 @@ const BAD_ID: str = "tool request id is missing or malformed"
 const STALE_ID: str = "tool request is stale or was already used"
 const HELD: str = "Couldn't release keys or buttons bfazai may hold; it won't act until that works"
 
+/// Something that was put off may only be opened, never typed, clicked or run: nobody asked for it just now.
+const WAKE_TOOLS: [str; 3] = ["open_url", "open_file", "launch_app"]
+const NOT_ASKED: str = "This needs the user's yes, and nobody asked for it just now; the action was not performed."
+/// How long the hand that pressed a plugin's button may still move the mouse.
+const AFTER_PRESS: u64 = 1_000_000_000
+
 @derive(Copy, Eq)
 enum Phase { None, Voice, Agent }
 
+/// Who a request comes from. Only the user's own words may stand for a yes of theirs.
+@derive(Copy, Eq)
+pub enum By {
+    User
+    /// fazai.ask, which a page the agent wrote can reach too.
+    Plugin
+    /// `bfazai ctl ask`.
+    Program
+}
+
+fn By.name(b: By) -> str { match b { .User => "user", .Plugin => "plugin", .Program => "program" } }
+
 struct Turn {
     phase: Phase = .None
+    by: By = .User
+    /// It opens what a plugin put off, see fazai.wake; `wake` is the plugin's name for it.
+    woken: bool = false
+    wake: str = ""
     /// Never reused, unlike the turn's number in its conversation.
     serial: u64 = 0
     request: str = ""
@@ -35,6 +57,8 @@ struct Turn {
     /// Step ids given out, and steps that ran.
     seq: u64 = 0
     steps: u64 = 0
+    /// It did more than open something.
+    acted: bool = false
     paused: bool = false
     /// Resumed, waiting for Claude to stop what it was doing.
     resuming: bool = false
@@ -180,6 +204,9 @@ pub struct Brain {
     sends: Vec<(u64, Caller)> = []
     /// The question about plugins.json.
     outside: Option<(u64, bfazai.plugin.Outside)> = .None
+    /// What plugins asked for with fazai.wake, and when the user's hands were last seen.
+    wakes: Vec<Wake> = []
+    hand: u64 = 0
     next_outside: u64 = 0
     /// What the user copies from the capsule.
     clip: bfazai.clip.Clip
@@ -280,7 +307,8 @@ fn end_step(mut b: Brain, step: bfazai.Step, status: bfazai.Status, error: str) 
     s.error = error.clone()
     s.end = wall()
     if s.start == 0 { s.start = s.end }
-    add_message(mut b, .Step, "", .Some(s.clone()))
+    // The user's conversation is theirs.
+    if !b.turn.woken { add_message(mut b, .Step, "", .Some(s.clone())) }
     tell(mut b, .Finished(s))
 }
 
@@ -315,7 +343,7 @@ fn refresh_health(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     b.health = h.clone()
     tell(mut b, .Health(h.clone()))
     if !lost || b.turn.phase != .Agent { return }
-    if !b.settings.need_takeover {
+    if !b.settings.need_takeover && !b.turn.woken {
         b.notice("${h.takeover}; takeover isn't required in Settings, so bfazai keeps going.")
         return
     }
@@ -351,6 +379,7 @@ fn stop_acting(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
 /// The user did something with their own hands.
 fn touched(mut b: Brain, t: bfazai.takeover.Touch) needs { bfazai.sys.Sys, std.sys.Host } {
     let now: u64 = std.sys.Clock.now()
+    b.hand = now
     if t == .Key { b.hud.by_hand(now) }
     if t == .Click { b.hud.clicked() }
     if t == .Escape {
@@ -365,6 +394,8 @@ fn touched(mut b: Brain, t: bfazai.takeover.Touch) needs { bfazai.sys.Sys, std.s
         _ => "You moved the mouse",
     }
     if b.turn.local != 0 && (b.state == .Thinking || b.state == .Acting) {
+        // Nothing it does so soon uses the mouse, and the hand still moves from the press.
+        if t == .Motion && b.turn.by == .Plugin && !b.turn.woken && !b.turn.acted && now < b.turn.start + AFTER_PRESS { return }
         // Nothing could go on with it later.
         stop_turn(mut b, how)
         b.notice("$how, so bfazai stopped")
@@ -386,6 +417,8 @@ fn pause(mut b: Brain, why: str) needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// Pauses a turn on request, as a takeover does.
 pub fn Brain.hold(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    // A phrase can't go on later, and going on would hand it to the agent.
+    if b.turn.local != 0 { return stop_turn(mut b, "Stopped from the tray") }
     if b.state == .Thinking || b.state == .Acting { pause(mut b, "Paused from the tray") }
 }
 
@@ -435,6 +468,8 @@ fn begin_turn(mut b: Brain, phase: Phase) needs { bfazai.sys.Sys, std.sys.Host }
 fn end_turn(mut b: Brain, abort: bool) needs { bfazai.sys.Sys, std.sys.Host } {
     let was: Phase = b.turn.phase
     let steps: u64 = b.turn.steps
+    let (woken, active) = (b.turn.woken, b.last_active)
+    if woken && b.turn.local != 0 { b.plugins.wake_missed(b.turn.local_key, b.turn.wake, "stopped") }
     b.miss("It was stopped before its end.")
     let waiting: Vec<u64> = b.turn.context.map { c => c.0 }
     waiting.push(b.turn.local)
@@ -457,6 +492,8 @@ fn end_turn(mut b: Brain, abort: bool) needs { bfazai.sys.Sys, std.sys.Host } {
         b.tools.reset()
     }
     if was == .Agent { b.hud.clear("") }
+    // It neither keeps the user's conversation open nor ends it.
+    if woken { b.last_active = active }
     save(mut b)
 }
 
@@ -491,11 +528,14 @@ fn stop_turn(mut b: Brain, reason: str) needs { bfazai.sys.Sys, std.sys.Host } {
     set_state(mut b, .Idle, reason)
 }
 
-/// A typed request.
-pub fn Brain.ask(mut b: Brain, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
+/// A request the user typed.
+pub fn Brain.ask(mut b: Brain, text: str) needs { bfazai.sys.Sys, std.sys.Host } { b.ask_by(text, .User) }
+
+pub fn Brain.ask_by(mut b: Brain, text: str, by: By) needs { bfazai.sys.Sys, std.sys.Host } {
     let t: str = text.trim()
     if t == "" || b.closed || b.state.busy() { return }
     begin_turn(mut b, .Agent)
+    b.turn.by = by
     send(mut b, t)
 }
 
@@ -866,7 +906,7 @@ fn blocked(mut b: Brain, acts: bool) -> str needs { std.sys.Host } {
     if !acts { return "" }
     if b.held { return NOT_RELEASED.clone() }
     if watch_problem(b) != "" {
-        if b.settings.need_takeover { return WATCH_DOWN.clone() }
+        if b.settings.need_takeover || b.turn.woken { return WATCH_DOWN.clone() }
         if !b.turn.noted {
             b.turn.noted = true
             b.notice("Takeover detection is off: bfazai won't stop if you touch the mouse or keyboard.")
@@ -877,7 +917,9 @@ fn blocked(mut b: Brain, acts: bool) -> str needs { std.sys.Host } {
 
 fn needs_approval(b: Brain, p: bfazai.tools.Prepared) -> bool {
     if p.always { return true }
-    match b.settings.approvals {
+    // While nobody is asking for anything, no setting is laxer than the default.
+    let mode: bfazai.config.Approvals = if b.turn.woken && b.settings.approvals != .Everything { .Consequential } else { b.settings.approvals }
+    match mode {
         .Yolo => false,
         .Everything => p.mandatory || p.mutates || p.consequential,
         .Consequential => p.mandatory || p.consequential,
@@ -916,11 +958,16 @@ fn admit(mut b: Brain, p: bfazai.tools.Prepared, now: u64) needs { bfazai.sys.Sy
         drop_first(mut b, no)
         return
     }
+    let ask: bool = needs_approval(b, p)
+    if ask && b.turn.woken {
+        // A question that comes up by itself could be answered by a key meant for something else.
+        drop_first(mut b, NOT_ASKED)
+        return
+    }
     b.turn.seq += 1
-    let step: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), how: p.how.clone(), note: p.note.clone(), target: p.target }
+    let step: bfazai.Step = bfazai.Step { id: "step-${if b.turn.woken { "w${b.serial}" } else { "${b.number}" }}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), how: p.how.clone(), note: p.note.clone(), target: p.target }
     b.calls[0].acts = acts
     b.calls[0].step = step.clone()
-    let ask: bool = needs_approval(b, p)
     if ask {
         let (title, risk) = if p.heading != "" { (p.heading.clone(), p.risk.clone()) } else if p.mandatory { ("Run this command?", "It runs a command on your computer") } else if p.consequential { ("Allow this action?", "It may send, delete, buy, submit or post something for you") } else { ("Allow this step?", "You asked to approve every step that changes something") }
         let a: bfazai.Approval = bfazai.Approval {
@@ -950,6 +997,7 @@ fn run(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     b.calls[0].stage = .Running
     b.calls[0].step.start = wall()
     b.turn.steps += 1
+    if !WAKE_TOOLS.any({ w => w == b.calls[0].name }) { b.turn.acted = true }
     set_state(mut b, .Acting, "")
     tell(mut b, .Started(b.calls[0].step.clone()))
 }
@@ -1116,6 +1164,7 @@ pub fn Brain.due(b: Brain) -> u64 needs { std.sys.Clock } {
     for d in b.old_voice { sooner.push(d.due()) }
     if !b.to_plugins.is_empty() || !b.events.is_empty() { sooner.push(1) }
     if b.with_plugins { sooner.push(b.next_outside) }
+    if !b.wakes.is_empty() { sooner.push(std.sys.Clock.now() + WAKE_LOOK) }
     if b.turn.prompt != "" { sooner.push(b.turn.context_until) }
     if !b.leaving.is_empty() { sooner.push(1 + b.next_health - HEALTH_EVERY) }
     if !b.calls.is_empty() {
@@ -1164,6 +1213,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
     hear_claude(mut b, now)
     finish_resume(mut b)
     b.tend_plugins(now)
+    b.tend_wakes(now)
     b.tend_views(now)
     prompt(mut b)
     b.settle_changes()

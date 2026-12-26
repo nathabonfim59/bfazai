@@ -46,6 +46,11 @@ pub fn Aloud.silent(a: Aloud) -> bool { a.speaker.silent() && !a.trial.any({ t =
 /// Why nothing is spoken although it should be, or "".
 pub fn Aloud.problem(a: Aloud) -> str { a.speaker.problem() }
 
+/// Why something a plugin says would not be heard, or "".
+pub fn Aloud.deaf(a: Aloud) -> str { a.speaker.deaf() }
+
+pub fn Aloud.say(mut a: Aloud, text: str, lang: str, now: u64) { a.speaker.say(text, lang, now) }
+
 /// What the user should be told, once.
 pub fn Aloud.notices(mut a: Aloud) -> Vec<str> { std.mem.take(mut a.speaker.notices) }
 

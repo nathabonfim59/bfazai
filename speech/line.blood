@@ -15,6 +15,8 @@ pub enum Sort {
     Urgent
     /// The end of a turn: the answer, or that it failed.
     Reply
+    /// What a plugin says, such as a reminder. It belongs to no turn.
+    Message
 }
 
 /// One thing to say.

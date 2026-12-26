@@ -834,6 +834,9 @@ pub fn Hud.at_bottom(h: Hud) -> bool { h.bottom }
 pub fn Hud.still(h: Hud) -> bool { h.motion.still }
 
 /// Whether the capsule needs the keyboard, for words or an answer.
+/// Whether the capsule is on the screen.
+pub fn Hud.showing(h: Hud) -> bool { h.on && h.view.visible() }
+
 pub fn Hud.wants_keys(h: Hud) -> bool { h.view.entry is .Some(_) || h.view.asks() && !h.aside }
 
 /// All keys while something is being typed or a question waits, none otherwise.

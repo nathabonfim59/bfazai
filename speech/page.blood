@@ -45,6 +45,7 @@ const VOICE_EN: u64 = 15
 const VOICE_PT: u64 = 16
 const SPEED: u64 = 17
 const VOLUME: u64 = 18
+const SPEAK_PLUGINS: u64 = 19
 const ENGINES: [str; 2] = ["local", "system"]
 const LANGS: [str; 2] = ["en", "pt"]
 const SPEEDS: [u64; 4] = [75, 100, 125, 150]
@@ -75,6 +76,7 @@ fn voice_fields(p: Pages) -> Vec<Field> {
         p.voice_field(1),
         Field { title: "Speed", hint: "", icon: bfazai.icons.EFFORT, options: ["Slow", "Normal", "Fast", "Faster"], at: SPEEDS.to_vec().find_index({ x => x == speed }) ?? 4, other: "$speed%" },
         Field { title: "Volume", hint: "", icon: bfazai.icons.SPEAKER, options: ["40%", "60%", "80%", "100%"], at: VOLUMES.to_vec().find_index({ x => x == volume }) ?? 4, other: "$volume%" },
+        Field { title: "Read reminders and plugins aloud", hint: "What a plugin with that permission says, such as a reminder when it is due.", icon: bfazai.icons.SPEAKER, options: ["On", "Off"], at: yes(s.speak_plugins), flag: true },
     ]
 }
 
@@ -109,6 +111,7 @@ fn Pages.set_voice(mut p: Pages, field: u64, at: u64) {
         4 => p.settings.speak_voice_pt = p.voice_id(1, at),
         5 => if at < 4 { p.settings.speak_speed = SPEEDS[at] },
         6 => if at < 4 { p.settings.speak_volume = VOLUMES[at] },
+        7 => p.settings.speak_plugins = at == 0,
         _ => {},
     }
 }
@@ -252,13 +255,13 @@ fn capital(s: str) -> str {
     "${std.text.ascii_upper_str(first)}$rest"
 }
 
-/// The rows of the group. While nothing is read aloud there are only the two switches.
+/// The rows of the group. While nothing is read aloud there are only the switches.
 fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f64) -> Vec<Line> {
     let v: Panel = p.voice.clone()
     let s: bfazai.config.Settings = p.settings.clone()
     let all: Vec<Field> = fields(p)
     let rows: Vec<Line> = []
-    let shown: Vec<u64> = if bfazai.speech.on(s) { [SPEAK_STEPS, SPEAK_REPLIES, ENGINE] } else { [SPEAK_STEPS, SPEAK_REPLIES] }
+    let shown: Vec<u64> = if bfazai.speech.on(s) { [SPEAK_STEPS, SPEAK_REPLIES, SPEAK_PLUGINS, ENGINE] } else { [SPEAK_STEPS, SPEAK_REPLIES, SPEAK_PLUGINS] }
     for i in shown {
         let f: Field = all[i].clone()
         rows.push(Line { icon: f.icon.clone(), tone: k.icon, title: f.title.clone(), hint: f.hint.clone(), hint_tone: k.muted, control: p.control_of(t, i, f, w) })

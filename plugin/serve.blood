@@ -5,6 +5,7 @@ namespace bfazai.plugin
 const LOAD_TIME: u64 = 5 * SECOND
 const CONTEXT_TIME: u64 = SECOND
 const EVENT_TIME: u64 = 10 * SECOND
+const WAKE_TIME: u64 = 30 * SECOND
 const MATCH_TIME: u64 = SECOND
 const PURE_TIME: u64 = 2 * SECOND
 const ERROR_MOST: u64 = 2000
@@ -20,6 +21,7 @@ struct Entering {
     a: lua.Value = .Nil
     marks: Vec<Mark> = []
     b: lua.Value = .Nil
+    c: lua.Value = .Nil
     may_ask: bool = false
     page: bool = false
 }
@@ -150,7 +152,7 @@ fn enter(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, move 
         r.logged = 0
         r.files.refused = false
     })
-    let out: Result<lua.Value, lua.Error> = provide { Api(room) } { try vm.call_with_host("_enter", [lua.Value.from_str(c.what), c.index.clone(), c.a.clone(), marks_value(c.marks), c.b.clone()]) }
+    let out: Result<lua.Value, lua.Error> = provide { Api(room) } { try vm.call_with_host("_enter", [lua.Value.from_str(c.what), c.index.clone(), c.a.clone(), marks_value(c.marks), c.b.clone(), c.c.clone()]) }
     let halted: str = std.sync.Shared.with_mutex<Room, str>(room, { mut r =>
         let why: str = r.halted(std.sys.Clock.now())
         r.now_call = 0
@@ -245,6 +247,11 @@ fn work(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, job: s
                 if out.len() > MESSAGE_MOST { fail No { msg: "the answer is larger than ${MESSAGE_MOST / 1048576} MB" } }
                 "\"text\":${json_text(std.sync.Shared.with_mutex<Room, str>(room, { mut r => r.scrub(out) }))}"
             },
+            "wake" => {
+                let fields: lua.Value = .Table([entry("id", lua.Value.from_str(text_of(job, "id")))])
+                let _ = enter(mut vm, room, Entering { what: "on", mode: .Wake, time: WAKE_TIME, n, index: lua.Value.from_str("wake"), a: fields, b: .Num(1.0) })?
+                "\"text\":\"\""
+            },
             "sync" => "\"text\":\"\"",
             _ => return,
         }
@@ -323,7 +330,7 @@ fn run_phrase(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, 
     let captures: lua.Value = .Table([])
     let marks: Vec<Mark> = []
     if job.get_view("captures") is .Some(c) { captures = to_lua(c, mut marks)? }
-    let got: lua.Value = enter(mut vm, room, Entering { what: "phrase", mode: .Phrase, n: number_in(job, "n").to_u64(), index: .Num(index.to_f64()), a: captures, b: lua.Value.from_str(text_of(job, "text")) })?
+    let got: lua.Value = enter(mut vm, room, Entering { what: "phrase", mode: .Phrase, n: number_in(job, "n").to_u64(), index: .Num(index.to_f64()), a: captures, b: lua.Value.from_str(text_of(job, "text")), c: lua.Value.from_str(text_of(job, "by")) })?
     let ask: str = ""
     let say: str = ""
     if got is .Table(_) {

@@ -23,7 +23,7 @@ test "a tool that is wrong says what" {
         ("{}", "name must be"), ("{ name = 'x', run = 1, description = 'd' }", "run must be a function, not a number"), ("{ name = 'x', description = 'd' }", "run is missing"),
         ("{ name = 'x', run = function() end }", "description is missing"), ("{ name = 'x', run = function() end, description = 'd', titel = 'a' }", "no option \"titel\""),
         ("{ name = 'x', run = function() end, description = 'd', approval = 'always' }", "detail is required"), ("{ name = 'x', run = function() end, description = 'd', params = { a = {} } }", "type is missing"),
-        ("{ name = 'x', run = function() end, description = 'd', params = { a = { type = 'number', choices = { 'a' } } } }", "only a string"), ("{ name = 'x', run = function() end, description = 'd', approval = 'maybe', detail = function() end }", "one of always, consequential, never"),
+        ("{ name = 'x', run = function() end, description = 'd', params = { a = { type = 'number', choices = { 'a' } } } }", "only a string"), ("{ name = 'x', run = function() end, description = 'd', approval = 'maybe', detail = function() end }", "one of always, lasting, consequential, never"),
     ] { if !tool_says(c.0)?.contains(c.1) { std.test.assert_eq(c.0, tool_says(c.0)?, c.1) } }
 }
 

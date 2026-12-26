@@ -158,7 +158,7 @@ pub struct Tool {
     pub params: Vec<Param> = []
     pub title: str = ""
     pub title_fn: bool = false
-    /// never, consequential or always.
+    /// never, consequential, always, or lasting: always, and in Yolo mode too.
     pub approval: str
     pub detail_fn: bool = false
     /// Listed only while HTML pages can be shown.
@@ -186,7 +186,7 @@ pub fn tool_of(id: str, t: lua.Value) -> Tool fails { No } {
     if d.description == "" || std.text.char_count(d.description) > DESCRIPTION_MOST { f.no("description is missing or longer than $DESCRIPTION_MOST characters") }
     let title: lua.Value = f.get(t, "title")
     if title is .Function { d.title_fn = true } else if !title.is_nil() { d.title = text_in(title) ?? { f.no("title must be text or a function, not ${kind_name(title)}"); "" } }
-    d.approval = f.one_of(t, "approval", "never", ["always", "consequential", "never"])
+    d.approval = f.one_of(t, "approval", "never", ["always", "lasting", "consequential", "never"])
     d.needs_html = f.one_of(t, "needs", "", ["html"]) == "html"
     d.detail_fn = f.function(t, "detail")
     if !f.function(t, "run") { f.no("run is missing") }

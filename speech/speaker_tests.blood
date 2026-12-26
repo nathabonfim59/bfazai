@@ -401,3 +401,61 @@ test "the engine rests half a minute after the turn" {
     r.after(3_600_000)
     assert r.rests == 1
 }
+
+fn hearing() -> bfazai.config.Settings { bfazai.config.Settings { speak_plugins: true, speak_engine: "system" } }
+
+test "what a plugin says is read by its own switch, without a turn" {
+    let r: Rig = rig(hearing())
+    r.after(100)
+    r.sp.say("Reminder: call Ana.", "en", r.now)
+    r.sp.say("Lembrete: pão.", "pt", r.now)
+    r.after(3000)
+    std.test.assert_eq("read", r.texts(), "Reminder: call Ana.|Lembrete: pão.")
+    assert r.said[1].lang == "pt"
+    // The engine rests afterwards.
+    r.after(31_000)
+    assert r.rests == 1
+    // The steps and answers have switches of their own.
+    r.new_turn()
+    r.click("Send")
+    r.after(1000)
+    assert r.said.len() == 2
+    let off: Rig = rig(spoken_settings())
+    off.sp.say("Reminder: call Ana.", "en", off.now)
+    off.after(1000)
+    assert off.said.is_empty() && off.sp.deaf().contains("off in the settings") && r.sp.deaf() == ""
+    assert rig(bfazai.config.Settings { speak_plugins: true }).sp.deaf() == NOT_CHOSEN
+}
+
+test "what a plugin says waits for the microphone, goes stale, and is left out when private" {
+    let r: Rig = rig(hearing())
+    r.after(100)
+    r.to(.Listening)
+    r.sp.say("Reminder: call Ana.", "en", r.now)
+    r.after(5000)
+    assert r.said.is_empty()
+    // The end of a turn doesn't cut it off either, which a step would be.
+    r.to(.Thinking)
+    r.to(.Done)
+    r.after(100)
+    assert r.audible()
+    r.to(.Idle)
+    r.after(1000)
+    std.test.assert_eq("after it", r.texts(), "Reminder: call Ana.")
+    r.to(.Listening)
+    r.sp.say("Reminder: call Ben.", "en", r.now)
+    r.after(121_000)
+    r.to(.Idle)
+    r.after(1000)
+    r.sp.say("The password is hunter2.", "en", r.now)
+    r.after(1000)
+    assert r.said.len() == 1
+    // Talking silences one that is being read.
+    r.length = 5_000_000_000
+    r.sp.say("Reminder: call Eva.", "en", r.now)
+    r.after(500)
+    assert r.audible()
+    r.to(.Listening)
+    r.after(500)
+    assert !r.audible()
+}

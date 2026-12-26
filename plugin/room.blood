@@ -2,8 +2,8 @@
 /// asks for, which the daemon must never do, and ending the process ends the plugin. The daemon and it
 /// talk in lines of JSON over stdin and stdout:
 ///
-///     daemon  load, tool, prepare, phrase, context, event, message, access, settings, view, html, answer, cancel
-///     plugin  loaded, failed, phrases, done, log, call, allow, show, close, post, ask, notify
+///     daemon  load, tool, prepare, phrase, wake, context, event, message, access, settings, view, html, answer, cancel
+///     plugin  loaded, failed, phrases, done, log, call, allow, show, close, post, ask, notify, speech, wake
 ///
 /// Files, programs and requests are the process's own work, under the permissions the daemon gave it.
 namespace bfazai.plugin
@@ -23,13 +23,14 @@ const ASK_MOST: u64 = 8192
 const MESSAGE_MOST: u64 = 1024 * 1024
 const TITLE_MOST: u64 = 120
 const DETAIL_MOST: u64 = 8000
-const EVENTS: [str; 8] = ["turn_started", "turn_done", "turn_failed", "step_done", "message", "view", "html_changed", "settings"]
+const EVENTS: [str; 10] = ["turn_started", "turn_done", "turn_failed", "step_done", "message", "view", "html_changed", "settings", "wake", "wake_missed"]
+const WAKE_MOST: u64 = 200
 const SECOND: u64 = 1_000_000_000
 
 /// What the plugin's functions are called with, less "fazai.".
-const NAMES: [str; 40] = [
+const NAMES: [str; 42] = [
     "about", "tool", "phrase", "context", "guidance", "on", "every", "call", "allow", "tool_name", "language", "run", "which", "http", "secret", "read", "write", "edit",
-    "list", "stat", "exists", "remove", "show", "close", "view", "html", "post", "ask", "notify", "sleep", "log", "store_get", "store_set", "store_keys", "settings_get",
+    "list", "stat", "exists", "remove", "show", "close", "view", "html", "post", "ask", "notify", "speech", "wake", "sleep", "log", "store_get", "store_set", "store_keys", "settings_get",
     "json_encode", "json_decode", "time", "date", "clock",
 ]
 
@@ -42,6 +43,8 @@ enum Mode {
     Phrase
     Context
     Event
+    /// What fazai.wake asked for: nobody is watching, so it may only open things.
+    Wake
     /// title, detail and match: nothing may happen before the user said yes.
     Pure
 }
@@ -220,12 +223,12 @@ fn Room.serve_call(mut r: Room, name: str, args: [lua.Value]) -> Vec<lua.Value> 
 }
 
 fn Room.allowed(r: Room, name: str, full: str) fails { No } {
-    let place: str = match r.mode { .Load => "while the plugin loads", .Context => "in fazai.context", .Event => "in an event", _ => "here" }
+    let place: str = match r.mode { .Load => "while the plugin loads", .Context => "in fazai.context", .Event | .Wake => "in an event", _ => "here" }
     match name {
         "tool" | "phrase" | "context" | "guidance" | "on" => if r.mode != .Load { fail No { msg: "it can only be used while main.lua loads" } },
-        "every" | "call" | "allow" | "run" | "http" | "write" | "edit" | "remove" | "show" | "close" | "post" | "ask" | "notify" | "sleep" | "store_set" => {
+        "every" | "call" | "allow" | "run" | "http" | "write" | "edit" | "remove" | "show" | "close" | "post" | "ask" | "notify" | "wake" | "sleep" | "store_set" => {
             if r.mode == .Pure { fail No { msg: "it can't be used in title, detail or match" } }
-            if (name == "run" || name == "http") && (r.mode == .Load || r.mode == .Context) || (name == "call" || name == "allow") && r.mode != .Tool && r.mode != .Phrase { fail No { msg: "it can't be used $place" } }
+            if (name == "run" || name == "http") && (r.mode == .Load || r.mode == .Context) || (name == "call" || name == "allow") && r.mode != .Tool && r.mode != .Phrase && !(name == "call" && r.mode == .Wake) || name == "wake" && (r.mode == .Load || r.mode == .Context) { fail No { msg: "it can't be used $place" } }
         },
         _ => {},
     }
@@ -315,10 +318,10 @@ fn Room.perform(mut r: Room, name: str, args: [lua.Value]) -> Vec<lua.Value> nee
         "on" => {
             let event: str = arg_text(args, 0)?
             if !(arg(args, 1) is .Function) { fail No { msg: "argument 2 must be a function" } }
-            if !has(EVENTS, event) { fail No { msg: "there is no event ${bfazai.quote(cut(event, 40))}; there are turn_started, turn_done, turn_failed, step_done, message, view, html_changed, settings" } }
+            if !has(EVENTS, event) { fail No { msg: "there is no event ${bfazai.quote(cut(event, 40))}; there are ${std.text.join(EVENTS.to_vec().map { e => e.clone() }, ", ")}" } }
             for h in mut r.handlers {
                 if h.0 != event { continue }
-                if event == "message" { fail No { msg: "only one function can answer messages" } }
+                if event == "message" || event == "wake" { fail No { msg: "only one function can handle $event" } }
                 if h.1 >= HANDLERS_MOST { fail No { msg: "more than $HANDLERS_MOST functions for $event" } }
                 h.1 += 1
                 return []
@@ -447,12 +450,35 @@ fn Room.perform(mut r: Room, name: str, args: [lua.Value]) -> Vec<lua.Value> nee
         },
         "notify" => {
             let s: str = bfazai.clip(clean_line(r.scrub(arg_text(args, 0)?), 100_000), 200)
+            let f: Fields = Fields { what: "options" }
+            let o: lua.Value = arg(args, 1)
+            let (speak, lang) = if o.is_nil() { (false, "") } else {
+                let _ = arg_table(args, 1)?
+                let speak: bool = f.flag(o, "speak")
+                let lang: str = f.one_of(o, "language", "", ["en", "pt"])
+                f.done(o)?
+                (speak, lang)
+            }
+            if speak && !r.manifest.permissions.speak { fail denied("permissions.speak is not set") }
             let now: u64 = std.sys.Clock.now()
             r.notified.retain { t => now - t < 10 * SECOND }
             if s != "" && !r.dry && r.notified.len() < 20 {
                 r.notified.push(now)
-                r.send("{\"op\":\"notify\",\"text\":${json_text(s)}}")
+                r.send("{\"op\":\"notify\",\"text\":${json_text(s)},\"speak\":$speak,\"language\":\"$lang\"}")
             }
+            []
+        },
+        "speech" => {
+            if !r.manifest.permissions.speak { fail denied("permissions.speak is not set") }
+            let why: str = if r.dry { "the plugin is only being checked" } else { text_of(r.request("{\"op\":\"speech\"}")?, "why") }
+            if why == "" { [.Bool(true)] } else { [.Bool(false), lua.Value.from_str(why)] }
+        },
+        "wake" => {
+            let id: str = arg_text(args, 0)?
+            if !r.manifest.permissions.wake { fail denied("permissions.wake is not set") }
+            if !r.handlers.any({ h => h.0 == "wake" }) { fail No { msg: "there is no fazai.on(\"wake\", …) to run" } }
+            if id == "" || id.len() > WAKE_MOST || !plain(id) { fail No { msg: "the id must be 1 to $WAKE_MOST characters of text" } }
+            if !r.dry { r.send("{\"op\":\"wake\",\"id\":${json_text(id)}}") }
             []
         },
         "sleep" => {
