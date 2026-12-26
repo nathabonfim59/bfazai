@@ -1,0 +1,108 @@
+namespace bfazai.brain
+
+fn asked(title: str) -> Question { Question { title: title.clone(), detail: "It lasts." } }
+
+/// A brain with a turn whose command runs, and the origin of what that command asks.
+fn with_command(mut b: Brain) -> bfazai.origin.Origin needs { bfazai.sys.Sys, std.sys.Host } {
+    ready(mut b)
+    b.commands.begin("m1", "A command")
+    bfazai.origin.Origin { ours: true, command: "m1" }
+}
+
+fn beat(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } { b.tick(std.sys.Clock.now()) }
+
+test "a question is asked in yolo mode, one at a time, and answers once" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        let one: u64 = b.question(asked("One?"))
+        let two: u64 = b.question(asked("Two?"))
+        assert b.said(one) is .None
+        beat(mut b)
+        assert b.state == .Waiting && b.pending() is .Some(a) && a.title == "One?"
+        // A request can't slip in between.
+        b.ask("something")
+        assert b.turn.phase == .None
+        assert b.decide(true)
+        assert b.said(one) == .Some(.Yes) && b.said(one) is .None
+        assert b.state == .Idle
+        beat(mut b)
+        assert b.pending() is .Some(c) && c.title == "Two?" && b.decide(false)
+        assert b.said(two) == .Some(.No)
+        assert !b.decide(true)
+        b.close()
+    }
+}
+
+test "no answer in time, or Esc, is neither a yes nor a no" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        let one: u64 = b.question(asked("One?"))
+        beat(mut b)
+        b.tick(std.sys.Clock.now() + APPROVAL_TIME)
+        assert b.said(one) == .Some(.Late) && b.state == .Idle
+        let two: u64 = b.question(asked("Two?"))
+        beat(mut b)
+        touched(mut b, .Escape)
+        assert b.said(two) == .Some(.Late) && b.state == .Idle
+        b.close()
+        assert b.said(b.question(asked("Three?"))) == .Some(.Unasked)
+    }
+}
+
+test "a command's question says so and ends with the command" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        let from: bfazai.origin.Origin = with_command(mut b)
+        let q: Question = Question { title: "Turn it on?", detail: "It lasts.", risk: "It stays on", from, conn: 7 }
+        let one: u64 = b.question(q)
+        beat(mut b)
+        assert b.pending() is .Some(a) && a.risk == "A command asked for this, not you. It stays on"
+        assert b.asking_for("m1") && !b.asking_for("m2")
+        b.commands.end("m1")
+        beat(mut b)
+        assert b.said(one) == .Some(.Unasked) && b.state == .Thinking
+        // Nobody can be asked any more, nor for a command that isn't known.
+        assert b.said(b.question(q)) == .Some(.Unasked)
+        q.from.command = ""
+        assert b.said(b.question(q)) == .Some(.Unasked)
+        b.close()
+    }
+}
+
+test "a question goes when its asker hangs up or its turn is cancelled" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        let from: bfazai.origin.Origin = with_command(mut b)
+        let q: Question = Question { title: "Turn it on?", detail: "It lasts.", from, conn: 7 }
+        let one: u64 = b.question(q)
+        beat(mut b)
+        b.hung_up(8)
+        assert b.said(one) is .None
+        b.hung_up(7)
+        assert b.said(one) == .Some(.Unasked) && b.pending() is .None
+        let two: u64 = b.question(q)
+        beat(mut b)
+        b.cancel()
+        assert b.said(two) == .Some(.Late) && b.state == .Idle
+        b.close()
+    }
+}
+
+test "no call starts while a question is up, and one of bfazai's own outlives the turn" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Yolo)?
+        ready(mut b)
+        let one: u64 = b.question(asked("One?"))
+        beat(mut b)
+        assert b.state == .Waiting
+        use_tool(mut b, 1, "wait", "{\"seconds\":0.1}")?
+        beat(mut b)
+        assert last(b) == "nothing" && b.calls[0].stage == .New
+        done(mut b)
+        assert b.state == .Done
+        beat(mut b)
+        assert b.state == .Waiting && b.said(one) is .None && b.decide(true)
+        assert b.said(one) == .Some(.Yes)
+        b.close()
+    }
+}
