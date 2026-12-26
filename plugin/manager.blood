@@ -84,6 +84,8 @@ pub struct Plugins {
     leaving: Vec<(bfazai.sys.Child, u64)> = []
     running: i32 = -1
     next_look: u64 = 0
+    /// What the user was asked about last, see `Plugins.outside`.
+    asked: Option<Held> = .None
     /// Started and over marks, for whoever keeps `bfazai.origin.Commands`: mark, name, pid (0: over).
     pub marks: Vec<(str, str, i32)> = []
 }
@@ -155,6 +157,7 @@ pub fn Plugins.open(mut p: Plugins, running: bool) needs { bfazai.sys.Sys, std.s
             return
         } }
         p.disk.recover()
+        p.begin() catch { No { msg, .. } => p.trouble = msg }
     }
     let st: State = try { p.disk.compare()?.st } catch { No { msg, .. } => {
         p.trouble = msg

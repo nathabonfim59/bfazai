@@ -1,0 +1,130 @@
+/// What happens when plugins.json gives plugins more than bfazai knows the user agreed to: the rest doesn't
+/// count, and they are asked once. See `guard`.
+namespace bfazai.plugin
+
+pub struct Outside {
+    held: Held
+    pub title: str
+    pub detail: str
+    /// Where the folders in the question lead, by plugin.
+    places: Vec<(str, Vec<Place>)> = []
+}
+
+/// The places in plugins.json for folders the user hasn't agreed to a place for.
+fn Held.unplaced(h: Held, id: str) -> Vec<Place> {
+    let you: Choices = h.st.of(id).you
+    h.found.of(id).you.places.filter { p => you.place(p.path).real == "" }
+}
+
+/// Whether a plugin that comes with bfazai waits only because its folders lead somewhere else than their names
+/// say: see `Plugins.begin`.
+fn Held.linked(h: Held, id: str) -> bool {
+    let (f, s) = (h.found.of(id), h.st.of(id))
+    let open: Vec<Place> = h.unplaced(id)
+    let other: bool = f.you.places.any({ p => !s.you.places.contains(p) && !open.contains(p) })
+    f.you.places = []
+    s.you.places = []
+    own_ids().contains(id) && !open.is_empty() && !other && f.json() == s.json()
+}
+
+/// Keeps where the folders of the plugins that come with bfazai lead, the first time each is there: those
+/// plugins are on without a question. One that leads somewhere else than its name says waits for a yes, in
+/// plugins.json: a link could be there before bfazai first ran.
+fn Plugins.begin(mut p: Plugins) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let h: Held = p.disk.compare()?
+    let st: State = State { plugins: h.st.plugins.clone() }
+    let ask: Vec<(str, Place)> = []
+    for id in if p.setup.own { own_ids() } else { [] } {
+        let r: Record = p.read(h.st, id)
+        let .Some(m) = r.m else { continue }
+        if !r.enabled { continue }
+        let k: Kept = st.of(id)
+        let (now, _) = p.places(m, k.you)
+        for at in now {
+            if k.you.place(at.path).real != "" { continue }
+            if leads(p.setup.home, at.path, at.real) == "" { k.you.set_place(at.clone()) } else { ask.push((id.clone(), at.clone())) }
+        }
+        st.set(k)
+    }
+    let file: State = h.keep(st, [], [])
+    for a in ask {
+        let k: Kept = file.of(a.0)
+        k.you.set_place(a.1.clone())
+        file.set(k)
+    }
+    let _ = p.disk.folder("")?
+    // Nothing to keep and nothing there yet: no files for nothing.
+    if file.plugins.is_empty() && st.plugins.is_empty() { return }
+    p.disk.write(file, st, h.never)?
+}
+
+/// Looks whether something waits for the user's answer that they weren't asked about yet.
+pub fn Plugins.outside(mut p: Plugins) -> Option<Outside> needs { bfazai.sys.Sys, std.sys.Host } {
+    if p.running < 0 { return .None }
+    let h: Held = p.disk.compare() ?? return .None
+    if h.more.is_empty() { return .None }
+    if p.asked is .Some(old) && old.open(h, h.more).len() == h.more.len() { return .None }
+    p.asked = .Some(h.clone())
+    let (linked, never) = (h.more.all({ id => h.linked(id) }), h.more.all({ id => h.linked(id) || h.never.contains(id) }))
+    let (title, detail, after) = if linked {
+        ("Use folders that lead somewhere else?", "Folders of plugins that come with bfazai lead somewhere else than their names say:", "\nIf you didn't make them lead there, say no: then those folders are switched off.")
+    } else if never {
+        ("Keep your plugins?", "bfazai keeps its own copy of what you agreed to for your plugins, and has none. In plugins.json you had chosen this:", "\nIf you didn't choose it, say no: then none of it counts.")
+    } else { ("Take over a change to your plugins?", "The file plugins.json was changed or deleted, and not by bfazai. If that wasn't you, say no. It would give this:", "") }
+    let o: Outside = Outside { title: title.clone(), detail: detail.clone(), held: h }
+    for id in o.held.more {
+        let r: Record = p.read(o.held.found, id)
+        let state: str = if r.enabled { "on" } else { "off" }
+        let .Some(m) = r.m else {
+            o.detail.push("\nThe plugin with the id $id, $state. Its files can't be read.")
+            continue
+        }
+        let you: Choices = r.kept.you.clone()
+        let (now, wrong) = p.places(m, you)
+        you.places = now.clone()
+        o.places.push((id.clone(), now))
+        o.detail.push("\n“${m.shown_name()}”, id $id, $state.\n${may_text(m, p.setup.home, you)}")
+        if wrong != "" { o.detail.push("\nNever this: ${wrong.replace("\n", "; ")}") }
+    }
+    o.detail.push(after)
+    .Some(o)
+}
+
+/// Takes over what was asked about, after a yes. What changed since isn't what the user said yes to.
+pub fn Plugins.adopt(mut p: Plugins, o: Outside) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    p.asked = .None
+    let now: Held = p.disk.compare()?
+    let ids: Vec<str> = o.held.open(now, o.held.more)
+    if ids.is_empty() { fail No { msg: "the plugins were changed meanwhile" } }
+    let st: State = State { plugins: now.st.plugins.clone() }
+    for id in ids {
+        let k: Kept = o.held.found.of(id)
+        let r: Record = p.read(o.held.found, id)
+        if r.m is .Some(m) {
+            // What is refused gets no place, and so no access.
+            let (at, _) = p.places(m, k.you)
+            if !o.places.any({ x => x.0 == id && x.1 == at }) { fail No { msg: PLACES_CHANGED.clone() } }
+            k.you.places = at
+        }
+        st.set(k)
+    }
+    p.disk.save(st, [], ids)?
+    for id in ids { p.refresh(id, CHANGED)? }
+}
+
+/// The user said no: plugins.json goes back to what they agreed to.
+pub fn Plugins.put_back(mut p: Plugins, o: Outside) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    p.asked = .None
+    let now: Held = p.disk.compare()?
+    let ids: Vec<str> = o.held.open(now, o.held.more)
+    let st: State = State { plugins: now.st.plugins.clone() }
+    for id in ids {
+        if !own_ids().contains(id) { continue }
+        // Else it would be asked again at every start.
+        let k: Kept = st.of(id)
+        for at in now.unplaced(id) { k.you.switch_folder(at.path, true) }
+        st.set(k)
+    }
+    p.disk.save(st, [], ids)?
+    for id in ids { p.refresh(id, CHANGED)? }
+}

@@ -1,0 +1,181 @@
+/// What a plugin may do in plain words, and its page as JSON for the window and the command line.
+namespace bfazai.plugin
+
+/// A folder of a plugin as its page lists it.
+pub struct Folder {
+    pub path: str
+    pub on: bool
+    pub write: bool
+    /// The user added it; the others are of plugin.json.
+    pub added: bool = false
+}
+
+/// Every folder a plugin may use, less those that are in a setting.
+pub fn Access.folders(a: Access) -> Vec<Folder> {
+    let out: Vec<Folder> = []
+    let seen: Vec<str> = []
+    for from in [From.Permissions, From.User] {
+        for one in a.grants {
+            if one.from != from || seen.contains(one.path) || a.at(.Setting, one.path) is .Some(_) { continue }
+            seen.push(one.path.clone())
+            let g: Grant = a.at(from, one.path) ?? one.clone()
+            if from == .User {
+                out.push(Folder { path: g.shown.clone(), on: true, write: g.write, added: true })
+                continue
+            }
+            let f: Folder = Folder { path: g.shown.clone(), on: a.works(g), write: g.write }
+            if a.at(.User, one.path) is .Some(u) {
+                f.write = u.write || f.on && g.write
+                f.on = true
+            }
+            out.push(f)
+        }
+    }
+    out
+}
+
+/// Whether adding a folder makes sense for a plugin.
+pub fn takes_folders(m: Manifest, you: Choices) -> bool { m.folders || !m.permissions.read.is_empty() || !m.permissions.write.is_empty() || !you.folders.is_empty() }
+
+fn files_line(write: bool, file: bool, list: Vec<str>, after: str) -> str {
+    "${if write { "Read, change and delete" } else { "Read" }}${if file { " only these files: " } else { " files in " }}${std.text.join(list, ", ")}$after"
+}
+
+/// What a plugin may do, given what the user chose. `asked` is as in `access_of`.
+pub fn sentences(m: Manifest, home: str, you: Choices, asked: bool) -> Vec<str> needs { std.sys.Fs, bfazai.sys.Sys } {
+    let a: Access = access_of(m, home, you, asked)
+    // By write, file and user, in the order they are said.
+    let kinds: Vec<(bool, bool, bool)> = [(false, false, false), (true, false, false), (false, true, false), (true, true, false), (false, false, true), (true, false, true), (false, true, true), (true, true, true)]
+    let paths: Vec<Vec<str>> = kinds.map { _ => [] }
+    let settings: Vec<str> = []
+    for g in a.grants {
+        if !a.works(g) { continue }
+        let more: bool = !g.write && a.grants.any({ o => o.write && o.file == g.file && o.path == g.path && a.works(o) })
+        let to: str = leads(home, g.path, g.real)
+        let shown: str = if to == "" { g.shown.clone() } else { "${g.shown} (which leads to $to)" }
+        for i in 0..kinds.len() { if kinds[i].0 == g.write && kinds[i].1 == g.file && kinds[i].2 == g.user && !more && !paths[i].contains(shown) { paths[i].push(shown.clone()) } }
+        if g.settings && !settings.contains(g.shown) { settings.push(g.shown.clone()) }
+    }
+    let p: Permissions = m.permissions.clone()
+    p.read = paths[0].clone()
+    p.write = paths[1].clone()
+    let out: Vec<str> = p.sentences()
+    for i in 2..kinds.len() { if !paths[i].is_empty() { out.push(files_line(kinds[i].0, kinds[i].1, paths[i], if kinds[i].2 { ", which you allowed" } else { "" })) } }
+    // Turning a plugin on also agrees to the defaults it isn't using now.
+    for s in m.settings {
+        if s.kind != .Paths || s.access == "none" { continue }
+        let now: Vec<str> = s.shown(home, you.saved(s.key))
+        let later: Vec<str> = s.shown(home, .None).filter { x => !now.contains(x) }
+        if !later.is_empty() { out.push(files_line(s.access == "write", s.files, later, ", once you set “${s.label}” back to its default")) }
+    }
+    if !settings.is_empty() { out.push("Other programs keep their settings in ${std.text.join(settings, ", ")}, which may hold passwords") }
+    let not: Vec<str> = []
+    for o in a.off { if a.at(.User, o) is .None && a.grants.any({ g => !g.file && a.works(g) && g.path != o && inside(g.path, o) }) { not.push(tilde(home, o)) } }
+    if !not.is_empty() { out.push("But nothing in ${std.text.join(not, ", ")}, which you switched off") }
+    out
+}
+
+/// The paths of a list as the user sees them.
+pub fn Setting.shown(s: Setting, home: str, saved: Option<std.json.Value>) -> Vec<str> { s.entries(home, saved).map { e => tilde(home, expand_home(home, e.path) ?? e.path.clone()) } }
+
+pub fn may_text(m: Manifest, home: str, you: Choices) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+    let s: Vec<str> = sentences(m, home, you, true)
+    if s.is_empty() { "It asks for no permissions." } else { "It will be allowed to:\n• ${std.text.join(s, "\n• ")}" }
+}
+
+fn Set.json(v: Set) -> str { match v { .Flag(b) => "$b", .Num(n) => number_text(n), .Text(s) => json_text(s), .Paths(l) => json_list(l) } }
+
+fn setting_json(s: Setting, now: Set, home: str) -> str needs { bfazai.sys.Sys } {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("key", s.key)
+    o.text("kind", s.kind.name())
+    o.text("label", s.label)
+    o.some("hint", s.hint)
+    o.raw("value", now.json())
+    o.raw("default", s.fallback.json())
+    if s.min is .Some(n) { o.raw("min", number_text(n)) }
+    if s.max is .Some(n) { o.raw("max", number_text(n)) }
+    o.raw("step", number_text(s.step))
+    o.some("unit", s.unit)
+    if !s.choices.is_empty() { o.raw("choices", "[${std.text.join(s.choices.map { c => "[${json_text(c.0)},${json_text(c.1)}]" }, ",")}]") }
+    if s.kind == .Paths {
+        o.text("access", s.access)
+        o.flag("files", s.files)
+        let missing: Vec<str> = []
+        if now is .Paths(l) { for p in l { if (try bfazai.sys.at_path(expand_home(home, p) ?? p.clone())) is .Err(_) { missing.push(p.clone()) } } }
+        o.raw("missing", json_list(missing))
+    }
+    o.end()
+}
+
+/// One plugin for its page. The user sees it now, so turning it on agrees to exactly this.
+pub fn Plugins.info(mut p: Plugins, i: u64) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let home: str = p.setup.home.clone()
+    let r: view Record = p.records[i]
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("id", r.id)
+    o.text("name", r.name())
+    o.flag("own", r.own)
+    o.flag("enabled", r.enabled)
+    o.flag("running", r.live.any({ l => l.loaded }))
+    o.text("hash", r.hash)
+    o.text("folder", if r.kept.link != "" { r.kept.link.clone() } else if r.own { "" } else { p.disk.at("installed/${r.id}") })
+    o.flag("linked", r.kept.link != "")
+    o.text("data_dir", p.disk.at("data/${r.id}"))
+    let problem: str = r.problem.clone()
+    let seen: Option<Vec<Place>> = .None
+    if r.m is .Some(m) {
+        o.text("version", clean_line(m.version, 40))
+        o.text("description", clean_line(m.description, 500))
+        o.text("author", clean_line(m.author, 100))
+        let you: Choices = r.kept.you.clone()
+        let ask: bool = !r.enabled || r.disagrees(home) != ""
+        if ask {
+            let (now, wrong) = places_now(m, home, p.setup.private, p.setup.protected, you)
+            you.places = now.clone()
+            seen = .Some(now)
+            if problem == "" { problem = wrong }
+        }
+        o.raw("permissions", json_list(sentences(m, home, you, ask)))
+        let a: Access = access_of(m, home, r.kept.you)
+        let folders: Vec<str> = []
+        for f in a.folders() {
+            let on: bool = f.on
+            // One that leads somewhere else by now gives nothing until it is switched on again.
+            if on && !ask && !f.added && a.at(.Permissions, expand_home(home, f.path) ?? "") is .Some(g) && a.at(.User, g.path) is .None { on = g.moved(real_path(g.path)) == "" }
+            folders.push("{\"path\":${json_text(f.path)},\"on\":$on,\"write\":${f.write},\"added\":${f.added}}")
+        }
+        o.raw("folders", "[${std.text.join(folders, ",")}]")
+        o.flag("takes_folders", takes_folders(m, r.kept.you))
+        let values: Vec<(str, Set)> = m.values(std.json.Value.parse(r.kept.you.saved_json()) ?? .Null)
+        let settings: Vec<str> = []
+        for s in m.settings { for v in values { if v.0 == s.key { settings.push(setting_json(s, if s.kind == .Paths { .Paths(s.shown(home, r.kept.you.saved(s.key))) } else { v.1.clone() }, home)) } } }
+        o.raw("settings", "[${std.text.join(settings, ",")}]")
+        let have: Vec<(str, str)> = if m.permissions.secrets.is_empty() { [] } else { p.disk.secrets(r.id) ?? [] }
+        o.raw("secrets", "[${std.text.join(m.permissions.secrets.map { s => "{\"name\":${json_text(s)},\"set\":${have.any({ h => h.0 == s })}}" }, ",")}]")
+    }
+    let tools: Vec<str> = []
+    let phrases: Vec<str> = []
+    for l in r.live {
+        for t in l.offers {
+            if t.html && p.setup.html_off != "" { continue }
+            if p.owner(t.name) == r.id { tools.push(t.name.clone()) } else { problem = "another plugin or bfazai itself already has a tool called ${t.name}, so that one is left out" }
+        }
+        for h in l.listens { phrases.push(h.pattern.src.clone()) }
+    }
+    if r.own && r.id == "browser" && r.enabled { for t in p.reserved { if t.starts_with("browser_") { tools.push(t.clone()) } } }
+    o.raw("tools", json_list(tools))
+    o.raw("phrases", json_list(phrases))
+    o.text("problem", problem)
+    o.raw("log", json_list(r.log))
+    let hash: str = r.hash.clone()
+    p.records[i].seen_hash = hash
+    p.records[i].seen = seen
+    o.end()
+}
+
+pub fn Plugins.list_json(mut p: Plugins) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let out: Vec<str> = []
+    for i in 0..p.records.len() { out.push(p.info(i)) }
+    "{\"trouble\":${json_text(p.trouble)},\"plugins\":[${std.text.join(out, ",")}]}"
+}

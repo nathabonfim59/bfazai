@@ -1,0 +1,128 @@
+namespace bfazai.plugin
+
+const MORE_JSON: str = "{\"id\":\"some\",\"name\":\"Some\",\"version\":\"2\",\"description\":\"For a test.\",\"api\":1,\"permissions\":{\"commands\":[\"echo\"],\"read\":[\"~/notes\"],\"secrets\":[\"KEY\"]},\"settings\":[{\"key\":\"dirs\",\"type\":\"paths\",\"label\":\"Places\",\"access\":\"read\",\"default\":[]},{\"key\":\"n\",\"type\":\"number\",\"label\":\"N\",\"default\":1,\"min\":0,\"max\":5}]}"
+const MORE: str = """
+    fazai.tool { name = "n", description = "d", run = function() return tostring(fazai.settings.get("n")) .. #fazai.settings.get("dirs") .. tostring(fazai.secret("KEY")) end }
+    fazai.tool { name = "read", description = "d", params = { p = { type = "string", description = "d" } }, run = function(t) return fazai.read(t.p) end }
+"""
+
+fn refused(r: Result<(), No>) -> str { if r is .Err(e) { e.msg.clone() } else { "" } }
+
+test "a plugin is installed, turned on, changed and removed" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-admin")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        for d in ["home/notes", "home/docs", "home/.ssh"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+        for f in ["notes", "docs"] { std.sys.write_text("$dir/home/$f/a.txt", f)? }
+        write_tree("$dir/src", [file("plugin.json", MORE_JSON), file("main.lua", MORE)])?
+        let p: Plugins = managed(dir)
+        p.open(true)
+        defer p.end()
+        let b: Bundle = read_install("$dir/src", false)?
+        let i: Installed = p.install(b, "", .None)?
+        assert i.id == "some" && i.replaced == "" && !i.kept && p.tools().is_empty() && !p.records[0].enabled
+        let info: str = p.info(0)
+        assert info.contains("Read files in ~/notes") && info.contains("Run without asking") && info.contains("\"secrets\":[{\"name\":\"KEY\",\"set\":false}]")
+        // Other files than those shown are not agreed to.
+        std.sys.write_text("$dir/plugins/installed/some/main.lua", "$MORE\nx = 1")?
+        assert refused(try p.turn_on_seen("some")).contains("files changed")
+        let _ = p.info(0)
+        p.turn_on_seen("some")?
+        assert p.until({ q => q.owner("some_n") == "some" })
+        assert p.used("some_n", "{}") == "10nil"
+        assert p.used("some_read", "{\"p\":\"~/notes/a.txt\"}") == "notes" && p.used("some_read", "{\"p\":\"~/docs/a.txt\"}").starts_with("error: ")
+        // Settings and folders count without loading it again.
+        let key: u64 = p.records[0].live[0].key
+        p.set_setting("some", "n", json("3"), .None)?
+        assert refused(try p.set_setting("some", "n", json("9"), .None)).starts_with("“N”: ")
+        assert refused(try p.set_setting("some", "none", json("9"), .None)).contains("has no setting")
+        assert p.added_paths("some", "dirs", json("[\"~/docs\"]"))?.0 == ["~/docs"]
+        assert refused(try p.set_setting("some", "dirs", json("[\"~/.ssh\"]"), .None)).contains("not allowed")
+        p.set_setting("some", "dirs", json("[\"~/docs\"]"), .None)?
+        assert p.used("some_n", "{}") == "31nil" && p.used("some_read", "{\"p\":\"~/docs/a.txt\"}") == "docs"
+        assert refused(try p.set_folder("some", "~/docs", false, false, .None)).contains("take it out there")
+        p.set_setting("some", "dirs", .Null, .None)?
+        assert p.used("some_read", "{\"p\":\"~/docs/a.txt\"}").starts_with("error: ")
+        p.set_folder("some", "~/docs", true, false, .None)?
+        p.set_folder("some", "~/notes", false, false, .None)?
+        assert p.used("some_read", "{\"p\":\"~/docs/a.txt\"}") == "docs" && p.used("some_read", "{\"p\":\"~/notes/a.txt\"}").contains("switched off")
+        assert p.info(0).contains("{\"path\":\"~/docs\",\"on\":true,\"write\":false,\"added\":true}")
+        assert refused(try p.set_folder("some", "~", true, false, .None)) != "" && refused(try p.set_folder("some", "/etc", true, false, .None)) != ""
+        assert p.records[0].live[0].key == key
+        p.set_secret("some", "KEY", "abcd")?
+        assert refused(try p.set_secret("some", "OTHER", "v")).contains("it uses KEY")
+        assert p.until({ q => q.owner("some_n") == "some" }) && p.used("some_n", "{}") == "30•••"
+        // A new version that asks for nothing more stays on; one that asks for more doesn't.
+        std.sys.write_text("$dir/src/main.lua", "$MORE\ny = 1")?
+        assert p.install(read_install("$dir/src", false)?, "", .None)?.kept
+        std.sys.write_text("$dir/src/plugin.json", MORE_JSON.replace("[\"echo\"]", "[\"echo\",\"cat\"]"))?
+        let next: Installed = p.install(read_install("$dir/src", false)?, "", .None)?
+        assert !next.kept && next.replaced == "2" && !p.records[0].enabled
+        assert (try p.install(read_install("$dir/src", false)?, "", .Some(Agreement { replaces: "x" }))) is .Err(_)
+        p.uninstall("some")?
+        assert p.records.is_empty() && !std.sys.Fs.exists("$dir/plugins/installed/some")? && !std.sys.Fs.exists("$dir/plugins/secrets/some.json")? && std.sys.Fs.exists("$dir/plugins/data/some")?
+        assert refused(try p.uninstall("some")).contains("there is no plugin")
+    }
+}
+
+test "what plugins.json gives beyond the user's yes is asked about once" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-admin")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        agreed_to(dir, "")?
+        let d: Disk = Disk { dir: "$dir/plugins" }
+        std.sys.Fs.make_dir_all("$dir/home/docs")?
+        let edited: Kept = d.compare()?.st.of("some")
+        edited.you.folders.push(UserFolder { path: "$dir/home/docs", real: "$dir/home/docs", id: place_id("$dir/home/docs", false), write: true })
+        let raw: str = State { plugins: [edited] }.json()
+        std.sys.write_text("$dir/plugins/plugins.json", raw)?
+        let p: Plugins = managed(dir)
+        p.open(true)
+        defer p.end()
+        // It runs with what was agreed to.
+        assert p.until({ q => q.owner("some_echo") == "some" }) && p.records[0].kept.you.folders.is_empty()
+        let o: Outside = p.outside() ?? fail No { msg: "nothing there" }
+        assert o.title.starts_with("Take over") && o.detail.contains("Read, change and delete files in ~/docs, which you allowed")
+        assert p.outside() is .None
+        p.put_back(o)?
+        assert d.compare()?.more.is_empty() && p.records[0].kept.you.folders.is_empty()
+        // It comes again: a new question, and this time a yes.
+        std.sys.write_text("$dir/plugins/plugins.json", raw)?
+        let again: Outside = p.outside() ?? fail No { msg: "nothing there" }
+        p.adopt(again)?
+        assert p.records[0].kept.you.folders.len() == 1 && d.compare()?.more.is_empty() && p.outside() is .None
+        // Changed after the question: a yes to one thing is none to another.
+        std.sys.write_text("$dir/plugins/plugins.json", raw.replace("home/docs", "home/notes"))?
+        let third: Outside = p.outside() ?? fail No { msg: "nothing there" }
+        std.sys.write_text("$dir/plugins/plugins.json", raw.replace("home/docs", "home"))?
+        assert refused(try p.adopt(third)).contains("meanwhile")
+        assert p.outside() is .Some(_)
+    }
+}
+
+test "the plugins that come with bfazai run at once" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-admin")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/home/Pictures")?
+        let p: Plugins = managed(dir, true)
+        p.reserved = ["browser_open"]
+        p.open(true)
+        defer p.end()
+        assert p.until({ q => q.records.all({ r => !r.enabled || r.problem != "" || r.live.any({ l => l.loaded }) }) })
+        let bad: Vec<str> = []
+        for r in p.records { if r.problem != "" { bad.push("${r.id}: ${r.problem}") } }
+        std.r#test.assert_eq("problems", std.text.join(bad, "; "), "")
+        assert p.records.len() == 6 && p.outside() is .None && p.list_json().contains("browser_open")
+        p.turn_off("canvas")?
+        assert !p.tools().any({ o => o.name.starts_with("canvas") }) && refused(try p.uninstall("canvas")).contains("comes with bfazai")
+        p.turn_on("canvas", "", .None)?
+        assert p.until({ q => q.tools().any({ o => o.name.starts_with("canvas") }) })
+    }
+}

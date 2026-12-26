@@ -1,0 +1,404 @@
+/// Changes to the plugins: on and off, installing, folders, settings, secrets. Each is saved before it
+/// counts. Whether a command may make one without a question is for the caller, see `Asked`.
+namespace bfazai.plugin
+
+const PLACES_CHANGED: str = "its folders lead somewhere else than when you were asked; look at its permissions again"
+const FOLDER_CHANGED: str = "the folder changed while you were asked"
+pub const SEES_REQUESTS: str = "It will also see your requests and the agent's answers."
+const CHANGED: str = "its files or settings"
+
+fn no_plugin(id: str) -> No { No { why: .Missing, msg: "there is no plugin ${bfazai.quote(cut(clean_line(id, 200), 40))}" } }
+
+fn Plugins.index(p: Plugins, id: str) -> u64 fails { No } { p.find(id) ?? fail no_plugin(id) }
+
+fn Plugins.state(p: Plugins) -> State needs { std.sys.Fs } fails { No } {
+    if p.trouble != "" { fail No { msg: p.trouble.clone() } }
+    p.disk.compare()?.st
+}
+
+fn Plugins.manifest_of(p: Plugins, id: str) -> Manifest fails { No } {
+    let i: u64 = p.index(id)?
+    p.records[i].m.clone() ?? fail No { msg: p.records[i].problem.clone() }
+}
+
+pub fn Plugins.places(p: Plugins, m: Manifest, you: Choices) -> (Vec<Place>, str) needs { std.sys.Fs, bfazai.sys.Sys } { places_now(m, p.setup.home, p.setup.private, p.setup.protected, you) }
+
+/// Checks a folder, or with `file` a file, that the user names.
+fn Plugins.user_path(p: Plugins, full: str, file: bool, write: bool) -> UserFolder needs { std.sys.Fs, bfazai.sys.Sys, std.sys.Env } fails { No } {
+    let f: UserFolder = check_user_path(p.setup.home, p.setup.private, full, file)?
+    let a: Reach = Reach { home: p.setup.home.clone(), data: "", protected: p.setup.protected.clone(), only: p.setup.only.clone(), programs: program_folders(p.setup.home), links: p.records.filter({ r => r.kept.link != "" }).map { r => r.kept.link.clone() }, starts: start_spots(p.setup.home, p.setup.private) }
+    a.check_grant(f.path, f.real)?
+    if write { a.check_target(f.real)? }
+    f.write = write
+    f
+}
+
+fn Plugins.place_now(p: Plugins, full: str, file: bool) -> Place needs { std.sys.Fs, bfazai.sys.Sys } fails { No } { find_place(p.setup.home, p.setup.private, p.setup.protected, full, file, key_spots(p.setup.home, p.setup.private))? }
+
+fn Choices.set_place(mut c: Choices, move at: Place) {
+    c.places.retain { o => o.path != at.path }
+    c.places.push(at)
+}
+
+/// Whether a list gives this entry less than the plugin asks for now.
+fn Setting.narrower(s: Setting, e: Entry) -> bool { rank(s.access) > rank(e.access) || e.file && !s.files }
+
+/// Makes the user's lists what the settings say now, and keeps where the plugin's own folders lead, after a
+/// yes to exactly that. `seen` is where they led in the question, `.None` when none was shown.
+fn Plugins.agree(p: Plugins, mut k: Kept, own: bool, m: Manifest, seen: Option<Vec<Place>>) needs { std.sys.Fs, bfazai.sys.Sys, std.sys.Env } fails { No } {
+    let (now, wrong) = p.places(m, k.you)
+    if wrong != "" && !own { fail denied(wrong.replace("not allowed: ", "")) }
+    if seen is .Some(s) && s != now { fail No { msg: PLACES_CHANGED.clone() } }
+    k.you.places = now
+    for s in m.settings {
+        let saved: Option<std.json.Value> = k.you.saved(s.key)
+        if s.kind != .Paths || saved is .None { continue }
+        let list: Vec<Entry> = s.entries(p.setup.home, saved)
+        if !list.any({ e => s.narrower(e) }) { continue }
+        for e in mut list {
+            if !s.narrower(e) { continue }
+            if !e.fallback {
+                // One that fails stays in the list without access.
+                let (real, id) = match try p.user_path(expand_home(p.setup.home, e.path) ?? "", s.files, s.access == "write") {
+                    .Ok(f) => if e.real != "" && e.real != f.real || e.id != "" && e.id != f.id { ("", "") } else { (f.real.clone(), f.id.clone()) },
+                    .Err(_) => ("", ""),
+                }
+                e.real = real.clone()
+                e.id = id.clone()
+            }
+            e.access = s.access.clone()
+            e.file = s.files
+        }
+        k.you.set_value(s.key, parsed(entries_json(list)))
+    }
+}
+
+/// Turns a plugin on. That agrees to what the files with this hash ask for, "" for as they are, and to
+/// where its folders lead in `seen`.
+pub fn Plugins.turn_on(mut p: Plugins, id: str, hash: str, seen: Option<Vec<Place>>) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let i: u64 = p.index(id)?
+    let own: bool = p.records[i].own
+    let st: State = p.state()?
+    let k: Kept = st.of(id)
+    if own {
+        k.off = false
+        if p.records[i].m is .Some(m) { p.agree(mut k, true, m, seen)? }
+    } else {
+        k.there = true
+        let b: Bundle = p.disk.source(k)?
+        if hash != "" && hash != b.hash {
+            p.refresh(id, CHANGED)?
+            fail No { msg: "the plugin's files changed meanwhile; look at its permissions again" }
+        }
+        k.enabled = true
+        k.granted = b.manifest.keys()
+        k.hash = b.hash.clone()
+        p.agree(mut k, false, b.manifest, seen)?
+    }
+    st.set(k)
+    p.disk.save(st, [id.clone()])?
+    p.refresh(id, CHANGED)?
+}
+
+/// Turns on what the user looked at last on its page.
+pub fn Plugins.turn_on_seen(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let i: u64 = p.index(id)?
+    let (hash, seen) = (p.records[i].seen_hash.clone(), p.records[i].seen.clone())
+    p.turn_on(id, hash, seen)?
+}
+
+pub fn Plugins.turn_off(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let i: u64 = p.index(id)?
+    let st: State = p.state()?
+    let k: Kept = st.of(id)
+    if p.records[i].own { k.off = true } else {
+        k.there = true
+        k.enabled = false
+        k.granted = []
+        k.hash = ""
+    }
+    k.you.places = []
+    st.set(k)
+    p.disk.save(st, [id.clone()])?
+    p.refresh(id, CHANGED)?
+}
+
+/// Its data folder stays: it may hold the user's files.
+pub fn Plugins.uninstall(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let i: u64 = p.index(id)?
+    if p.records[i].own { fail No { msg: "$id comes with bfazai: it can be turned off, not removed" } }
+    let st: State = p.state()?
+    // The entry goes first: from here on nothing would run it.
+    st.set(Kept { id: id.clone() })
+    p.disk.save(st, [], [id.clone()])?
+    p.halt(i, "the plugin was removed")
+    let old: str = p.disk.set_aside(id)?
+    if old != "" { let _ = try std.sys.Fs.remove_tree(old) }
+    for f in ["secrets/$id.json", "store/$id.json"] { if std.sys.Fs.exists(p.disk.at(f)) ?? false { let _ = try std.sys.Fs.remove(p.disk.at(f)) } }
+    p.refresh(id, CHANGED)?
+}
+
+/// A yes the user already gave, to these exact files.
+pub struct Agreement {
+    /// Hash of the installed version that was named, "" for none.
+    pub replaces: str = ""
+    pub places: Vec<Place> = []
+}
+
+pub struct Installed {
+    pub id: str
+    pub version: str
+    /// The version that was there, or "".
+    pub replaced: str = ""
+    /// It was on and stays on.
+    pub kept: bool = false
+}
+
+/// Reads what `install` puts in place.
+pub fn read_install(path: str, link: bool) -> Bundle needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    if !path.starts_with("/") { fail No { msg: "${bfazai.quote(cut(clean_line(path, 400), 200))} isn't a full path" } }
+    if link && !(try { bfazai.sys.at_path(path)? } is .Ok(i) && i.what == .Folder) { fail No { msg: "only a folder can be linked" } }
+    read_source(path)?
+}
+
+/// What is installed as `id` now: its version and hash, "unreadable" when it can't be read, "" when nothing.
+pub fn Plugins.present(p: Plugins, id: str) -> (str, str) {
+    let .Some(i) = p.find(id) else { return ("", "") }
+    if p.records[i].m is .Some(m) { (m.version.clone(), p.records[i].hash.clone()) } else { ("unreadable", "unreadable") }
+}
+
+/// Puts a plugin in place, turned off unless it replaces one that is on and asks for nothing more. With
+/// `link` its folder is used where it is, and changes to it load by themselves. With `yes` it is also
+/// turned on, but only over the version the user was asked about.
+pub fn Plugins.install(mut p: Plugins, b: Bundle, link: str, yes: Option<Agreement>) -> Installed needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let id: str = b.manifest.id.clone()
+    if own_ids().contains(id) { fail No { msg: "the id ${bfazai.quote(id)} belongs to a plugin that comes with bfazai; choose another" } }
+    let st: State = p.state()?
+    let old: Kept = st.of(id)
+    let (version, hash) = p.present(id)
+    let out: Installed = Installed { id: id.clone(), version: b.manifest.version.clone(), replaced: version }
+    if yes is .Some(y) && y.replaces != hash { fail No { msg: "the installed plugin changed since the user was asked; try again" } }
+    let keys: Vec<str> = b.manifest.keys()
+    let k: Kept = Kept { id: id.clone(), there: true, link: link.clone(), you: old.you.clone() }
+    if yes is .Some(_) || old.there && old.enabled && covered(old.granted, keys) && !needs_more(b.manifest, p.setup.home, old.you) {
+        k.enabled = true
+        k.granted = keys
+        k.hash = b.hash.clone()
+        out.kept = yes is .None
+    }
+    if yes is .Some(y) { p.agree(mut k, false, b.manifest, .Some(y.places.map { x => x.clone() }))? } else {
+        // It could never be turned on.
+        let (_, wrong) = p.places(b.manifest, k.you)
+        if wrong != "" { fail No { why: .Denied, msg: wrong } }
+    }
+    st.set(k)
+    if link == "" { p.disk.put(b, st)? } else {
+        p.disk.save(st, [id.clone()])?
+        let gone: str = p.disk.set_aside(id)?
+        if gone != "" { let _ = try std.sys.Fs.remove_tree(gone) }
+    }
+    p.refresh(id, CHANGED)?
+    out
+}
+
+// ---- folders ----
+
+fn Choices.switch_folder(mut c: Choices, full: str, off: bool) {
+    c.off.retain { o => o != full }
+    if off { c.off.push(full.clone()) }
+}
+
+/// Forgets a folder the user added, by its name or by where it leads.
+fn Choices.drop_folder(mut c: Choices, full: str) -> bool {
+    let had: u64 = c.folders.len()
+    c.folders.retain { f => f.path != full && f.real != full }
+    c.folders.len() < had
+}
+
+fn full_path(home: str, path: str) -> str fails { No } {
+    if !plain(path) || path.len() > 1024 { fail No { msg: "the folder must be a full path, or start with ~/" } }
+    expand_home(home, path) ?? fail No { msg: "the folder must be a full path, or start with ~/" }
+}
+
+/// Where a folder leads that is about to be turned on: one of the plugin's own, or one the user names,
+/// which has to pass more.
+pub fn Plugins.folder_place(p: Plugins, id: str, path: str, write: bool) -> Place needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+    let m: Manifest = p.manifest_of(id)?
+    let full: str = full_path(p.setup.home, path)?
+    if access_of(m, p.setup.home, p.records[p.index(id)?].kept.you).at(.Permissions, full) is .Some(g) && g.write == write { return p.place_now(full, false)? }
+    let f: UserFolder = p.user_path(full, false, write)?
+    Place { path: f.path.clone(), real: f.real.clone(), id: f.id.clone() }
+}
+
+/// Lets a plugin use a folder, or no longer. `seen` is where it led when the user was asked.
+pub fn Plugins.set_folder(mut p: Plugins, id: str, path: str, on: bool, write: bool, seen: Option<Place>) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let m: Manifest = p.manifest_of(id)?
+    let home: str = p.setup.home.clone()
+    let full: str = full_path(home, path)?
+    let st: State = p.state()?
+    let k: Kept = st.of(id)
+    let now: Access = access_of(m, home, k.you)
+    let listed: Option<Grant> = now.at(.Setting, full)
+    if on {
+        if listed is .Some(g) && now.works(g) && (g.write || !write) && g.moved(real_path(g.path)) == "" { return }
+        p.turn_on_folder(mut k.you, m, full, write, seen)?
+    } else if listed is .Some(g) { fail No { msg: "${g.shown} is in one of the settings of ${m.shown_name()}: take it out there" } } else if now.at(.Permissions, full) is .Some(_) {
+        k.you.switch_folder(full, true)
+        let _ = k.you.drop_folder(full)
+    } else if !k.you.drop_folder(full) { fail No { msg: "${tilde(home, full)} isn't one of the folders of this plugin" } }
+    st.set(k)
+    p.disk.save(st)?
+    p.apply(st, id, [])
+}
+
+/// One the plugin asks for is switched back on, unless the user wants more or less than it asks for, or a
+/// folder around it stays off: those are the user's own choice and have to pass more.
+fn Plugins.turn_on_folder(p: Plugins, mut you: Choices, m: Manifest, full: str, write: bool, seen: Option<Place>) needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+    if access_of(m, p.setup.home, you).at(.Permissions, full) is .Some(d) {
+        if !d.write || write {
+            let at: Place = p.place_now(full, false)?
+            if seen is .Some(s) && (at.real != s.real || at.id != s.id) { fail No { msg: FOLDER_CHANGED.clone() } }
+            you.set_place(at)
+        }
+        you.switch_folder(full, d.write && !write)
+        if d.write == write {
+            let _ = you.drop_folder(full)
+            if access_of(m, p.setup.home, you).works(d) { return }
+        }
+    }
+    let f: UserFolder = p.user_path(full, false, write)?
+    if seen is .Some(s) && (f.real != s.real || f.id != s.id) { fail No { msg: FOLDER_CHANGED.clone() } }
+    you.folders.retain { o => o.path != f.path }
+    if you.folders.len() >= USER_FOLDERS_MOST { fail No { msg: "it already has $USER_FOLDERS_MOST folders" } }
+    you.folders.push(f)
+}
+
+// ---- settings ----
+
+/// The paths a new value adds to a list that gives access, as the question shows them, and where they lead.
+pub fn Plugins.added_paths(p: Plugins, id: str, key: str, value: std.json.Value) -> (Vec<str>, Vec<Place>) needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+    let m: Manifest = p.manifest_of(id)?
+    let home: str = p.setup.home.clone()
+    let (out, at) = (Vec.new<str>(), Vec.new<Place>())
+    for s in m.settings {
+        if s.key != key || s.kind != .Paths || s.access == "none" { continue }
+        let want: Vec<str> = if value.is_null() { s.shown(home, .None) } else { texts(value) ?? fail No { msg: "it must be a list of paths" } }
+        let have: Vec<str> = s.entries(home, p.records[p.index(id)?].kept.you.saved(key)).map { e => expand_home(home, e.path) ?? "" }
+        let defaults: Vec<str> = s.entries(home, .None).map { e => expand_home(home, e.path) ?? "" }
+        for w in want {
+            let full: str = full_path(home, w)?
+            if have.contains(full) { continue }
+            let to: Place = if defaults.contains(full) { p.place_now(full, s.files)? } else {
+                let f: UserFolder = p.user_path(full, s.files, s.access == "write")?
+                Place { path: f.path.clone(), real: f.real.clone(), id: f.id.clone() }
+            }
+            let line: str = tilde(home, full)
+            let far: str = leads(home, full, to.real)
+            if far != "" { line.push(", which leads to $far") }
+            if to.settings { line.push(", where other programs keep their settings, which may hold passwords") }
+            out.push(line)
+            at.push(to)
+        }
+    }
+    (out, at)
+}
+
+/// Changes a setting; `.Null` is back to the plugin's own value. `seen` is where the paths it adds led when
+/// the user was asked.
+pub fn Plugins.set_setting(mut p: Plugins, id: str, key: str, value: std.json.Value, seen: Option<Vec<Place>>) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let m: Manifest = p.manifest_of(id)?
+    let home: str = p.setup.home.clone()
+    let .Some(at) = m.settings.find_index({ s => s.key == key }) else { fail No { msg: "${m.shown_name()} has no setting ${bfazai.quote(cut(clean_line(key, 200), 40))}" } }
+    let s: Setting = m.settings[at].clone()
+    let st: State = p.state()?
+    let k: Kept = st.of(id)
+    let before: str = values_now(m, home, k.you)
+    try {
+        if s.kind == .Paths { p.set_paths(mut k.you, m, s, value, seen)? } else if value.is_null() { k.you.set_value(key, .None) } else {
+            let v: Set = s.value(value) catch { bfazai.Fail { msg } => fail No { msg } }
+            k.you.set_value(key, parsed(v.json()))
+        }
+    } catch { No { why, msg } => fail No { why, msg: "“${s.label}”: $msg" } }
+    st.set(k)
+    p.disk.save(st)?
+    p.apply(st, id, if values_now(m, home, st.of(id).you) == before { [] } else { [key.clone()] })
+}
+
+fn parsed(raw: str) -> Option<std.json.Value> { try { .Some(std.json.Value.parse(raw)?) } catch { std.json.Bad { .. } => .None } }
+
+/// Whether a path leads where the user saw it lead, if they were asked.
+fn expected(seen: Option<Vec<Place>>, path: str, real: str, id: str) -> bool { if seen is .Some(l) { l.any({ x => x.path == path && x.real == real && x.id == id }) } else { true } }
+
+fn entry_at(list: Vec<Entry>, home: str, full: str) -> Option<u64> { list.find_index({ e => (expand_home(home, e.path) ?? "") == full }) }
+
+/// Gives a list new paths. Everything new is the user's yes and is checked as such; one bad path refuses the
+/// whole change. What leaves the list has no access left by another way under the same name.
+fn Plugins.set_paths(p: Plugins, mut you: Choices, m: Manifest, s: Setting, value: std.json.Value, seen: Option<Vec<Place>>) needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+    let home: str = p.setup.home.clone()
+    let gives: bool = s.access != "none"
+    let before: Vec<Entry> = s.entries(home, you.saved(s.key))
+    let defaults: Vec<Entry> = s.entries(home, .None)
+    let places: Vec<Place> = []
+    if value.is_null() {
+        for e in defaults {
+            if !gives || before.any({ b => b.fallback && b.path == e.path }) { continue }
+            let at: Place = p.place_now(expand_home(home, e.path) ?? "", s.files)?
+            if !expected(seen, at.path, at.real, at.id) { fail No { msg: FOLDER_CHANGED.clone() } }
+            places.push(at)
+        }
+        you.set_value(s.key, .None)
+    } else {
+        let list: Vec<Entry> = []
+        let a: Access = access_of(m, home, you)
+        let want: Vec<str> = texts(value) ?? fail No { msg: "it must be a list of paths" }
+        for w in want {
+            let full: str = expand_home(home, w) ?? ""
+            if full == "" || !plain(w) || w.len() > 1024 { fail No { msg: "${bfazai.quote(cut(clean_line(w, 200), 80))} must be a full path, or start with ~/" } }
+            if entry_at(list, home, full) is .Some(_) { continue }
+            // Also when it is gone from the disk.
+            if entry_at(before, home, full) is .Some(i) {
+                list.push(before[i].clone())
+                continue
+            }
+            if entry_at(defaults, home, full) is .Some(i) && a.blocked(Grant { path: full.clone() }, full) == "" {
+                if gives {
+                    let at: Place = p.place_now(full, s.files)?
+                    if !expected(seen, at.path, at.real, at.id) { fail No { msg: FOLDER_CHANGED.clone() } }
+                    places.push(at)
+                }
+                list.push(defaults[i].clone())
+                continue
+            }
+            let e: Entry = Entry { path: full.clone(), access: s.access.clone(), file: s.files }
+            if gives {
+                let f: UserFolder = p.user_path(full, s.files, s.access == "write") catch { No { why, msg } => fail No { why, msg: if why == .Denied { msg } else { "can't add ${tilde(home, full)}: $msg" } } }
+                if !expected(seen, f.path, f.real, f.id) { fail No { msg: FOLDER_CHANGED.clone() } }
+                e.real = f.real.clone()
+                e.id = f.id.clone()
+            }
+            list.push(e)
+        }
+        if list.len() > PATHS_MOST { fail No { msg: "it takes $PATHS_MOST paths at most" } }
+        you.set_value(s.key, parsed(entries_json(list)))
+    }
+    for at in places { you.set_place(at.clone()) }
+    if !gives { return }
+    let now: Access = access_of(m, home, you)
+    for e in before {
+        let full: str = expand_home(home, e.path) ?? ""
+        if now.at(.Setting, full) is .Some(_) { continue }
+        let _ = you.drop_folder(full)
+        if now.at(.Permissions, full) is .Some(_) { you.switch_folder(full, true) }
+    }
+    // The list says it now, so it isn't kept twice.
+    for g in now.grants { if g.from == .Setting && now.works(g) && now.at(.User, g.path) is .Some(u) && (g.write || !u.write) && (g.real == "" || g.real == u.real && g.id == u.id) { you.folders.retain { o => o.path != g.path } } }
+}
+
+/// Stores a secret, or forgets it with "". The plugin has it when it is loaded again, which happens at once.
+pub fn Plugins.set_secret(mut p: Plugins, id: str, name: str, value: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let m: Manifest = p.manifest_of(id)?
+    let names: Vec<str> = m.permissions.secrets.clone()
+    if !names.contains(name) { fail No { msg: if names.is_empty() { "${m.shown_name()} doesn't use secrets" } else { "${m.shown_name()} doesn't use a secret called ${bfazai.quote(cut(clean_line(name, 80), 40))}; it uses ${std.text.join(names, ", ")}" } } }
+    p.disk.set_secret(id, name, value)?
+    p.refresh(id, "its secrets")?
+}
