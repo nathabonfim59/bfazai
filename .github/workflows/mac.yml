@@ -5,40 +5,48 @@ on:
 permissions: { contents: read }
 concurrency: { group: mac, cancel-in-progress: true }
 jobs:
-  mac:
+  build:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Install Blood
-        run: |
-          set -eu
-          v=0.0.23; a=blood-$v-macos-arm64.tar.gz; b=https://github.com/anomalyco/blood/releases/download/v$v
-          mkdir -p "$RUNNER_TEMP/dl" "$HOME/blood" && cd "$RUNNER_TEMP/dl"
-          curl -fsSL "$b/$a" -o "$a"; curl -fsSL "$b/SHA256SUMS.txt" -o SHA256SUMS.txt
-          grep "  $a\$" SHA256SUMS.txt | shasum -a 256 -c -
-          tar -xzf "$a" -C "$HOME/blood"; echo "$HOME/blood" >> "$GITHUB_PATH"
+      - run: bash scripts/macos/blood.sh
       - run: blood pkg fetch
       - run: blood build --dev -o bin/bfazai
-      - name: What this Mac allows
+      - run: bash scripts/macos/probe.sh
+      - uses: actions/upload-artifact@v7
+        with: { name: program, path: bin/bfazai, retention-days: 3 }
+  program:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix: { group: [app, tools, pages] }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: program, path: bin }
+      - run: chmod +x bin/bfazai && bash scripts/macos/check.sh bin/bfazai pics ${{ matrix.group }}
+      - uses: actions/upload-artifact@v7
         if: always()
-        run: bash scripts/macos/probe.sh
-      - name: The program
-        if: always()
-        run: bash scripts/macos/check.sh bin/bfazai pics
-      - name: Tests
-        if: always()
-        run: |
+        with: { name: "pictures-${{ matrix.group }}", path: pics, if-no-files-found: ignore }
+  tests:
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: { part: ["sys safety autostart agent desktop speech tools", "plugin stage hud ."] }
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/macos/blood.sh
+      - run: blood pkg fetch
+      - run: |
           # The program that macOS doesn't have, for the tests of what a command leaves behind.
           printf '#include <unistd.h>\nint main(int c,char**v){if(getpgrp()==getpid()&&fork())return 0;setsid();execvp(v[1],v+1);return 127;}' > "$RUNNER_TEMP/s.c"
           cc -o "$RUNNER_TEMP/setsid" "$RUNNER_TEMP/s.c" && sudo mkdir -p /usr/local/bin && sudo cp "$RUNNER_TEMP/setsid" /usr/local/bin/setsid
           # Socket paths are short there, and the usual folder's is long.
           mkdir -p /private/tmp/t; export TMPDIR=/private/tmp/t
-          bad=0
-          for part in "sys safety autostart" "agent desktop speech tools" "plugin stage hud" "$(ls *_tests.blood | tr '\n' ' ')"; do
-            perl -e 'alarm shift; exec @ARGV' 600 blood test $part --all-reaching || bad=1
-          done
-          exit $bad
-      - uses: actions/upload-artifact@v7
-        if: always()
-        with: { name: pictures, path: pics, if-no-files-found: ignore }
+          part="${{ matrix.part }}"; part="${part/ ./ $(ls *_tests.blood | tr '\n' ' ')}"
+          perl -e 'alarm shift; exec @ARGV' 900 blood test $part --all-reaching

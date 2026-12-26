@@ -2,11 +2,13 @@
 # bfazai on a real Mac, from the outside: its app, windows, tools, plugins, pages and what it does when a
 # person takes over. It uses the mouse, the keyboard and the user's own folders: never run it on a Mac
 # that somebody uses.
-# Usage: scripts/macos/check.sh bin/bfazai [folder for pictures]
+# Usage: scripts/macos/check.sh bin/bfazai [folder for pictures] [app|tools|pages|all]
+# The three groups are independent of each other, so that three Macs can do them at once.
 set -uo pipefail
-here=$(cd "$(dirname "$0")" && pwd); mkdir -p "${2:-pics}"; pics=$(cd "${2:-pics}" && pwd)
+here=$(cd "$(dirname "$0")" && pwd); group=${3:-all}; mkdir -p "${2:-pics}"; pics=$(cd "${2:-pics}" && pwd)
 [ -n "${CI:-}" ] || { echo "only for a Mac that nobody uses: set CI=1 if this is one"; exit 2; }
 bad=0; work=$(mktemp -d); cfg="$HOME/Library/Application Support/bfazai"; d=0; ws=0
+want() { [ "$group" = all ] || [ "$group" = "$1" ]; }
 part() { echo; echo "::group::$1"; }
 fin() { echo "::endgroup::"; }
 check() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: wanted '$3' in: ${2:0:1500}"; bad=1; fi; }
@@ -29,10 +31,10 @@ bash "$here/app.sh" "$1" "$work" --zip || bad=1
 b="$work/bfazai.app/Contents/MacOS/bfazai"
 check "its version" "$("$b" --version 2>&1)" "bfazai 0"
 check "where its extension is" "$(ls "$work/bfazai.app/Contents/Resources/extension")" "manifest.json"
-"$b" doctor 2>&1
-"$b" autostart 2>&1
+want app && { "$b" doctor 2>&1; "$b" autostart 2>&1; }
 fin
 
+if want app; then
 part "The daemon"
 up
 check "stays" "$(kill -0 $d 2>&1 && echo up; cat "$work/daemon.log")" up
@@ -57,8 +59,34 @@ for w in settings plugins; do open_window $w; shot "11-$w-dark"; hand wheel -5; 
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' 2>&1; defaults delete -g AppleInterfaceStyle 2>/dev/null
 fin
 
-part "The agent's tools"
+part "Changes from outside"
 down
+python3 - "$cfg/settings.json" <<'P'
+import json, os, sys
+p = sys.argv[1]; s = json.load(open(p)) if os.path.exists(p) else {}
+s["approvals"] = "yolo"; json.dump(s, open(p, "w"))
+P
+up; sleep 1; shot 60-outside; check "it asks" "$(st)" '"pending":{'; st | head -c 700; echo; "$b" ctl deny; sleep 1; check "and stays careful" "$(grep -c yolo "$cfg/agreed-settings.json" 2>/dev/null)" 0
+fin
+
+part "Voices"
+"$b" voice 2>&1 | head -30
+fin
+
+down
+part "Opened like an app"
+unset BFAZAI_SEEN_IN_CAPTURES
+cp -R "$work/bfazai.app" /Applications/bfazai.app; open /Applications/bfazai.app; sleep 5
+b=/Applications/bfazai.app/Contents/MacOS/bfazai; st | head -c 900; echo; shot 80-app
+check "its log is the user's alone" "$(ls -l "$HOME/Library/Logs/bfazai/bfazai.log" 2>&1)" "-rw-------"; cat "$HOME/Library/Logs/bfazai/bfazai.log" 2>/dev/null
+"$b" autostart on 2>&1; "$b" autostart 2>&1; "$b" autostart off 2>&1
+pkill -f /Applications/bfazai.app; sleep 1; rm -rf /Applications/bfazai.app
+fin
+
+fi
+
+if want tools; then
+part "The agent's tools"
 mkdir -p "$HOME/.local/bin"; cp "$here/claude" "$HOME/.local/bin/claude"; echo "a file" >"$HOME/note.txt"
 export BFAZAI_SEEN_IN_CAPTURES=1; up
 plan 'windows {}
@@ -111,6 +139,24 @@ check "denied by its shortcut" "$(cat "$HOME/agent.txt")" "denied"
 check "approved by its shortcut" "$(cat "$HOME/agent.txt")" "answered"
 fin
 
+part "The browser"
+if [ -d "/Applications/Microsoft Edge.app" ]; then
+    "$b" browser install edge 2>&1; mkdir -p "$work/ext"; cp -R "$work/bfazai.app/Contents/Resources/extension" "$work/ext/bfazai"
+    printf '<!doctype html><title>Shop</title><h1>Shop</h1><button onclick="this.textContent=\x27bought\x27">Buy</button><input placeholder=Name>' >"$work/shop.html"
+    ( cd "$work" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 ) & web=$!
+    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --no-first-run --no-default-browser-check --load-extension="$work/ext/bfazai" http://127.0.0.1:8765/shop.html >/dev/null 2>&1 & edge=$!
+    sleep 12; plan 'browser_tabs {}
+browser_snapshot {}'
+    "$b" ctl ask "browser"; for i in 1 2 3; do until_state waiting 6 && "$b" ctl approve; done; until_state done 10; shot 70-browser; cat "$HOME/agent.txt"; check "it reads the page" "$(cat "$HOME/agent.txt")" "Buy"
+    kill $edge $web 2>/dev/null
+else echo "no Edge here"; fi
+fin
+
+down
+fi
+
+if want pages; then
+export BFAZAI_SEEN_IN_CAPTURES=1; up
 part "Views of plugins"
 ( cd "$here/viewer" && zip -qr "$work/viewer.zip" . ); ( cd "$here/pager" && zip -qr "$work/pager.zip" . )
 "$b" plugin list; "$b" plugin install --yes "$work/viewer.zip" 2>&1 | tail -3
@@ -141,41 +187,8 @@ say "page close"; sleep 2; kits; say "page window"; sleep 2; say "try flood"; sl
 say "page close"; sleep 1; say "page log"; last 900
 fin
 
-part "Changes from outside"
 down
-python3 - "$cfg/settings.json" <<'P'
-import json, sys
-s = json.load(open(sys.argv[1])); s["approvals"] = "yolo"; json.dump(s, open(sys.argv[1], "w"))
-P
-up; sleep 1; shot 60-outside; check "it asks" "$(st)" '"pending":{'; st | head -c 700; echo; "$b" ctl deny; sleep 1; check "and stays careful" "$(grep -c yolo "$cfg/agreed-settings.json" 2>/dev/null)" 0
-fin
-
-part "Voices"
-"$b" voice 2>&1 | head -30
-fin
-
-part "The browser"
-if [ -d "/Applications/Microsoft Edge.app" ]; then
-    "$b" browser install edge 2>&1; mkdir -p "$work/ext"; cp -R "$work/bfazai.app/Contents/Resources/extension" "$work/ext/bfazai"
-    printf '<!doctype html><title>Shop</title><h1>Shop</h1><button onclick="this.textContent=\x27bought\x27">Buy</button><input placeholder=Name>' >"$work/shop.html"
-    ( cd "$work" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 ) & web=$!
-    "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --no-first-run --no-default-browser-check --load-extension="$work/ext/bfazai" http://127.0.0.1:8765/shop.html >/dev/null 2>&1 & edge=$!
-    sleep 12; plan 'browser_tabs {}
-browser_snapshot {}'
-    "$b" ctl ask "browser"; for i in 1 2 3; do until_state waiting 6 && "$b" ctl approve; done; until_state done 10; shot 70-browser; cat "$HOME/agent.txt"; check "it reads the page" "$(cat "$HOME/agent.txt")" "Buy"
-    kill $edge $web 2>/dev/null
-else echo "no Edge here"; fi
-fin
-down
-
-part "Opened like an app"
-unset BFAZAI_SEEN_IN_CAPTURES
-cp -R "$work/bfazai.app" /Applications/bfazai.app; open /Applications/bfazai.app; sleep 5
-b=/Applications/bfazai.app/Contents/MacOS/bfazai; st | head -c 900; echo; shot 80-app
-check "its log is the user's alone" "$(ls -l "$HOME/Library/Logs/bfazai/bfazai.log" 2>&1)" "-rw-------"; cat "$HOME/Library/Logs/bfazai/bfazai.log" 2>/dev/null
-"$b" autostart on 2>&1; "$b" autostart 2>&1; "$b" autostart off 2>&1
-pkill -f /Applications/bfazai.app; sleep 1; rm -rf /Applications/bfazai.app
-fin
+fi
 
 ls ~/Library/Logs/DiagnosticReports 2>/dev/null | grep -i bfazai && bad=1
 for f in ~/Library/Logs/DiagnosticReports/bfazai*; do [ -f "$f" ] && cp "$f" "$pics/"; done
