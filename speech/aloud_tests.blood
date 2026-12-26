@@ -39,6 +39,8 @@ fn acting(mut a: Aloud, title: str) needs { std.sys.Host } {
 }
 
 test "the daemon's voice speaks, falls silent and leaves nothing behind" {
+    // The pretended server is one of Linux.
+    if !std.os.linux() { return }
     provide { bfazai.sys.Sys, std.sys.Host } {
         let t: std.r#test.TempDir = scratch()?
         let dir: str = t.path().clone()
@@ -60,6 +62,8 @@ test "the daemon's voice speaks, falls silent and leaves nothing behind" {
 }
 
 test "a voice is tried in Settings, one at a time and never into the microphone" {
+    // The pretended server is one of Linux.
+    if !std.os.linux() { return }
     provide { bfazai.sys.Sys, std.sys.Host } {
         let t: std.r#test.TempDir = scratch()?
         let dir: str = t.path().clone()

@@ -670,7 +670,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
             if at != 0 { rest = std.num.min(rest, std.num.min((at - std.num.min(at, std.sys.Clock.now())) / bfazai.MS + 1, 60000).to_i32()) }
         }
         if w.shown is .None && !w.scheme.known { rest = std.num.min(rest, 20) }
-        let _ = bfazai.sys.wait(mut fds, rest)
+        let _ = bfazai.sys.wait(mut fds, if w.conn.answered() { 0 } else { rest })
         let now: u64 = std.sys.Clock.now()
         if w.scheme.pump() { w.dirty = true }
         let _ = w.conn.fill(0)

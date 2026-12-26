@@ -74,8 +74,9 @@ fn mac_new_window(framed: bool, title: str, at: Box, host: bool) -> u64 needs { 
         let _ = msg1(win, "setBackgroundColor:", msg(ns("NSColor"), "clearColor"))
         let _ = msg1(win, "setHasShadow:", 0)
         let _ = msg1(win, "setHidesOnDeactivate:", 0)
-        // Over every program's windows, the views under the capsule; on every space, also over a full screen.
-        let _ = msg1(win, "setLevel:", if title == "bfazai" { 25 } else { 24 })
+        // Over every program's windows and the menu bar (24), the views under the capsule; on every space,
+        // also over a full screen.
+        let _ = msg1(win, "setLevel:", if title == "bfazai" { 26 } else { 25 })
         let _ = msg1(win, "setCollectionBehavior:", 1 | 16 | 64 | 256)
         if host { let _ = msg1(layer, "setMasksToBounds:", 1) }
         return win

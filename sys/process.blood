@@ -37,6 +37,8 @@ pub struct Peer {
     pub pid: i32 = 0
     /// `boot_now` after the connection was accepted. A process that began later only has the number.
     pub accepted: u64 = 0
+    /// It went away before anybody could look.
+    pub gone: bool = false
     /// A handle on the process itself, -1 when the system gives none.
     handle: i32 = -1
 }
@@ -146,7 +148,11 @@ pub fn boot_now() -> u64 needs { Sys } {
 pub fn peer_of(fd: i32) -> Peer needs { Sys } {
     if std.os.target() is .Windows { return w_peer(fd) }
     let p: Peer = Peer { accepted: boot_now() }
-    if std.os.target() is .MacOs { p.pid = m_peer(fd).0 }
+    if std.os.target() is .MacOs {
+        p.pid = m_peer(fd).0
+        // macOS only forgets the number once the other end is closed.
+        p.gone = p.pid <= 0
+    }
     if std.os.target() is .Linux {
         let cred: Vec<u32> = [0, 0, 0]
         let len: IntOut = IntOut { value: 12 }

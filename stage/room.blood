@@ -133,7 +133,7 @@ fn Room.wait_round(mut r: Room, rest: i32) needs { bfazai.sys.Sys, std.sys.Host 
     if r.link.pending() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
     r.scheme.watch(mut fds)
     r.reader.watch(mut fds)
-    let _ = bfazai.sys.wait(mut fds, rest)
+    let _ = bfazai.sys.wait(mut fds, if r.conn.answered() { 0 } else { rest })
     r.link.fill(0)
 }
 

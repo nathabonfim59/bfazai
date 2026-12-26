@@ -231,6 +231,8 @@ fn beside(mut b: Brain, mut f: bfazai.speech.Fake, done: (Brain, bfazai.speech.F
 }
 
 test "the answer is read aloud, and the microphone waits until it is quiet" {
+    // The pretended server is one of Linux.
+    if !std.os.linux() { return }
     provide { bfazai.sys.Sys, std.sys.Host } {
         let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-aloud")?
         let dir: str = t.path().clone()

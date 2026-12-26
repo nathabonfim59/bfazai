@@ -33,6 +33,7 @@ pub fn Commands.trace(c: Commands, caller: bfazai.sys.Peer) -> Origin needs { bf
 }
 
 fn Commands.kin(c: Commands, caller: bfazai.sys.Peer) -> Kin needs { bfazai.sys.Sys } {
+    if caller.gone { return .Gone }
     if caller.pid <= 0 { return .Unsure }
     let me: i32 = bfazai.sys.my_pid()
     let p: bfazai.sys.Proc = match bfazai.sys.look(caller.pid) {
@@ -60,7 +61,12 @@ fn Commands.kin(c: Commands, caller: bfazai.sys.Peer) -> Kin needs { bfazai.sys.
             // A parent's may well be closed to us: a login shell's is root's.
             .None => if p.pid == caller.pid { sure = false },
         }
-        if p.parent <= 1 { return if sure { .Stranger } else { .Unsure } }
+        if p.parent <= 1 {
+            // macOS hands what lost its parent to launchd, not to the keeper. Without the mark nothing tells
+            // it from a program the user opened since, so what began after a command may be the command's.
+            if std.os.macos() { for x in c.all { if x.pid > 0 && bfazai.sys.look(x.pid) is .Found(k) && p.start >= k.start { sure = false } } }
+            return if sure { .Stranger } else { .Unsure }
+        }
         if bfazai.sys.look(p.parent) is .Found(up) && up.start <= p.start {
             p = up.clone()
             continue

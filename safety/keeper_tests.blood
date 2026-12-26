@@ -88,7 +88,8 @@ test "whatever a command leaves running ends with it, and is named" {
         let pids: Vec<str> = out.trim().split("\n")
         std.r#test.assert_eq("pids in $out", pids.len(), 5)
         for p in pids { assert !alive(p) }
-        assert r.code == 0 && r.ended == ["sleep"] && r.left.is_empty()
+        std.r#test.assert_eq("ended", std.text.join(r.ended, " "), "sleep")
+        assert r.code == 0 && r.left.is_empty()
     }
 }
 

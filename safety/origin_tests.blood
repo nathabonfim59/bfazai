@@ -35,6 +35,15 @@ fn next(d: Door, c: Commands) -> str needs { bfazai.sys.Sys } {
     if !o.ours { "the user" } else if o.command == "" { "a command" } else { o.command }
 }
 
+/// Whose a program without parents is while no command runs.
+fn from_orphan(d: Door) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let c: bfazai.sys.Child = bfazai.sys.spawn(shell("(setsid env ${d.client} &)", "")) catch { bfazai.sys.SysError { .. } => return "it didn't start" }
+    let whose: str = next(d, Commands {})
+    let _ = c.kill_group()
+    let _ = c.try_wait()
+    whose
+}
+
 fn known(mark: str, pid: i32) -> Commands {
     let c: Commands = Commands {}
     c.begin(mark, "A command")
@@ -91,7 +100,9 @@ test "the user's own programs are the user's, also while a command runs" {
         assert next(d, busy) == "the user"
         // As a terminal: its parents lead elsewhere.
         let other: bfazai.sys.Child = bfazai.sys.spawn(shell("(setsid env ${d.client} &)", ""))?
-        assert next(d, busy) == "the user"
+        // On macOS it can't be told from what a command left behind, and counts as that while one runs.
+        assert next(d, busy) == if std.os.macos() { "m1" } else { "the user" }
+        assert !std.os.macos() || from_orphan(d) == "the user"
         // What an earlier command left behind has its mark.
         let old: bfazai.sys.Child = bfazai.sys.spawn(shell("(setsid env ${d.client} &)", "m0"))?
         assert next(d, busy) == "a command"

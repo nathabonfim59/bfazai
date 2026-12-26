@@ -186,6 +186,10 @@ pub fn Conn.check(c: Conn) fails { bfazai.Fail } {
     if c.dead != "" { fail bfazai.Fail { msg: c.dead.clone() } }
 }
 
+/// Whether there are answers already that no wait would tell of: our own windows give theirs while a
+/// request is carried out.
+pub fn Conn.answered(c: Conn) -> bool { c.g.on && c.inbuf.len() > 0 }
+
 /// Reads what the compositor sent, waiting up to `timeout_ms`. Answers whether anything came.
 pub fn Conn.fill(mut c: Conn, timeout_ms: i32) -> bool needs { bfazai.sys.Sys } {
     if c.g.on {

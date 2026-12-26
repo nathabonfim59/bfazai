@@ -892,7 +892,7 @@ pub fn Hud.watch(h: Hud, mut fds: Vec<bfazai.sys.PollFd>) {
 
 pub fn Hud.due(h: Hud) -> u64 {
     if !h.on { return 0 }
-    if h.queued { return 1 }
+    if h.queued || h.conn.answered() { return 1 }
     let at: u64 = h.view.due()
     let frame: u64 = if h.capsule.is_empty() { 0 } else { h.frame }
     if frame != 0 && (at == 0 || frame < at) { at = frame }

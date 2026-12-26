@@ -12,6 +12,7 @@ test "a memfd keeps what is written at an offset" {
 }
 
 test "a descriptor crosses a socket pair with its bytes" {
+    if !std.os.linux() { return }
     provide { Sys } {
         let (a, b) = socket_pair()?
         let fd: i32 = memfd("t", 4)?

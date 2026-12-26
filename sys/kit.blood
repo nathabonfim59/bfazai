@@ -522,6 +522,8 @@ pub fn kit_ask_pong(web: u64) needs { Sys } {
 pub fn kit_place(web: u64, x: i32, y: i32, w: i32, h: i32) needs { Sys } {
     let s: f64 = fineness()
     let all: Area = frame(msg(web, "superview"))
+    // The window may get its height after this: what is below the page gives way (NSViewMinYMargin).
+    let _ = msg1(web, "setAutoresizingMask:", 8)
     let _ = msg_area(web, "setFrame:", Area { x: x.to_f64() / s, y: all.h - (y + h).to_f64() / s, w: w.to_f64() / s, h: h.to_f64() / s }, 0, 0, 0)
 }
 

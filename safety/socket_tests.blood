@@ -152,6 +152,11 @@ test "in yolo mode too a command's weaker settings are asked about, others not" 
             new.theme = "dark"
             r.command(calling(root, "ctl.settings {\"Settings\":${std.json.encode(bfazai.config.show(new))}}", ""))?
             assert r.question() == "" && r.b.settings.theme == "dark"
+            // Takeover detection is always on there.
+            if std.os.macos() {
+                r.b.close()
+                return
+            }
             new.need_takeover = false
             r.command(calling(root, "ctl.settings {\"Settings\":${std.json.encode(bfazai.config.show(new))}}", ""))?
             assert r.question() == "Change bfazai's settings?" && r.b.settings.need_takeover

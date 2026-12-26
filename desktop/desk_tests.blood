@@ -156,6 +156,7 @@ fn tell(mut d: Desk, obj: u32, op: u16, a: bfazai.wl.Args) {
 }
 
 test "another compositor's windows come from its toplevels" { provide { bfazai.sys.Sys } {
+    if !std.os.linux() { return }
     let d: Desk = closed(false)
     d.toplevels = 9
     d.outputs = [Output { name: "DP-1", obj: 5 }]

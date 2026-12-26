@@ -35,7 +35,7 @@ want app && { "$b" doctor 2>&1; "$b" autostart 2>&1; }
 fin
 
 if want app; then
-up; hand windows | grep -i bfazai >"$work/seen"; check "its windows stay out of pictures" "$(cat "$work/seen")" "shared 0"; down
+up; "$b" ctl type; sleep 1; hand windows | grep -i bfazai >"$work/seen"; "$b" ctl cancel; check "its windows stay out of pictures" "$(cat "$work/seen")" "shared 0"; down
 export BFAZAI_SEEN_IN_CAPTURES=1 # from here on they are in them
 part "The daemon"
 up
@@ -133,7 +133,8 @@ wait {"seconds":6}
 click {"x":560,"y":460,"label":"Two"}'
 "$b" ctl ask "again"; sleep 4; hand move 700 300; hand move 720 320; hand move 760 350; sleep 1
 check "it pauses" "$(st)" '"state":"paused"'; shot 30-taken; "$b" ctl resume; until_state done 20; cat "$HOME/agent.txt"
-# Answers by keyboard: refused here, for no command runs.
+# Answers by keyboard. The person agreed to Yolo mode above.
+"$b" ctl yolo off
 plan 'run_command {"command":"echo answered"}'
 "$b" ctl ask "a question"; until_state waiting 10; hand key 51 ctrl alt; sleep 1; st | head -c 300; echo; until_state done 10; cat "$HOME/agent.txt"
 check "denied by its shortcut" "$(cat "$HOME/agent.txt")" "denied"
@@ -163,10 +164,9 @@ part "Views of plugins"
 ( cd "$here/viewer" && zip -qr "$work/viewer.zip" . ); ( cd "$here/pager" && zip -qr "$work/pager.zip" . )
 "$b" plugin list; "$b" plugin install --yes "$work/viewer.zip" 2>&1 | tail -3
 for m in fullscreen window panel fullscreen; do
-    say "view $m"; shot "40-view-$m"; hand windows | grep -i bfazai; pgrep -fl view-room
+    say "view $m"; shot "40-view-$m"; hand windows | grep -i bfazai >"$work/seen"; cat "$work/seen"
+    [ $m = fullscreen ] && check "a full screen is there" "$(cat "$work/seen")" "| 0 0 1024 768 |"
 done
-# Where the process of a view is when nothing is seen of it.
-sleep 3; hand windows | grep -i bfazai; shot 41-view-later; v=$(pgrep -f view-room | head -1); [ -n "$v" ] && sample "$v" 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -60 | cut -c1-200
 hand key 40; hand key 53; sleep 1; say "view log"; say "view close"; last 900
 fin
 
@@ -188,7 +188,8 @@ hand click 200 230; for c in 0 11 8; do hand key $c; done; sleep 1; shot 52-type
 hand click 150 185; sleep 1; echo "clipboard: $(hand clipboard)"; check "a page can't use the clipboard" "$(hand clipboard)" secret
 say "page log"; last 1500
 say "page panel"; sleep 2; shot 53-panel; say "page window"; sleep 2; shot 54-window
-osascript -e 'delay 0.1' ; say "try hang"; sleep 14; shot 55-hang; kits
+osascript -e 'delay 0.1' ; say "try hang"; for i in 1 2 3; do sleep 4; shot 55-hang-$i; done; kits
+v=$(pgrep -f 'web-room|view-room' | head -1); ps -Ao pid,ppid,etime,command | grep -v grep | grep -i 'bfazai\|WebContent' | cut -c1-160; [ -n "$v" ] && sample "$v" 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | grep blood | head -12 | cut -c1-200
 say "page close"; sleep 2; kits; say "page window"; sleep 2; say "try flood"; sleep 5; shot 56-flood; kits
 say "page close"; sleep 1; say "page log"; last 900
 fin
