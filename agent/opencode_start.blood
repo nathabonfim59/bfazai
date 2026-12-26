@@ -15,9 +15,8 @@ const LOGIN_LEFT: i64 = 3_600_000
 const OPENCODE_BEST: str = "opencode-go/muse-ember-1.1"
 const DENY: str = "{\"action\":\"tool.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"plugin.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"skill.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"mcp.use\",\"resource\":\"*\",\"effect\":\"deny\"},{\"action\":\"websearch.use\",\"resource\":\"*\",\"effect\":\"deny\"}"
 
-fn opencode_exe() -> str needs { std.sys.Host } fails { bfazai.Fail } {
-    let exe: str = located("opencode", "install OpenCode and log in")?
-    exe
+fn opencode_exe() -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    located("opencode", "install OpenCode and log in")?
 }
 
 pub fn cache_dir() -> str needs { std.sys.Env } {
@@ -34,34 +33,24 @@ fn opencode_env(dir: str) -> Vec<str> needs { std.sys.Env } {
 
 /// Where OpenCode's commands run: with settings that allow nothing, on one database.
 struct Place {
-    exe: str
+    exe: Vec<str>
     dir: str
     env: Vec<str>
 }
 
-fn Place.run(p: Place, config: str, db: str, args: Vec<str>, input: str) -> str needs { std.sys.Host } fails { bfazai.Fail } {
-    let c: std.sys.Command = std.sys.command("/bin/sh")
-    // Its input must not be ours, where the daemon's first request already waits.
-    c.args = ["-c", "f=$$1; shift; exec \"$$@\" <\"$$f\"", "sh", input.clone(), p.exe.clone()]
-    for a in args { c.args.push(a.clone()) }
-    for a in ["--standalone", "--log-level", "none"] { c.args.push(a.clone()) }
-    c.cwd = "${p.dir}/cwd"
+fn Place.run(p: Place, config: str, db: str, args: Vec<str>, input: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let argv: Vec<str> = p.exe.clone()
+    for a in args { argv.push(a.clone()) }
+    for a in ["--standalone", "--log-level", "none"] { argv.push(a.clone()) }
     let env: Vec<str> = p.env.clone()
     env.push("OPENCODE_CONFIG_DIR=${p.dir}/$config")
     env.push("OPENCODE_CONFIG=${p.dir}/$config/opencode.json")
     env.push("OPENCODE_DB=$db")
-    c.env = .Some(env)
-    c.timeout_ns = COMMAND_TIME
     let what: str = "opencode ${std.text.join(args.slice(0, std.num.min(args.len(), 2)), " ")}"
-    try {
-        let r: std.sys.BytesOutput = std.sys.run_bytes(c, COMMAND_MOST)?
-        if r.timed_out || r.truncated || r.status != (.Code { code: 0 }) { fail bfazai.Fail { msg: "$what failed" } }
-        std.text.from_utf8(r.stdout)?
-    } catch {
-        std.sys.IoError { .. } => fail bfazai.Fail { msg: "$what did not finish" },
-        std.Malformed { .. } => fail bfazai.Fail { msg: "$what failed" },
-        bfazai.Fail { msg } => fail bfazai.Fail { msg },
-    }
+    let r: bfazai.sys.Said = bfazai.sys.run_whole(bfazai.sys.Spawn { argv, env, cwd: "${p.dir}/cwd", stdin: true }, input, COMMAND_TIME, COMMAND_MOST) catch { bfazai.sys.SysError { .. } => fail bfazai.Fail { msg: "$what did not finish" } }
+    if r.exit == .Running { fail bfazai.Fail { msg: "$what did not finish" } }
+    if r.exit != .Code(0) { fail bfazai.Fail { msg: "$what failed" } }
+    std.text.from_utf8(r.out) catch { std.Malformed { .. } => fail bfazai.Fail { msg: "$what failed" } }
 }
 
 /// What models.dev says about every model, kept for a day. OpenCode's own copy is the last resort.
@@ -112,18 +101,18 @@ fn seeing(listed: str, data: std.json.Value) -> Vec<str> {
     all
 }
 
-fn opencode_place(dir: str, exe: str) -> Place needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+fn opencode_place(dir: str, exe: Vec<str>) -> Place needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     write_private("$dir/own/opencode.json", "{\"$$schema\":\"https://opencode.ai/config.json\",\"update\":\"disable\",\"policies\":[$DENY]}")?
     Place { exe: exe.clone(), dir: dir.clone(), env: opencode_env(dir) }
 }
 
 /// The user's models that can see pictures.
 fn opencode_models() -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let exe: str = opencode_exe()?
+    let exe: Vec<str> = opencode_exe()?
     let dir: str = private_home()?
     defer { remove_dir(dir) }
     let p: Place = opencode_place(dir, exe)?
-    seeing(p.run("own", opencode_db(), ["models"], "/dev/null")?, models_data(cache_dir(), dir)?)
+    seeing(p.run("own", opencode_db(), ["models"], "")?, models_data(cache_dir(), dir)?)
 }
 
 /// Which login a provider uses: OpenCode Go can come with the OpenCode account.
@@ -199,40 +188,34 @@ fn must(name: str) -> str needs { std.sys.Env } fails { bfazai.Fail } {
     v
 }
 
-/// The process the daemon starts: `opencode-agent DIR OPENCODE MODEL browser|""`.
+/// The process the daemon starts: `opencode-agent DIR MODEL PROGRAM…`, the last being
+/// OpenCode and the words that always come first.
 pub fn become_opencode(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host } fails { bfazai.Fail } {
-    if args.len() != 3 { fail bfazai.Fail { msg: "only the bfazai daemon starts this" } }
+    if args.len() < 3 { fail bfazai.Fail { msg: "only the bfazai daemon starts this" } }
     let dir: str = args[0].clone()
-    let exe: str = args[1].clone()
-    let wanted: str = args[2].clone()
+    let wanted: str = args[1].clone()
+    let exe: Vec<str> = args.slice(2, args.len())
     let source: str = must("BFAZAI_OPENCODE_DB")?
     let own: str = "$dir/data/opencode/opencode.db"
     let p: Place = opencode_place(dir, exe)?
-    let models: Vec<str> = seeing(p.run("own", source, ["models"], "/dev/null")?, models_data(must("BFAZAI_CACHE")?, dir)?)
+    let models: Vec<str> = seeing(p.run("own", source, ["models"], "")?, models_data(must("BFAZAI_CACHE")?, dir)?)
     if models.is_empty() { fail bfazai.Fail { msg: "OpenCode has no model that can see the screen; log in to a provider that does" } }
     let model: str = if models.contains(wanted) { wanted } else { models[0].clone() }
-    let list: std.json.Value = json(p.run("own", source, ["auth", "list", "--format", "json"], "/dev/null")?)?
+    let list: std.json.Value = json(p.run("own", source, ["auth", "list", "--format", "json"], "")?)?
     let login: str = login_of(model[0..(model.find("/") ?? 0)].clone(), list)
-    let exported: std.json.Value = json(p.run("own", source, ["auth", "export", login.clone()], "/dev/null")?)?
-    write_private("$dir/tmp/login", one_login(exported, login, std.sys.Clock.wall().ns / 1_000_000)?)?
-    let _ = p.run("own", own, ["auth", "import"], "$dir/tmp/login") catch { bfazai.Fail { .. } => fail bfazai.Fail { msg: "OpenCode did not take the login for $login" } }
-    std.sys.Fs.remove_tree("$dir/tmp/login") catch { std.sys.IoError { .. } => {} }
-    let copied: std.json.Value = json(p.run("own", own, ["auth", "list", "--format", "json"], "/dev/null")?)?
+    let exported: std.json.Value = json(p.run("own", source, ["auth", "export", login.clone()], "")?)?
+    let given: str = one_login(exported, login, std.sys.Clock.wall().ns / 1_000_000)?
+    let _ = p.run("own", own, ["auth", "import"], given) catch { bfazai.Fail { .. } => fail bfazai.Fail { msg: "OpenCode did not take the login for $login" } }
+    let copied: std.json.Value = json(p.run("own", own, ["auth", "list", "--format", "json"], "")?)?
     if copied.len() != 1 || (if copied.at_view(0) is .Some(x) { text_of(x, "id") } else { "" }) != login { fail bfazai.Fail { msg: "OpenCode has other logins than the one bfazai gave it" } }
-    let me: str = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => fail bfazai.Fail { msg: "can't find bfazai itself" } }
+    let me: str = std.sys.Process.self_path() ?? fail bfazai.Fail { msg: "can't find bfazai itself" }
     write_private("$dir/config/opencode.json", opencode_config(dir, me, must("BFAZAI_SOCKET")?, must("BFAZAI_MCP_SESSION")?, model, login, must("BFAZAI_PROMPT")?))?
-    let env: std.sys.EnvMap = std.sys.EnvMap.empty()
-    try {
-        for e in p.env {
-            let at: u64 = e.find("=")?
-            env = (move env).set(e[0..at].clone(), e[at + 1..e.len()].clone())?
-        }
-        env = (move env).set("OPENCODE_CONFIG_DIR", "$dir/config")?
-        env = (move env).set("OPENCODE_CONFIG", "$dir/config/opencode.json")?
-        env = (move env).set("OPENCODE_DB", own)?
-        std.sys.exec_replace(exe, [exe.clone(), "acp", "--log-level", "none"], env)?
-    } catch { std.Malformed { .. } => {}, std.os.Errno { .. } => {}, std.NotFound => {} }
-    fail bfazai.Fail { msg: "can't start opencode" }
+    let env: Vec<str> = p.env.clone()
+    env.push("OPENCODE_CONFIG_DIR=$dir/config")
+    env.push("OPENCODE_CONFIG=$dir/config/opencode.json")
+    env.push("OPENCODE_DB=$own")
+    for w in ["acp", "--log-level", "none"] { exe.push(w.clone()) }
+    bfazai.sys.become(exe, env) catch { bfazai.sys.SysError { .. } => fail bfazai.Fail { msg: "can't start opencode" } }
 }
 
 fn json(text: str) -> std.json.Value fails { bfazai.Fail } {

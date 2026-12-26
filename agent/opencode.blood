@@ -14,15 +14,15 @@ struct Spoken {
 
 /// The database with the user's OpenCode logins.
 pub fn opencode_db() -> str needs { std.sys.Env } {
-    let home: str = std.sys.Env.var("XDG_DATA_HOME") ?? ""
+    let home: str = if bfazai.sys.made_up("XDG_DATA_HOME") { "" } else { std.sys.Env.var("XDG_DATA_HOME") ?? "" }
     if home == "" { home = "${std.sys.Env.var("HOME") ?? ""}/.local/share" }
     let db: str = std.sys.Env.var("OPENCODE_DB") ?? ""
-    if db.starts_with("/") { return db }
+    if bfazai.sys.rooted(db) { return db }
     "$home/opencode/${if db == "" { "opencode.db" } else { db }}"
 }
 
 fn start_opencode(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let exe: str = opencode_exe()?
+    let exe: Vec<str> = opencode_exe()?
     let dir: str = private_home()?
     try {
         let env: Vec<str> = opencode_env(dir)
@@ -31,7 +31,8 @@ fn start_opencode(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fai
         env.push("BFAZAI_PROMPT=${c.prompt()}")
         env.push("BFAZAI_OPENCODE_DB=${opencode_db()}")
         env.push("BFAZAI_CACHE=${cache_dir()}")
-        let argv: Vec<str> = [c.exe.clone(), "opencode-agent", dir.clone(), exe, c.model.clone()]
+        let argv: Vec<str> = [c.exe.clone(), "opencode-agent", dir.clone(), c.model.clone()]
+        for w in exe { argv.push(w.clone()) }
         let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "$dir/cwd", stdin: true })?
         let a: Agent = over(child, dir, [c.capability.clone()], c.past.clone())
         a.kind = .OpenCode

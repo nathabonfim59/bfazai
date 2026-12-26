@@ -55,10 +55,13 @@ fn Agent.answered(mut a: Agent, v: std.json.Value) -> str {
 fn plain_env(dir: str) -> Vec<str> needs { std.sys.Env } {
     let env: Vec<str> = []
     for e in clean_env() {
-        if !["HOME=", "XDG_", "CLAUDE_", "TMPDIR="].any({ p => e.starts_with(p) }) { env.push(e.clone()) }
+        if !["HOME=", "XDG_", "CLAUDE_", "TMPDIR=", "USERPROFILE=", "HOMEDRIVE=", "HOMEPATH=", "APPDATA=", "LOCALAPPDATA=", "TEMP=", "TMP="].any({ p => e.starts_with(p) }) { env.push(e.clone()) }
     }
     for (name, sub) in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("XDG_DATA_HOME", "data"), ("XDG_STATE_HOME", "state"), ("XDG_CACHE_HOME", "cache"), ("XDG_RUNTIME_DIR", "runtime"), ("TMPDIR", "tmp")] {
         env.push("$name=$dir/$sub")
+    }
+    if std.os.windows() {
+        for (name, sub) in [("USERPROFILE", "home"), ("APPDATA", "config"), ("LOCALAPPDATA", "data"), ("TEMP", "tmp"), ("TMP", "tmp")] { env.push("$name=${"$dir/$sub".replace("/", "\\")}") }
     }
     env
 }
@@ -91,20 +94,30 @@ pub fn codex_login() -> str needs { std.sys.Env } {
 }
 
 fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let exe: str = located("codex", "install Codex and log in")?
+    let argv: Vec<str> = located("codex", "install Codex and log in")?
     let login: str = codex_login()
     if !(std.sys.Fs.exists(login) ?? false) { fail bfazai.Fail { msg: "Codex isn't logged in; run codex login" } }
     let dir: str = private_home()?
     try {
         let mcp: str = "\n[mcp_servers.bfazai]\nargs = [\"mcp\"]\ncommand = ${toml(c.exe)}\nenabled = true\ndefault_tools_approval_mode = \"approve\"\nenv = { BFAZAI_SOCKET = ${toml(c.socket)}, BFAZAI_MCP_SESSION = ${toml(c.capability)} }\nomit_tools_from = [\"code_mode\", \"deferred\"]\nrequired = true\nstartup_readiness = \"connection\"\ntool_timeout_sec = 600.0\n"
         write_private("$dir/own/config.toml", "$CODEX_CONFIG${if c.list { "" } else { mcp }}")?
-        // A link, so that a login Codex renews is renewed for the user too.
-        std.sys.Fs.symlink(login, "$dir/own/auth.json")?
+        // A link, so that a login Codex renews is renewed for the user too. Links need a right on
+        // Windows that few have: there it is a copy, and `keep_login` brings a renewed one back.
+        let was: Vec<u8> = []
+        if std.os.windows() {
+            was = std.sys.Fs.read(login)?
+            write_private("$dir/own/auth.json", std.text.from_utf8_lossy(was))?
+        } else { std.sys.Fs.symlink(login, "$dir/own/auth.json")? }
         let env: Vec<str> = plain_env(dir)
         env.push("CODEX_HOME=$dir/own")
-        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe, "app-server", "--strict-config", "--stdio"], env, cwd: "$dir/cwd", stdin: true })?
+        for w in ["app-server", "--strict-config", "--stdio"] { argv.push(w.clone()) }
+        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "$dir/cwd", stdin: true })?
         let a: Agent = over(child, dir, [c.capability.clone()], c.past.clone())
         a.kind = .Codex
+        if std.os.windows() {
+            a.login = login.clone()
+            a.login_was = was
+        }
         a.begin(c)
         a.request("initialize", "{\"clientInfo\":{\"name\":\"bfazai\",\"title\":\"bfazai\",\"version\":\"${bfazai.VERSION}\"},\"capabilities\":{\"experimentalApi\":true}}")
         a
@@ -122,6 +135,18 @@ fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails 
             fail bfazai.Fail { msg: bfazai.sys.SysError { code, what }.text() }
         },
     }
+}
+
+/// Brings a login that Codex renewed in its copy back to the user's file, unless that has changed too.
+fn Agent.keep_login(a: Agent) needs { bfazai.sys.Sys, std.sys.Host } {
+    try {
+        let now: Vec<u8> = std.sys.Fs.read("${a.dir}/own/auth.json")?
+        if now == a.login_was || !(std.json.Value.parse_bytes(now)? is .Object { .. }) { return }
+        if std.sys.Fs.read(a.login)? != a.login_was { return }
+        let new: str = "${a.login}.bfazai-new"
+        write_private(new, std.text.from_utf8(now)?)?
+        std.sys.Fs.rename(new, a.login)?
+    } catch { std.sys.IoError { .. } => {}, std.json.Bad { .. } => {}, std.Malformed { .. } => {}, bfazai.Fail { .. } => {} }
 }
 
 fn Agent.begin(mut a: Agent, c: Config) needs { std.sys.Clock } {

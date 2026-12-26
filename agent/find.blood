@@ -7,6 +7,20 @@ fn user_bins() -> Vec<str> { [".local/bin", ".claude/local", ".opencode/bin", ".
 
 /// The absolute path of an agent's program: from PATH, else from the usual folders in the home.
 pub fn find(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.os.windows() {
+        // An installer's program before npm's command file, in every folder.
+        if program.contains("/") { return .None }
+        let folders: Vec<str> = bfazai.sys.folders(std.sys.Env.var("PATH") ?? "")
+        for d in user_bins() { folders.push("${std.sys.Env.var("HOME") ?? ""}/$d") }
+        folders.push("${std.sys.Env.var("APPDATA") ?? ""}/npm")
+        for d in folders {
+            for end in [".exe", ".cmd"] {
+                let p: str = "${bfazai.sys.slashes(d.replace("\"", ""))}/$program$end"
+                if bfazai.sys.rooted(p) && (std.sys.Fs.exists(p) ?? false) { return .Some(p) }
+            }
+        }
+        return .None
+    }
     if std.sys.which(program, .AllowScripts) is .Some(p) { return .Some(p) }
     let home: str = std.sys.Env.var("HOME") ?? ""
     if program.contains("/") || !bfazai.sys.rooted(home) { return .None }
@@ -14,6 +28,9 @@ pub fn find(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
     .None
 }
 
-fn located(program: str, fix: str) -> str needs { std.sys.Env, std.sys.Fs } fails { bfazai.Fail } {
-    find(program) ?? fail bfazai.Fail { msg: "find $program: not in PATH or ~/${std.text.join(user_bins(), ", ~/")}; $fix" }
+/// The program and the words that always come first, ready to be started.
+pub fn located(program: str, fix: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let file: str = find(program) ?? fail bfazai.Fail { msg: "find $program: not in PATH or ~/${std.text.join(user_bins(), ", ~/")}; $fix" }
+    if file.ends_with(".cmd") { return unwrapped(file)? }
+    [file]
 }

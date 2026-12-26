@@ -1,0 +1,68 @@
+namespace bfazai.sys
+
+/// What a program said and how it ended: `.Running` when it was stopped for taking too long or saying
+/// too much.
+pub struct Said {
+    pub out: Vec<u8>
+    pub exit: Exit
+}
+
+/// Runs a program to its end with `input` as its input.
+pub fn run_whole(s: Spawn, input: str, time: u64, most: u64) -> Said needs { Sys, std.sys.Clock } fails { SysError } {
+    let c: Child = spawn(s)?
+    let left: Lines = lines(1)
+    left.out_buf.push_str(input)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let junk: std.bytes.Bytes = std.bytes.Bytes.new()
+    let end: u64 = std.sys.Clock.now() + time
+    let done: bool = false
+    while !done && out.len() <= most && std.sys.Clock.now() < end {
+        if c.stdin >= 0 && (!left.flush(c.stdin) || !left.pending()) {
+            close(c.stdin)
+            c.stdin = -1
+        }
+        if c.stderr >= 0 && read_some(c.stderr, mut junk, 65536) == .Closed {
+            close(c.stderr)
+            c.stderr = -1
+        }
+        junk.clear()
+        match read_some(c.stdout, mut out, 65536) {
+            .Closed => done = true,
+            .Empty => { let _ = wait_one(c.stdout, POLLIN, 50) },
+            _ => {},
+        }
+    }
+    let exit: Exit = c.try_wait()
+    while done && exit == .Running && std.sys.Clock.now() < end {
+        nap(2)
+        exit = c.try_wait()
+    }
+    let _ = c.kill_group()
+    if exit == .Running {
+        for _ in 0..500 {
+            if c.try_wait() != .Running { break }
+            nap(2)
+        }
+    }
+    c.close_pipes()
+    Said { out: std.bytes.Bytes.into_vec(move out), exit }
+}
+
+/// Turns this process into another program, with the pipes and the folder it has. Windows has no such
+/// thing: there the program runs below this one, which ends when it does.
+pub fn become(argv: Vec<str>, env: Vec<str>) needs { Sys, std.sys.Host, std.sys.ProcSys } fails { SysError } {
+    if std.os.target() is .Windows { return w_become(argv, env)? }
+    try {
+        let all: std.sys.EnvMap = std.sys.EnvMap.empty()
+        for e in env {
+            let at: u64 = e.find("=")?
+            all = (move all).set(e[0..at].clone(), e[at + 1..e.len()].clone())?
+        }
+        std.sys.exec_replace(argv[0], argv, all)?
+    } catch {
+        std.os.Errno { code } => fail SysError { code, what: "start ${argv[0]}" },
+        std.Malformed { .. } => {},
+        std.NotFound => {},
+    }
+    fail SysError { code: 22, what: "start ${argv[0]}" }
+}

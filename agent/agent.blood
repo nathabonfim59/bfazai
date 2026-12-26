@@ -115,6 +115,9 @@ pub struct Agent {
     uuids: Set<str>
     closing: bool = false
     reaped: bool = false
+    /// The user's login file and what it held, when the agent works with a copy of it.
+    login: str = ""
+    login_was: Vec<u8> = []
 }
 
 fn args(c: Config) -> Vec<str> {
@@ -188,14 +191,13 @@ pub fn clean_env() -> Vec<str> needs { std.sys.Env } {
 pub fn start(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if c.kind == .Codex { return start_codex(c)? }
     if c.kind == .OpenCode { return start_opencode(c)? }
-    let exe: str = located("claude", "install Claude Code and log in")?
+    let argv: Vec<str> = located("claude", "install Claude Code and log in")?
     let env: Vec<str> = clean_env()
     let secrets: Vec<str> = [c.capability.clone()]
     for k in ENV_SECRET { if std.sys.Env.var(k) is .Some(v) && v != "" { secrets.push(v) } }
     // A call may wait two minutes for the user's approval.
     env.push("MCP_TOOL_TIMEOUT=600000")
     env.push("DISABLE_AUTOUPDATER=1")
-    let argv: Vec<str> = [exe]
     for a in args(c) { argv.push(a.clone()) }
     let dir: str = private_dir()?
     let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: dir.clone(), stdin: true }) catch {
@@ -360,6 +362,7 @@ pub fn Agent.finished(mut a: Agent, now: u64) -> bool needs { bfazai.sys.Sys, st
     // The MCP server must not outlive it.
     let _ = a.child.kill_group()
     a.child.close_pipes()
+    if a.login != "" { a.keep_login() }
     remove_dir(a.dir)
     a.reaped = true
     true

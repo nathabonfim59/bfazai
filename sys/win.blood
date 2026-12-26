@@ -493,6 +493,26 @@ fn w_spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
     Child {}
 }
 
+/// Runs a program with this one's own pipes, to its end.
+fn w_become(argv: Vec<str>, env: Vec<str>) needs { Sys, std.sys.Host } fails { SysError } {
+    if std.os.target() is .Windows {
+        let start: Vec<u64> = [104, 0, 0, 0, 0, 0, 0, 0x100u64 << 32, 0, 0, 0, 0, 0]
+        for i in 0..3u32 {
+            let h: u64 = Sys.w_std(0xffff_fff6 - i)
+            let _ = Sys.w_handle_info(h, 1, 1)
+            start[10 + i.to_u64()] = h
+        }
+        let (ok, info) = w_run(argv, argv[0], env, ".", start, 0x0800_0400)
+        if !ok { fail w_failed("start ${argv[0]}") }
+        // Its input ends when the other side closes it, which this process must not hide.
+        for i in 0..3u32 { let _ = Sys.w_close_handle(Sys.w_std(0xffff_fff6 - i)) }
+        let _ = Sys.w_wait_for(info[0], 0xffff_ffff)
+    }
+}
+
+/// Where a program is in the folders of `path`, or "".
+pub fn program_at(name: str, path: str) -> str needs { Sys } { w_which(name, path) }
+
 /// The variable that tells a keeper the numbers of its pipes.
 const GIVEN: str = "BFAZAI_GIVEN"
 

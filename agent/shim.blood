@@ -1,0 +1,94 @@
+/// npm puts a small command file in front of a program on Windows. bfazai reads it and starts what it
+/// names, so no request ever goes through the command prompt, which would take parts of it for its own.
+namespace bfazai.agent
+
+const SHIM_MOST: u64 = 16384
+
+/// What a command file starts: a path beside it, and whether Node.js runs that.
+@derive(Eq)
+struct Shim {
+    target: str
+    node: bool
+}
+
+/// The rest of `s` after `start`, which is in small letters, whatever the case of `s`.
+fn after(s: str, start: str) -> Option<str> {
+    if !std.text.ascii_lower_str(s).starts_with(start) { return .None }
+    .Some(s[start.len()..s.len()].clone())
+}
+
+/// What stands between the quotes that `s` starts with, when the caller's own words are all that follows.
+fn quoted(s: str) -> str {
+    let .Some(rest) = after(s.trim().clone(), "\"") else { return "" }
+    let end: u64 = rest.find("\"") catch { std.NotFound => return "" }
+    if rest[end + 1..rest.len()].trim() != "%*" { return "" }
+    rest[0..end].clone()
+}
+
+/// The path of something beside the command file, or "".
+fn beside(s: str) -> str {
+    for own in ["%dp0%\\", "%~dp0\\"] { if after(s, own) is .Some(p) { return p } }
+    ""
+}
+
+/// One line that passes the caller's words on. It must be as npm writes it: a line with anything more
+/// is not half understood.
+fn shim_line(line: str, by_node: bool) -> Option<Shim> {
+    let s: str = line.trim().clone()
+    if after(s, "@") is .Some(r) { s = r.trim().clone() }
+    let own: str = beside(quoted(s))
+    if std.text.ascii_lower_str(own).ends_with(".exe") { return .Some(Shim { target: own, node: false }) }
+    for start in ["\"%~dp0\\node.exe\"", "node "] {
+        let .Some(r) = after(s, start) else { continue }
+        let js: str = beside(quoted(r))
+        if js != "" { return .Some(Shim { target: js, node: true }) }
+    }
+    let at: u64 = std.text.rfind(s, "\"%_prog%\"") catch { std.NotFound => return .None }
+    let before: str = s[0..at].trim().clone()
+    let path: str = beside(quoted(s[at + 9..s.len()].clone()))
+    if by_node && path != "" && (before == "" || before.ends_with("&")) { .Some(Shim { target: path, node: true }) } else { .None }
+}
+
+/// Whether the file's `_prog` is Node.js, its own or the one in `PATH`, and never a shell.
+fn runs_node(text: str) -> bool {
+    let own: bool = false
+    for line in text.lines() {
+        let .Some(set) = after(line.trim().clone(), "set ") else { continue }
+        let .Some(v) = after(set.trim().clone(), "\"_prog=") else { continue }
+        let what: str = std.text.ascii_lower_str(v)
+        if what == "%dp0%\\node.exe\"" { own = true } else if what != "node\"" { return false }
+    }
+    own
+}
+
+/// Reads npm's command file. `.None` when it isn't one, or when its lines name different programs.
+fn shim(text: str) -> Option<Shim> {
+    let by_node: bool = runs_node(text)
+    let found: Option<Shim> = .None
+    for line in text.lines() {
+        if !line.contains("%*") { continue }
+        let .Some(one) = shim_line(line.clone(), by_node) else { return .None }
+        if found is .Some(f) && f != one { return .None }
+        found = .Some(one)
+    }
+    let .Some(f) = found else { return .None }
+    // Nothing the command prompt would have had to work out, and no other place than beside the file.
+    if f.target.starts_with("\\") || f.target.starts_with("/") { return .None }
+    for c in [":", "%", "!", "^", "&", "|", "<", ">", "\"", "*", "?", "\t"] { if f.target.contains(c) { return .None } }
+    .Some(f)
+}
+
+/// The program and first words that a command file stands for, with no command prompt between.
+fn unwrapped(file: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let raw: Vec<u8> = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => fail bfazai.Fail { msg: "$file can't be read" } }
+    let text: str = if raw.len() > SHIM_MOST { "" } else { std.text.from_utf8_lossy(raw) }
+    let .Some(s) = shim(text) else { fail bfazai.Fail { msg: "$file isn't a command file as npm writes it, and bfazai starts no other" } }
+    let dir: str = std.path.parent(file) ?? ""
+    let target: str = "$dir/${s.target.replace("\\", "/")}"
+    if !(std.sys.Fs.exists(target) ?? false) { fail bfazai.Fail { msg: "$file names a program that isn't there" } }
+    if !s.node { return [target] }
+    let node: str = "$dir/node.exe"
+    if !(std.sys.Fs.exists(node) ?? false) { node = bfazai.sys.program_at("node.exe", std.sys.Env.var("PATH") ?? "") }
+    if node == "" { fail bfazai.Fail { msg: "$file needs Node.js, which isn't in PATH" } }
+    [node, target]
+}

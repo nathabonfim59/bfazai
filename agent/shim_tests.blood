@@ -1,0 +1,44 @@
+namespace bfazai.agent
+
+const NOW: str = """
+@ECHO off
+GOTO start
+:find_dp0
+SET dp0=%~dp0
+EXIT /b
+:start
+SETLOCAL
+CALL :find_dp0
+
+IF EXIST "%dp0%\\node.exe" (
+  SET "_prog=%dp0%\\node.exe"
+) ELSE (
+  SET "_prog=node"
+  SET PATHEXT=%PATHEXT:;.JS;=;%
+)
+
+endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*
+"""
+
+fn one(text: str) -> str { if shim(text) is .Some(s) { "${if s.node { "node " } else { "" }}${s.target}" } else { "" } }
+
+test "npm's command files are read, in every form npm has written them" {
+    assert one(NOW) == "node node_modules\\@openai\\codex\\bin\\codex.js"
+    assert one(NOW.replace("\n", "\r\n")) == "node node_modules\\@openai\\codex\\bin\\codex.js"
+    assert one("@\"%~dp0\\node.exe\"  \"%~dp0\\a\\b.js\" %*\n") == "node a\\b.js"
+    assert one("@IF EXIST x (\n  \"%~dp0\\node.exe\"  \"%~dp0\\..\\b.js\" %*\n) ELSE (\n  node  \"%~dp0\\..\\b.js\" %*\n)") == "node ..\\b.js"
+    assert one("@ECHO off\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\n") == "node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe"
+}
+
+test "any other command file is refused" {
+    assert one("") == ""
+    assert one("@echo off\ncalc.exe %*") == ""
+    assert one("node --inspect \"%~dp0\\b.js\" %*") == ""
+    assert one("node \"%~dp0\\b.js\" --more %*") == ""
+    assert one("node \"C:\\b.js\" %*") == ""
+    assert one("node \"%~dp0\\%X%.js\" %*") == ""
+    assert one("node \"%~dp0\\\\share\\b.js\" %*") == ""
+    assert one("node \"%~dp0\\a.js\" %*\nnode \"%~dp0\\b.js\" %*") == ""
+    assert one(NOW.replace("_prog=node", "_prog=pwsh")) == ""
+    assert one(NOW.replace("%dp0%\\node.exe", "%dp0%\\sh.exe")) == ""
+}
