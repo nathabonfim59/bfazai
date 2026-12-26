@@ -15,4 +15,5 @@ rm -f "$out"/*.obj
 export cc flags out
 find "$work/ir" -name '*.ll' -print0 | xargs -0 -P "${JOBS:-$(nproc)}" -n 1 bash -c '$cc $flags -c "$0" -o "$out/$(basename "$0" .ll).obj"'
 [ "$(find "$work/ir" -name '*.ll' | wc -l)" = "$(find "$out" -name '*.obj' | wc -l)" ]
+python3 scripts/windows-resource.py "$out/bfazai.res"
 du -sh "$out"

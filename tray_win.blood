@@ -108,6 +108,8 @@ struct Hold {
     menu: Vec<bfazai.sys.Offer> = []
     keys: Vec<str> = ["", ""]
     chords: Vec<Option<bfazai.chord.Chord>> = [.None, .None]
+    /// Another program had one; it is asked for again now and then.
+    waits: bool = false
 }
 
 fn pixels(n: u64, warn: bool) -> Vec<u8> {
@@ -131,13 +133,14 @@ pub fn serve(daemon: u32) needs { bfazai.sys.Sys, std.sys.Host } {
             bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
             bfazai.sys.PollFd { fd: bfazai.sys.MESSAGES, events: bfazai.sys.POLLIN, revents: 0 },
         ]
-        let _ = bfazai.sys.wait(mut fds, if talking { 20 } else if h.up { 60000 } else { 2000 })
+        let _ = bfazai.sys.wait(mut fds, if talking { 20 } else if h.waits { 3000 } else if h.up { 60000 } else { 2000 })
         link.fill(0)
         while link.next() is .Some(l) { h.told(std.json.Value.parse_bytes(l) catch { std.json.Bad { .. } => continue }) }
         if link.ended || link.too_long { break }
         let told: u64 = bfazai.sys.tray_heard(win)
         if told & bfazai.sys.TRAY_AGAIN != 0 { h.up = false }
         if !h.up { h.show() }
+        if h.waits { h.ask_keys(false) }
         if talking && h.chords[0] is .Some(c) && !bfazai.sys.key_held(c.vk) {
             talking = false
             say_out("up")
@@ -188,11 +191,23 @@ fn Hold.told(mut h: Hold, v: std.json.Value) needs { bfazai.sys.Sys } {
         bfazai.sys.give_keys(h.win, i.to_i32())
         h.chords[i] = .None
     } }
+    let same: bool = keys == h.keys
+    h.keys = keys
+    if !same { h.ask_keys(true) }
+}
+
+/// Asks Windows for the shortcuts it hasn't given yet; with `first` it tells when another program has one.
+fn Hold.ask_keys(mut h: Hold, first: bool) needs { bfazai.sys.Sys } {
+    h.waits = false
     for i in 0..2u64 {
-        if keys[i] == h.keys[i] { continue }
-        h.keys[i] = keys[i].clone()
-        let .Some(c) = bfazai.chord.parse(keys[i]) else { continue }
-        if bfazai.sys.take_keys(h.win, i.to_i32(), c.mods, c.vk) { h.chords[i] = .Some(c) } else { say_out("taken ${["talk", "type"][i]}") }
+        if h.chords[i] is .Some(_) { continue }
+        let .Some(c) = bfazai.chord.parse(h.keys[i]) else { continue }
+        if bfazai.sys.take_keys(h.win, i.to_i32(), c.mods, c.vk) {
+            h.chords[i] = .Some(c)
+            continue
+        }
+        h.waits = true
+        if first { say_out("taken ${["talk", "type"][i]}") }
     }
 }
 

@@ -178,12 +178,16 @@ fn pause_for(due: u64, now: u64) -> i32 {
 }
 
 /// What bfazai says when it has no terminal, and what it said the last time.
-fn own_log() needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+fn own_log() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
     let dir: str = "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai/logs"
     std.sys.Fs.make_dir_all(dir)?
     if std.sys.Fs.exists("$dir/bfazai.log")? { let _ = try std.sys.Fs.rename("$dir/bfazai.log", "$dir/bfazai.old.log") }
     bfazai.sys.leave_console("$dir/bfazai.log")
+    "$dir/bfazai.log"
 }
+
+const LOG_MOST: u64 = 5 * 1024 * 1024
+const LOG_EVERY: u64 = 60_000_000_000
 
 /// Runs until SIGINT or SIGTERM.
 pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
@@ -208,7 +212,8 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     }
     let path: str = bfazai.ipc.socket_path()
     let server: bfazai.ipc.Server = bfazai.ipc.open(path)?
-    if !o.headless && bfazai.sys.own_console() { try { own_log()? } catch { std.sys.IoError { .. } => {} } }
+    let log: str = if !o.headless && bfazai.sys.own_console() { own_log() ?? "" } else { "" }
+    let looked: u64 = 0
     let hud: bfazai.hud.Hud = if o.headless { bfazai.hud.none() } else { bfazai.hud.open(settings.hud_edge == "bottom") }
     hud.set_yolo(settings.approvals == .Yolo)
     let b: bfazai.brain.Brain = bfazai.brain.new(settings, exe, path, move hud)
@@ -228,6 +233,14 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     loop {
         let now: u64 = std.sys.Clock.now()
         b.tick(now)
+        // What says the same over and over doesn't fill the disk.
+        if log != "" && now >= looked + LOG_EVERY {
+            looked = now
+            if try { std.sys.Fs.stat(log)? } is .Ok(st) && st.len > LOG_MOST {
+                bfazai.sys.leave_console("NUL")
+                log = ""
+            }
+        }
         windows.retain { w => w.try_wait() == .Running }
         serve(mut b, mut server, trace)
         let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: sig, events: bfazai.sys.POLLIN, revents: 0 }]
