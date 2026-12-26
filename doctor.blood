@@ -103,6 +103,36 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
     ]
 }
 
+fn accessibility() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    let c: Check = Check { name: "Accessibility", ok: "Apps tell bfazai the names of their buttons", required: false }
+    c.fix = "Optional: install at-spi2-core. Without it the agent works from the picture of the screen alone."
+    c.problem = try {
+        let s: bfazai.bus.Conn = bfazai.bus.session()?
+        let why: str = try { let _ = s.call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", [], 3000)?; "" } catch { bfazai.bus.Trouble { .. } => "The accessibility bus doesn't answer" }
+        s.close()
+        why
+    } catch { bfazai.Fail { .. } => "There is no session bus" }
+    c
+}
+
+/// Asks the running bfazai about its extension. All of it is optional.
+fn extension() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    try { extension_said(bfazai.ipc.call("browser.status", "null", 1500)?) } catch {
+        bfazai.Fail { msg } => Check {
+            name: "Browser", required: false,
+            problem: if msg == bfazai.ipc.NOT_RUNNING { "bfazai isn't running, so nobody knows whether the extension is connected" } else { "bfazai didn't say whether the extension is connected" },
+            fix: "Optional: start bfazai, then check again.",
+        },
+    }
+}
+
+fn extension_said(answer: std.json.Value) -> Check {
+    let c: Check = Check { name: "Browser", ok: "The browser extension is connected", required: false, fix: "Optional: run bfazai browser install and turn the extension on. Without it bfazai uses web pages like any other window." }
+    let said: Option<str> = if answer.get_view("status") is .Some(s) { s.as_str() } else { .None }
+    c.problem = said ?? "bfazai didn't say whether the extension is connected"
+    c
+}
+
 /// Prints the report; answers how many required things fail.
 pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
     let settings: bfazai.config.Settings = bfazai.config.load()?
@@ -113,6 +143,8 @@ pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, 
         takeover(settings.need_takeover),
     ]
     for c in desktop() { all.push(c.clone()) }
+    all.push(accessibility())
+    all.push(extension())
     let failed: u64 = all.filter { c => c.required && c.problem != "" }.len()
     std.sys.Stdio.write_out(report(all, failed))?
     failed
