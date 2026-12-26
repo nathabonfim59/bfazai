@@ -1,0 +1,64 @@
+/// What passes between the rules and an engine. An engine is a child process or a socket that never
+/// waits: it is told to begin something, and says later how that went.
+namespace bfazai.speech
+
+/// What speaks, as `speak_engine` in the settings names it.
+@derive(Copy, Eq)
+pub enum Kind { None, Local, System }
+
+pub fn kind(name: str) -> Kind { if name == "local" { .Local } else if name == "system" { .System } else { .None } }
+
+pub fn Kind.name(k: Kind) -> str {
+    match k {
+        .None => "",
+        .Local => "local",
+        .System => "system",
+    }
+}
+
+/// One line to speak.
+@derive(Eq)
+pub struct Utterance {
+    /// One line of plain text, already free of anything private.
+    pub text: str
+    /// "en" or "pt".
+    pub lang: str = "en"
+    /// A `Voice.id`, or "" for the engine's default voice of the language.
+    pub voice: str = ""
+    /// Percent, 50 to 200.
+    pub speed: u64 = 100
+    /// Percent, 1 to 100.
+    pub volume: u64 = 80
+}
+
+/// How a line ended. Nothing of it can be heard any more.
+@derive(Eq)
+pub enum End {
+    /// It was played whole.
+    Done
+    /// It was told to stop. Not a failure.
+    Stopped
+    /// The engine has no voice for the language: the line is skipped, silently.
+    NoVoice
+    /// Why, in words for the user that fit inside a sentence.
+    Failed(str)
+}
+
+/// One voice of an engine.
+@derive(Eq)
+pub struct Voice {
+    /// What the settings keep; stable between runs.
+    pub id: str
+    pub name: str
+    /// Such as "en-US" or "pt-BR".
+    pub lang: str
+}
+
+/// The voices known to work on this computer alone.
+pub struct Voices {
+    pub list: Vec<Voice> = []
+    /// Voices left out because they might send the text away.
+    pub hidden: u64 = 0
+    /// Why there is no list, or "".
+    pub problem: str = ""
+}

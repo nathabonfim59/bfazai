@@ -30,7 +30,19 @@ pub struct Settings {
     pub language: str = ""
     pub show_overlay: bool = true
     pub hud_edge: str = "top"
+    /// Reads the first sentence of the answer aloud.
     pub speak_replies: bool = false
+    /// Reads the capsule's steps aloud.
+    pub speak_steps: bool = false
+    /// What speaks: "local", "system", or "" when none is chosen yet.
+    pub speak_engine: str = ""
+    /// The engine's own names of its voices; "" is its default one.
+    pub speak_voice_en: str = ""
+    pub speak_voice_pt: str = ""
+    /// Percent, 50 to 200; 0 is 100.
+    pub speak_speed: u64 = 0
+    /// Percent, 1 to 100; 0 is 80.
+    pub speak_volume: u64 = 0
     /// The window's look: "light", "dark", or "" to follow the desktop.
     pub theme: str = ""
 }
@@ -70,6 +82,12 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.need_takeover = flag(v, "need_takeover", s.need_takeover)?
     s.show_overlay = flag(v, "show_overlay", s.show_overlay)?
     s.speak_replies = flag(v, "speak_replies", s.speak_replies)?
+    s.speak_steps = flag(v, "speak_steps", s.speak_steps)?
+    s.speak_engine = text(v, "speak_engine", s.speak_engine)?
+    s.speak_voice_en = text(v, "speak_voice_en", s.speak_voice_en)?
+    s.speak_voice_pt = text(v, "speak_voice_pt", s.speak_voice_pt)?
+    s.speak_speed = percent(v, "speak_speed")?
+    s.speak_volume = percent(v, "speak_volume")?
     if v.get_view("continue_within") is .Some(n) {
         s.continue_within = n.as_u64() ?? fail wrong("continue_within must be a number of nanoseconds, 0 or more")
     }
@@ -85,6 +103,10 @@ fn flag(v: std.json.Value, key: str, old: bool) -> bool fails { bfazai.Fail } {
     if v.get_view(key) is .Some(x) { x.as_bool() ?? fail wrong("$key must be true or false") } else { old }
 }
 
+fn percent(v: std.json.Value, key: str) -> u64 fails { bfazai.Fail } {
+    if v.get_view(key) is .Some(x) { x.as_u64() ?? fail wrong("$key must be a whole number, 0 or more") } else { 0 }
+}
+
 pub fn parse_approvals(s: str) -> Approvals fails { bfazai.Fail } {
     for a in [Approvals.Consequential, Approvals.Everything, Approvals.Nothing, Approvals.Yolo] { if a.name() == s { return a } }
     fail wrong("approvals ${bfazai.quote(s)} is not one of consequential, everything, nothing, yolo")
@@ -96,6 +118,11 @@ fn validate(s: Settings) fails { bfazai.Fail } {
     if s.hud_edge != "top" && s.hud_edge != "bottom" { fail wrong("hud_edge ${bfazai.quote(s.hud_edge)} is not top or bottom") }
     if !["", "light", "dark"].any({ t => t == s.theme }) { fail wrong("theme ${bfazai.quote(s.theme)} is not light, dark or empty") }
     if junk(s.model, true) || s.model.starts_with("-") { fail wrong("model ${bfazai.quote(s.model)} is not a model name") }
+    if !["", "local", "system"].any({ e => e == s.speak_engine }) { fail wrong("speak_engine ${bfazai.quote(s.speak_engine)} is not local, system or empty") }
+    if s.speak_voice_en.len() > 512 || junk(s.speak_voice_en, false) { fail wrong("speak_voice_en is not a voice") }
+    if s.speak_voice_pt.len() > 512 || junk(s.speak_voice_pt, false) { fail wrong("speak_voice_pt is not a voice") }
+    if s.speak_speed != 0 && (s.speak_speed < 50 || s.speak_speed > 200) { fail wrong("speak_speed ${s.speak_speed} is not between 50 and 200") }
+    if s.speak_volume > 100 { fail wrong("speak_volume ${s.speak_volume} is not between 0 and 100") }
     if junk(s.language, false) { fail wrong("language ${bfazai.quote(s.language)} contains control characters") }
 }
 
@@ -119,6 +146,12 @@ pub fn show(s: Settings) -> str {
     o.flag("show_overlay", s.show_overlay)
     o.text("hud_edge", s.hud_edge)
     o.flag("speak_replies", s.speak_replies)
+    o.flag("speak_steps", s.speak_steps)
+    o.text("speak_engine", s.speak_engine)
+    o.text("speak_voice_en", s.speak_voice_en)
+    o.text("speak_voice_pt", s.speak_voice_pt)
+    o.raw("speak_speed", "${s.speak_speed}")
+    o.raw("speak_volume", "${s.speak_volume}")
     o.text("theme", s.theme)
     o.end()
 }

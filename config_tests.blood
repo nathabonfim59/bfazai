@@ -8,6 +8,15 @@ test "present fields replace the defaults, unknown ones are ignored" {
     assert show(parse(show(s))?) == show(s)
 }
 
+test "speaking is off until it is asked for" {
+    let s: Settings = Settings {}
+    assert !s.speak_steps && !s.speak_replies && s.speak_engine == "" && s.speak_speed == 0 && s.speak_volume == 0
+    let raw: str = r#"{"speak_steps":true,"speak_replies":true,"speak_engine":"system","speak_voice_en":"espeak-ng/English","speak_voice_pt":"rhvoice/Letícia","speak_speed":125,"speak_volume":60}"#
+    let back: Settings = parse(show(parse(raw)?))?
+    assert back.speak_steps && back.speak_replies && back.speak_engine == "system" && back.speak_speed == 125 && back.speak_volume == 60
+    assert back.speak_voice_en == "espeak-ng/English" && back.speak_voice_pt == "rhvoice/Letícia"
+}
+
 test "bad settings are refused with the reason" {
     for (raw, why) in [
         ("[]", "settings must be a JSON object"),
@@ -17,6 +26,11 @@ test "bad settings are refused with the reason" {
         (r#"{"model":"-x"}"#, "model \"-x\" is not a model name"),
         (r#"{"model":"a b"}"#, "model \"a b\" is not a model name"),
         (r#"{"theme":"blue"}"#, "theme \"blue\" is not light, dark or empty"),
+        (r#"{"speak_engine":"cloud"}"#, "speak_engine \"cloud\" is not local, system or empty"),
+        (r#"{"speak_speed":49}"#, "speak_speed 49 is not between 50 and 200"),
+        (r#"{"speak_speed":-1}"#, "speak_speed must be a whole number, 0 or more"),
+        (r#"{"speak_volume":101}"#, "speak_volume 101 is not between 0 and 100"),
+        (r#"{"speak_voice_pt":"a\nb"}"#, "speak_voice_pt is not a voice"),
         (r#"{"show_overlay":1}"#, "show_overlay must be true or false"),
     ] {
         let got: str = try { show(parse(raw)?) } catch { bfazai.Fail { msg } => msg }

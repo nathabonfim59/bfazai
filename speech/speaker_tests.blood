@@ -1,0 +1,403 @@
+namespace bfazai.speech
+
+/// A speaker with an engine that only pretends, on a clock that only moves when told.
+struct Rig {
+    sp: Speaker
+    now: u64 = 1_000_000_000
+    turn: u64 = 0
+    set: bfazai.config.Settings
+    /// How long a line lasts, how long silence takes, and whether it never comes by itself.
+    length: u64 = 500_000_000
+    stop_takes: u64 = 0
+    stop_hangs: bool = false
+    /// How many of the next lines fail, and how.
+    failing: u64 = 0
+    /// Without a voice, not by crashing.
+    voiceless: bool = false
+    status: str = ""
+    engine: Kind = .None
+    /// The end of the line that plays, 0 when nothing does.
+    until: u64 = 0
+    stopping: bool = false
+    kills: u64 = 0
+    rests: u64 = 0
+    swaps: u64 = 0
+    checks: u64 = 0
+    said: Vec<Utterance> = []
+    by: Vec<Kind> = []
+}
+
+fn spoken_settings() -> bfazai.config.Settings { bfazai.config.Settings { speak_steps: true, speak_engine: "system" } }
+
+fn rig(set: bfazai.config.Settings) -> Rig { Rig { sp: speaker(set), set: set.clone() } }
+
+fn Rig.audible(r: Rig) -> bool { r.until != 0 }
+
+fn Rig.over(mut r: Rig, e: End) {
+    r.until = 0
+    r.stopping = false
+    r.sp.ended(e, r.now)
+}
+
+/// Does what the speaker wants at this moment.
+fn Rig.settle(mut r: Rig) {
+    loop {
+        match r.sp.next(r.now) {
+            .Nothing => {
+                // Some answers are only bookkeeping, and more is due at once.
+                if r.sp.due() == 0 || r.sp.due() > r.now { return }
+            },
+            .Use(k) => {
+                r.engine = k
+                r.swaps += 1
+            },
+            .Check => {
+                r.checks += 1
+                let why: str = r.status.clone()
+                r.sp.checked(why)
+            },
+            .Speak(u) => {
+                assert !r.audible()
+                r.said.push(u.clone())
+                r.by.push(r.engine)
+                r.until = r.now + r.length
+                if r.failing > 0 {
+                    r.failing -= 1
+                    r.over(if r.voiceless { .NoVoice } else { .Failed("crashed") })
+                }
+            },
+            .Stop => if !r.stop_hangs {
+                r.stopping = true
+                r.until = r.now + r.stop_takes
+                if r.stop_takes == 0 { r.over(.Stopped) }
+            },
+            .Kill => {
+                r.kills += 1
+                r.over(.Stopped)
+            },
+            .Rest => r.rests += 1,
+        }
+    }
+}
+
+/// Lets `ms` pass.
+fn Rig.after(mut r: Rig, ms: u64) {
+    let end: u64 = r.now + ms * MS
+    r.settle()
+    loop {
+        let next: u64 = end
+        let due: u64 = r.sp.due()
+        if due != 0 && due < next { next = std.num.max(due, r.now) }
+        if r.until != 0 && r.until < next { next = r.until }
+        r.now = next
+        if r.until != 0 && r.now >= r.until { r.over(if r.stopping { .Stopped } else { .Done }) }
+        r.settle()
+        if r.now >= end { return }
+    }
+}
+
+fn Rig.tell(mut r: Rig, n: bfazai.News) {
+    r.sp.news(n, r.turn, r.now)
+    r.settle()
+}
+
+fn Rig.to(mut r: Rig, s: bfazai.State) { r.tell(.State { state: s, reason: "" }) }
+
+fn Rig.new_turn(mut r: Rig) {
+    r.turn += 1
+    r.to(.Thinking)
+}
+
+/// A step without the state, as a late one would come.
+fn Rig.late(mut r: Rig, name: str) { r.tell(.Started(bfazai.Step { id: name.clone(), tool: "click", title: "Clicking “$name”", detail: "SECRET" })) }
+
+fn Rig.click(mut r: Rig, name: str) {
+    r.to(.Acting)
+    r.late(name)
+}
+
+fn Rig.look(mut r: Rig) {
+    r.to(.Acting)
+    r.tell(.Started(bfazai.Step { id: "look", tool: "screenshot", title: LOOK.clone() }))
+}
+
+fn Rig.change(mut r: Rig, set: bfazai.config.Settings) {
+    r.set = set.clone()
+    r.sp.settings(set, r.now)
+    r.settle()
+}
+
+fn Rig.texts(r: Rig) -> str { std.text.join(r.said.map { u => u.text.clone() }, "|") }
+
+fn over_news(cancelled: bool) -> bfazai.News { .TurnDone { ns: 0, steps: 0, model: "", cost: 0.0, cancelled } }
+
+fn ask_news(title: str) -> bfazai.News { .Asked(bfazai.Approval { id: "a", step: "s", title: title.clone(), detail: "SECRET", risk: "", expires: 0 }) }
+
+test "steps are spoken, a look once per turn" {
+    let set: bfazai.config.Settings = spoken_settings()
+    set.speak_voice_en = "en-voice"
+    set.speak_voice_pt = "pt-voice"
+    let r: Rig = rig(set)
+    r.new_turn()
+    r.look()
+    r.after(2000)
+    r.look()
+    // So only the once-per-turn rule can keep it quiet.
+    r.after(20_000)
+    r.look()
+    r.after(2000)
+    r.click("Send")
+    r.after(2000)
+    assert r.texts() == "Looking at the screen|Clicking “Send”"
+    assert r.said[1] == Utterance { text: "Clicking “Send”", voice: "en-voice", lang: "en", speed: 100, volume: 80 }
+    r.to(.Done)
+    r.new_turn()
+    r.look()
+    r.after(1000)
+    assert r.said.len() == 3
+}
+
+test "nothing is spoken, and no engine is made, until it is turned on" {
+    let r: Rig = rig(bfazai.config.Settings {})
+    r.new_turn()
+    r.click("Send")
+    r.tell(ask_news("Run this command?"))
+    r.tell(.Assistant("It is done."))
+    r.tell(over_news(false))
+    r.after(1000)
+    assert r.said.is_empty() && r.swaps == 0 && r.checks == 0 && r.sp.problem() == ""
+    // Settings are followed live.
+    r.change(spoken_settings())
+    r.click("Save")
+    r.after(1000)
+    assert r.texts() == "Clicking “Save”"
+}
+
+test "a question cuts the step that is being spoken" {
+    let r: Rig = rig(spoken_settings())
+    r.length = 10_000 * MS
+    r.stop_takes = 80 * MS
+    r.new_turn()
+    r.click("Send")
+    r.after(300)
+    assert r.audible()
+    r.to(.Waiting)
+    r.tell(ask_news("Run this command?"))
+    r.after(100)
+    assert r.texts() == "Clicking “Send”|I need your answer. Run this command?"
+    assert r.audible() && !r.stopping
+}
+
+// Every way bfazai must fall silent does so at once, and drops the line that waits.
+test "it falls silent at once" {
+    for how in ["listening", "takeover", "cancel", "idle", "new conversation", "speech off", "something else plays"] {
+        let r: Rig = rig(spoken_settings())
+        r.length = 3_600_000 * MS
+        r.new_turn()
+        r.click("One")
+        r.after(300)
+        r.click("Two")
+        std.test.assert_eq("$how: plays first", r.audible(), true)
+        if how == "listening" { r.to(.Listening) }
+        if how == "takeover" { r.to(.Paused) }
+        if how == "cancel" { r.tell(over_news(true)) }
+        if how == "idle" { r.to(.Idle) }
+        if how == "new conversation" { r.tell(.Reset) }
+        if how == "speech off" { r.change(bfazai.config.Settings { speak_engine: "system" }) }
+        if how == "something else plays" { r.sp.hold(true, r.now) }
+        r.after(0)
+        std.test.assert_eq("$how: silent", r.audible() || !r.sp.silent(), false)
+        r.after(1000)
+        std.test.assert_eq("$how: said ${r.texts()}", r.texts() == "Clicking “One”", true)
+    }
+}
+
+test "silence comes in time for the microphone, by force if need be" {
+    let cases: Vec<(u64, bool, u64, u64)> = [(0, false, 0, 0), (80, false, 80, 0), (0, true, 110, 1)]
+    for (takes, hangs, want, kills) in cases {
+        let r: Rig = rig(spoken_settings())
+        r.length = 3_600_000 * MS
+        r.stop_takes = takes * MS
+        r.stop_hangs = hangs
+        r.new_turn()
+        r.click("Send")
+        r.after(1000)
+        let from: u64 = r.now
+        r.to(.Listening)
+        while !r.sp.silent() && r.now < from + QUIET_LIMIT { r.after(5) }
+        std.test.assert_eq("$takes ms, hangs $hangs", (r.now - from) / MS == want && r.kills == kills && !r.audible(), true)
+    }
+}
+
+test "nothing is said while the user dictates or has taken over" {
+    let r: Rig = rig(spoken_settings())
+    r.new_turn()
+    for s in [bfazai.State.Listening, bfazai.State.Transcribing, bfazai.State.Paused] {
+        r.to(s)
+        r.late(s.name())
+        r.tell(ask_news("Run this command?"))
+        r.after(1000)
+    }
+    assert r.said.is_empty()
+    // Hex couldn't start: the turn ends in an error, and speech comes back.
+    r.to(.Listening)
+    r.to(.Error)
+    r.new_turn()
+    r.click("Send")
+    r.after(1000)
+    assert r.texts() == "Clicking “Send”"
+}
+
+test "the first sentence of the answer is read in its language" {
+    let r: Rig = rig(bfazai.config.Settings { speak_replies: true, speak_engine: "system", speak_voice_pt: "Letícia" })
+    for messages in [["I will open it.", "It is open now. Anything else?"], ["", "Abri a agenda. Mais?"], ["", "Das Fenster ist offen."], ["Everything is ready.", ""]] {
+        r.new_turn()
+        r.tell(.Assistant(messages[0].clone()))
+        r.click("step")
+        if messages[1] != "" { r.tell(.Assistant(messages[1].clone())) }
+        r.tell(over_news(false))
+        r.to(.Done)
+        r.after(2000)
+    }
+    // Neither the steps, nor what was said before one, nor a language without a voice.
+    assert r.texts() == "It is open now.|Abri a agenda."
+    assert r.said[1].lang == "pt" && r.said[1].voice == "Letícia"
+}
+
+test "a failed turn is said only with the steps" {
+    for steps in [true, false] {
+        let r: Rig = rig(bfazai.config.Settings { speak_steps: steps, speak_replies: true, speak_engine: "system" })
+        r.new_turn()
+        r.tell(.Failed("open /home/ana/x: denied"))
+        r.to(.Error)
+        r.after(1000)
+        std.test.assert_eq("steps $steps: ${r.texts()}", r.texts() == if steps { "Something went wrong" } else { "" }, true)
+    }
+}
+
+// A crash restarts the same engine once per turn. After the second, bfazai says so once per run and
+// never turns to the other engine.
+test "an engine that keeps failing is restarted once, then silent" {
+    let r: Rig = rig(spoken_settings())
+    r.failing = 100
+    for turn in 0..3 {
+        r.new_turn()
+        for i in 0..4 {
+            r.click("b$turn$i")
+            r.after(1000)
+        }
+    }
+    assert r.texts() == "Clicking “b00”|Clicking “b00”|Clicking “b10”|Clicking “b10”|Clicking “b20”|Clicking “b20”"
+    let want: str = "Speech is off for now: the voice engine stopped working. Choose another in Settings"
+    assert r.sp.notices == [want.clone()]
+    assert r.sp.problem() == want
+    assert r.by.all({ k => k == Kind.System })
+}
+
+test "one crash is made good without a word" {
+    let r: Rig = rig(spoken_settings())
+    r.failing = 1
+    r.new_turn()
+    r.click("Send")
+    r.after(2000)
+    assert r.texts() == "Clicking “Send”|Clicking “Send”"
+    assert r.sp.notices.is_empty() && r.rests == 1
+}
+
+test "a hung engine is ended after a minute, and starts afresh" {
+    let r: Rig = rig(spoken_settings())
+    r.length = 3_600_000 * MS
+    r.new_turn()
+    r.click("Send")
+    r.after(59_000)
+    assert r.kills == 0
+    r.length = 500 * MS
+    r.after(3000)
+    assert r.kills == 1 && r.rests == 1 && r.said.len() == 2
+}
+
+test "trouble is forgotten once a line was spoken" {
+    let r: Rig = rig(spoken_settings())
+    r.failing = 2
+    r.new_turn()
+    r.click("1")
+    r.after(2000)
+    assert r.sp.problem() != ""
+    r.new_turn()
+    r.click("2")
+    r.after(2000)
+    assert r.sp.problem() == ""
+}
+
+test "an engine that isn't ready is silent, and speaks once it is" {
+    let r: Rig = rig(spoken_settings())
+    r.status = "the voice “Luciana” isn't installed."
+    for name in ["One", "Two"] {
+        r.new_turn()
+        r.click(name)
+        r.after(1000)
+    }
+    assert r.said.is_empty()
+    assert r.sp.notices == ["Speech is off for now: the voice “Luciana” isn't installed. Choose another in Settings"]
+    r.status = ""
+    r.new_turn()
+    r.click("Three")
+    r.after(1000)
+    assert r.texts() == "Clicking “Three”" && r.sp.problem() == ""
+}
+
+test "without a chosen engine nothing is spoken, and Settings says so" {
+    let r: Rig = rig(bfazai.config.Settings { speak_steps: true })
+    r.new_turn()
+    r.click("One")
+    r.after(1000)
+    assert r.said.is_empty() && r.sp.notices.is_empty()
+    assert r.sp.problem() == "Nothing is spoken because no voice engine is chosen. Choose one in Settings"
+}
+
+test "a language without a voice is skipped without a word" {
+    let r: Rig = rig(spoken_settings())
+    r.failing = 2
+    r.voiceless = true
+    r.new_turn()
+    r.click("One")
+    r.after(1000)
+    r.click("Two")
+    r.after(1000)
+    assert r.texts() == "Clicking “One”|Clicking “Two”" && r.sp.notices.is_empty() && r.rests == 0
+}
+
+test "another engine takes over only when it is chosen" {
+    let r: Rig = rig(spoken_settings())
+    r.length = 3_600_000 * MS
+    r.new_turn()
+    r.click("One")
+    r.after(1000)
+    let other: bfazai.config.Settings = spoken_settings()
+    other.speak_engine = "local"
+    r.change(other)
+    assert !r.audible() && r.engine == Kind.Local
+    r.click("Two")
+    r.after(1000)
+    assert r.by == [Kind.System, Kind.Local]
+}
+
+test "the engine rests half a minute after the turn" {
+    let r: Rig = rig(spoken_settings())
+    r.new_turn()
+    r.click("One")
+    r.after(60_000)
+    assert r.rests == 0
+    r.to(.Done)
+    r.after(20_000)
+    // A follow-up starts the wait again.
+    r.new_turn()
+    r.to(.Done)
+    r.after(29_000)
+    assert r.rests == 0
+    r.after(1000)
+    assert r.rests == 1
+    // Nothing is loaded any more.
+    r.after(3_600_000)
+    assert r.rests == 1
+}
