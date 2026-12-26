@@ -569,7 +569,7 @@ fn mac_new_icon(px: Vec<u8>, side: u64) -> u64 needs { Sys } {
         let space: u64 = Sys.cg_space(words("kCGColorSpaceSRGB"))
         let from: u64 = Sys.cg_provider(data_of(b))
         let im: u64 = Sys.cg_image(side, side, 8, 32, side * 4, space, 0x2002, from, 0, false, 0)
-        let one: u64 = Sys.oc_send_image(msg(ns("NSImage"), "alloc"), sel("initWithCGImage:size:"), im, side.to_f64() / 2.0, side.to_f64() / 2.0)
+        let one: u64 = Sys.oc_send_image(msg(ns("NSImage"), "alloc"), sel("initWithCGImage:size:"), im, Spot { x: side.to_f64() / 2.0, y: side.to_f64() / 2.0 })
         for o in [im, from, space] { let_go(o) }
         return one
     }

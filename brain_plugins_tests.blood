@@ -281,11 +281,12 @@ test "what was put off waits for still hands, only opens things, and leaves the 
         later(mut b, "url")
         let (messages, active, number) = (b.talk.messages.len(), b.last_active, b.number)
         // Nobody was seen, then too long ago, then a moment ago; each keeps it waiting.
-        let now: u64 = std.sys.Clock.now()
+        // The clock starts with the computer, which may have been only a moment ago.
+        let now: u64 = std.sys.Clock.now() + 1000 * 1_000_000_000
         std.r#test.assert_eq("nobody", b.unready(now), "you weren't at the computer")
-        hands(mut b, 601)
+        b.hand = now - 601 * 1_000_000_000
         std.r#test.assert_eq("long ago", b.unready(now), "you weren't at the computer")
-        hands(mut b, 1)
+        b.hand = now - 1_000_000_000
         std.r#test.assert_eq("now", b.unready(now), "you were using the computer")
         // A touch that comes while the brain works is later than the time it goes by.
         b.hand = now + 1

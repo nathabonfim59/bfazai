@@ -29,7 +29,7 @@ fn browser_there() -> (str, str) needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs
             why = "Microsoft Edge WebView2 Runtime is too old and needs an update"
             continue
         }
-        let dll: str = "$dir/EBWebView/x64/EmbeddedBrowserWebView.dll"
+        let dll: str = "$dir/EBWebView/${if bfazai.sys.arm() { "arm64" } else { "x64" }}/EmbeddedBrowserWebView.dll"
         if std.sys.Fs.exists(dll) ?? false { return (dll, "") }
     }
     ("", why)

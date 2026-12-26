@@ -210,7 +210,7 @@ pub fn end_unkept(leader: i32, name: str, mark: str) needs { Sys, std.sys.Fs } {
         for _ in 0..4 { for p in f.look(leader) ?? [] { let _ = end_process(p, true) } }
     }
     // Without a name it only has the mark.
-    if leader > 1 { let _ = Sys.kill(-leader, SIGKILL) catch { std.os.Errno { .. } => -1 } }
+    if std.os.target() is .Windows {} else if leader > 1 { let _ = Sys.kill(-leader, SIGKILL) catch { std.os.Errno { .. } => -1 } }
     if mark == "" { return }
     let all: Vec<Proc> = if std.os.macos() { m_table() ?? [] } else { below(1, mut Family {}) ?? [] }
     for p in all { if p.pid != my_pid() && (environment_of(p.pid, name) ?? "") == mark { let _ = end_process(p, true) } }

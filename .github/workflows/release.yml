@@ -1,0 +1,136 @@
+# Builds the packages for Linux, Windows and macOS, on x86-64 and arm64 each, and starts every one of them.
+# A tag like v0.5.0 makes a draft release, to be looked over and published by hand. A push to the branch
+# `packages` does the same without a release. After ttb's.
+name: release
+on:
+  push: { tags: ["v*"], branches: [packages] }
+permissions: { contents: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: true }
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { v: "${{ steps.v.outputs.v }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        run: scripts/release-version.sh "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+  linux:
+    needs: version
+    strategy:
+      matrix:
+        include: [{ cpu: x86_64, on: ubuntu-24.04 }, { cpu: arm64, on: ubuntu-24.04-arm }]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/blood.sh rpm
+      - run: blood pkg fetch
+      - run: blood build -o bin/bfazai
+      - run: scripts/package.sh bin/bfazai dist
+      - name: Install and start it
+        run: |
+          sudo apt-get install -qy ./dist/*.deb
+          bfazai --version; bfazai doctor || true
+          test -f /usr/share/bfazai/extension/manifest.json
+          rpm -qp --requires dist/*.rpm; tar -tf dist/*.pkg.tar.zst | head -3
+      - uses: actions/upload-artifact@v7
+        with: { name: "linux-${{ matrix.cpu }}", path: dist }
+  mac:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/blood.sh
+      - run: blood pkg fetch
+      - run: blood build -o bin/bfazai
+      - run: scripts/macos/app.sh bin/bfazai dist --zip
+      - run: scripts/smoke.sh dist/bfazai.app/Contents/MacOS/bfazai ${{ needs.version.outputs.v }} arm64
+      - run: rm -rf dist/bfazai.app && cd dist && shasum -a 256 *.zip | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with: { name: macos-arm64, path: dist }
+  # Blood has no build for Intel Macs, so theirs is built on Apple silicon, then packed and started on Intel.
+  # Without --lto full Blood can't write the objects (anomalyco/blood#179).
+  intel-build:
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/blood.sh
+      - run: blood pkg fetch
+      - run: blood build --target macos-x64 --lto full -o bin/bfazai
+      - uses: actions/upload-artifact@v7
+        with: { name: objects-macos-x86_64, path: bin/bfazai, retention-days: 1 }
+  intel:
+    needs: [version, intel-build]
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: objects-macos-x86_64, path: bin }
+      - run: chmod +x bin/bfazai && scripts/macos/app.sh bin/bfazai dist --zip
+      - run: scripts/smoke.sh dist/bfazai.app/Contents/MacOS/bfazai ${{ needs.version.outputs.v }} x86_64
+      - run: rm -rf dist/bfazai.app && cd dist && shasum -a 256 *.zip | tee SHA256SUMS
+      - uses: actions/upload-artifact@v7
+        with: { name: macos-x86_64, path: dist }
+  # Compiled on Linux, linked on Windows.
+  windows-objects:
+    needs: version
+    strategy:
+      matrix: { cpu: [x86_64, arm64] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env: { CPU: "${{ matrix.cpu }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - run: scripts/blood.sh
+      - run: blood pkg fetch
+      - run: scripts/windows-objects.sh objects
+      - uses: actions/upload-artifact@v7
+        with: { name: "objects-${{ matrix.cpu }}", path: objects, compression-level: 1, retention-days: 1 }
+  windows:
+    needs: [version, windows-objects]
+    strategy:
+      matrix:
+        include: [{ cpu: x86_64, on: windows-2025 }, { cpu: arm64, on: windows-11-arm }]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: "objects-${{ matrix.cpu }}", path: objects }
+      - run: scripts/windows-link.ps1 objects bin ${{ matrix.cpu }}
+      - run: scripts/package-win.ps1 bin dist ${{ matrix.cpu }}
+      - name: Unpack and start it
+        shell: bash
+        run: |
+          mkdir try; "$SYSTEMROOT/System32/tar.exe" -xf dist/*.zip -C try
+          timeout 120 scripts/smoke.sh try/*/bfazai.exe ${{ needs.version.outputs.v }}
+      - uses: actions/upload-artifact@v7
+        with: { name: "windows-${{ matrix.cpu }}", path: dist }
+  release:
+    needs: [version, linux, mac, intel, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: { contents: write }
+    env: { GH_TOKEN: "${{ github.token }}", V: "${{ needs.version.outputs.v }}" }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: built }
+      - name: Put together
+        run: |
+          set -eu
+          # Only what was passed on between the jobs.
+          rm -rf built/objects-*
+          mkdir dist; cat built/*/SHA256SUMS > dist/SHA256SUMS
+          find built -type f ! -name SHA256SUMS -exec mv -t dist {} +
+          cd dist; sha256sum -c SHA256SUMS; ls -l
+          # Four for each processor on Linux, and one each on Windows and macOS.
+          [ "$(wc -l < SHA256SUMS)" = 12 ]; [ "$(ls | grep -c "$V")" = 12 ]
+      - name: Draft release
+        if: github.ref_type == 'tag'
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --title "bfazai $GITHUB_REF_NAME" --notes "To be written." dist/*

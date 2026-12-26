@@ -172,8 +172,10 @@ fn m_lasting_id(fd: i32) -> str needs { Sys } {
             let _ = Sys.m_disk(fd, mut d)?
             let _ = Sys.m_stat(fd, mut s)?
         } catch { std.os.Errno { .. } => return "" }
-        // "apfs" and "hfs" in f_fstypename.
-        if d.words[9] != 0x73667061 && d.words[9] != 0x736668 { return "" }
+        // "apfs" and "hfs" in f_fstypename. On Intel this name of the call still fills the older `struct statfs`.
+        let at: u64 = if arm() { 9 } else { 13 }
+        let kind: u64 = d.words[at]
+        if kind != 0x73667061 && kind != 0x736668 { return "" }
         return "${s.words[1]}-${s.words[10]}.${s.words[11] & 0xffff_ffff}"
     }
     ""

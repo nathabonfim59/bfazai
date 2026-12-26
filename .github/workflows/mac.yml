@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - run: bash scripts/macos/blood.sh
+      - run: bash scripts/blood.sh
       - run: blood pkg fetch
       - run: blood build --dev -o bin/bfazai
       - run: bash scripts/macos/probe.sh
@@ -42,7 +42,7 @@ jobs:
       matrix: { part: ["sys safety autostart agent desktop speech tools", "plugin stage hud ."] }
     steps:
       - uses: actions/checkout@v7
-      - run: bash scripts/macos/blood.sh
+      - run: bash scripts/blood.sh
       - run: blood pkg fetch
       - run: |
           # The program that macOS doesn't have, for the tests of what a command leaves behind.

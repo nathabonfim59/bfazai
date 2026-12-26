@@ -226,10 +226,11 @@ pub shareable extern service Sys {
     @target(os: "macos") @c_symbol("bfazai_kit_talks") fn kit_talks_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
     @target(os: "macos") @c_symbol("bfazai_kit_board") fn kit_board_cb() -> std.ffi.CFn<fn(u64, u64) -> u64>;
     @target(os: "macos") @c_symbol("bfazai_kit_board_named") fn kit_board_named_cb() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
-    @target(os: "macos") fn oc_send_real(o: u64, s: u64) -> f64 = "objc_msgSend";
-    @target(os: "macos") fn oc_send_with_real(o: u64, s: u64, v: f64) -> u64 = "objc_msgSend";
+    // No `f64` by itself in any of these. They share one C function, and the optimiser rewrites a call to suit
+    // another's declaration when only the kind of a value of 8 bytes differs: answers were then read from the
+    // wrong register. A `Spot` goes in the same registers as two of them, and is never rewritten.
     @target(os: "macos") fn oc_send_with_small(o: u64, s: u64, v: f32) -> u64 = "objc_msgSend";
-    @target(os: "macos") fn oc_send_with_two(o: u64, s: u64, a: f64, b: f64) -> u64 = "objc_msgSend";
+    @target(os: "macos") fn oc_send_with_two(o: u64, s: u64, move v: Spot) -> u64 = "objc_msgSend";
     @target(os: "macos") fn oc_send_with_area(o: u64, s: u64, move r: Area, a: u64, b: u64, c: u64) -> u64 = "objc_msgSend";
     @target(os: "macos") fn oc_send_only_area(o: u64, s: u64, move r: Area) = "objc_msgSend";
     @target(os: "macos") @objc("frame") fn oc_frame(o: Thing) -> Area;
@@ -237,8 +238,8 @@ pub shareable extern service Sys {
     @target(os: "macos") fn oc_send_spot(o: u64, s: u64) -> Spot = "objc_msgSend";
     @target(os: "macos") fn oc_send_text(o: u64, s: u64, @ptr t: [u8]) -> u64 = "objc_msgSend";
     @target(os: "macos") fn oc_send_bytes(o: u64, s: u64, @ptr b: [u8], n: u64) -> u64 = "objc_msgSend";
-    @target(os: "macos") fn oc_send_event(o: u64, s: u64, kind: u64, x: f64, y: f64, flags: u64, time: f64, window: i64, context: u64, sub: i16, one: i64, two: i64) -> u64 = "objc_msgSend";
-    @target(os: "macos") fn oc_send_image(o: u64, s: u64, im: u64, w: f64, h: f64) -> u64 = "objc_msgSend";
+    @target(os: "macos") fn oc_send_event(o: u64, s: u64, kind: u64, move at: Spot, flags: u64, move time: Spot, window: i64, context: u64, sub: i16, one: i64, two: i64) -> u64 = "objc_msgSend";
+    @target(os: "macos") fn oc_send_image(o: u64, s: u64, im: u64, move size: Spot) -> u64 = "objc_msgSend";
     @target(os: "macos") fn oc_set_kept(o: u64, key: u64, what: u64, how: u64) = "objc_setAssociatedObject";
     @target(os: "macos") fn oc_get_kept(o: u64, key: u64) -> u64 = "objc_getAssociatedObject";
     @target(os: "macos") fn oc_new_class(parent: u64, @ptr name: [u8], extra: u64) -> u64 = "objc_allocateClassPair";

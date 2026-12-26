@@ -5,7 +5,8 @@ test "the second window finds the first, and none where nobody listens" {
         let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("single")?
         let dir: str = t.path()
         defer std.r#test.TempDir.close_quiet(move t)
-        let at: str = "$dir/w/window.sock"
+        // Paths of sockets are short, and the usual folder of a test has a long one.
+        let at: str = "$dir/w/s"
         assert !asked(at, "settings", "")
         let d: Door = open(at)
         assert d.fd >= 0 && d.pump().is_empty()

@@ -765,6 +765,9 @@ fn View.loud(v: View, far: f64) -> f64 {
 
 fn bump(d: f64, w: f64) -> f64 { std.f64.exp(-(d / w) * (d / w)) }
 
+/// `x` brought into 0..size. The C library's remainder would make the program need a newer one.
+fn wrapped(x: f64, size: f64) -> f64 { x - (x / size).floor() * size }
+
 /// Hex's braid: two traces turn around each other and follow the voice, which travels out from the
 /// middle. While the agent works they keep turning and light flows through them.
 fn View.field(v: View, mut c: bfazai.paint.Canvas, box: bfazai.Rect) {
@@ -776,14 +779,14 @@ fn View.field(v: View, mut c: bfazai.paint.Canvas, box: bfazai.Rect) {
     let hears: bool = v.state == .Listening
     let turn: f64 = v.clock * std.f64.TAU * if hears { 0.9 } else { 0.55 }
     let gap: f64 = 2.0 * half * 0.9
-    let light: f64 = std.f64.rem_euclid(v.clock * 46.0, gap)
+    let light: f64 = wrapped(v.clock * 46.0, gap)
     let mid: f64 = (rows - 1).to_f64() / 2.0
     for i in 0..cols {
         let x: f64 = (i.to_f64() + 0.5) * pitch - half
         let far: f64 = x.abs() / half
         let taper: f64 = 1.0 - std.f64.smoothstep(0.45, 1.0, far)
         let loud: f64 = if hears { v.loud(far).sqrt() } else { 0.0 }
-        let near: f64 = std.f64.rem_euclid(x + half - light + gap / 2.0, gap) - gap / 2.0
+        let near: f64 = wrapped(x + half - light + gap / 2.0, gap) - gap / 2.0
         let flow: f64 = if hears { 0.0 } else { bump(near, 9.0) }
         let swing: f64 = if hears { (0.55 + 3.3 * loud) * (0.25 + 0.75 * taper) } else { (2.1 + 1.2 * flow) * (0.3 + 0.7 * taper) }
         let angle: f64 = x / 21.0 * std.f64.TAU * 0.5 + turn
