@@ -128,7 +128,7 @@ fn Agent.begin(mut a: Agent, c: Config) needs { std.sys.Clock } {
     a.rpc.starting = std.sys.Clock.now() + START_TIME
     a.rpc.model = c.model.clone()
     a.rpc.effort = c.effort.clone()
-    a.rpc.prompt = prompt(c.browser)
+    a.rpc.prompt = c.prompt()
     a.rpc.list = c.list
 }
 

@@ -54,7 +54,13 @@ Browser
 - If the extension connects during the conversation, the browser_* tools start working; prefer them from then on.
 """
 
-fn prompt(browser: bool) -> str { "${PROMPT.trim()}\n\n${(if browser { WITH_BROWSER } else { WITHOUT_BROWSER }).trim()}" }
+/// What the agent is told before the conversation.
+fn Config.prompt(c: Config) -> str {
+    let out: Vec<str> = [PROMPT.trim().clone()]
+    if !c.no_browser { out.push((if c.browser { WITH_BROWSER } else { WITHOUT_BROWSER }).trim().clone()) }
+    if c.guidance.trim() != "" { out.push(c.guidance.trim().clone()) }
+    std.text.join(out, "\n\n")
+}
 
 const CONTINUITY_MAX: u64 = 24576
 

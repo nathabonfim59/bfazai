@@ -80,8 +80,16 @@ pub struct Prepared {
     pub mandatory: bool = false
     /// Refused while takeover detection is down.
     pub takeover: bool = false
+    /// Asked about in yolo too: it changes what may happen later.
+    pub always: bool = false
+    /// The title and the warning of the question, when the usual ones don't fit.
+    pub heading: str = ""
+    pub risk: str = ""
     work: Work
 }
+
+/// A step whose work isn't done here.
+pub fn plain(tool: str, title: str) -> Prepared { Prepared { tool: tool.clone(), title: title.clone(), work: .Windows } }
 
 /// What a call answers the model.
 pub struct Reply {

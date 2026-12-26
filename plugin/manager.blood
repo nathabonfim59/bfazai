@@ -66,6 +66,13 @@ pub struct Opened {
     pub seq: u64
 }
 
+/// A plugin that is loaded only to see whether it does, without any access.
+struct Trial {
+    n: u64
+    live: Live
+    dir: str
+}
+
 pub struct Plugins {
     pub setup: Setup
     disk: Disk
@@ -81,6 +88,7 @@ pub struct Plugins {
     done: Vec<Done> = []
     pub opened: Vec<Opened> = []
     seq: u64 = 0
+    trials: Vec<Trial> = []
     leaving: Vec<(bfazai.sys.Child, u64)> = []
     running: i32 = -1
     next_look: u64 = 0
@@ -235,6 +243,19 @@ fn Plugins.load_line(p: Plugins, r: Record, m: Manifest, mark: str) -> str needs
     let _ = p.disk.folder("store")?
     let secrets: Vec<str> = []
     if !m.permissions.secrets.is_empty() { for s in p.disk.secrets(r.id)? { if m.permissions.secrets.contains(s.0) { secrets.push("${json_text(s.0)}:${json_text(s.1)}") } } }
+    let o: bfazai.Obj = p.load_start(r)
+    o.text("data", data)
+    o.text("code", p.code_folder(r)?)
+    o.text("store", p.disk.at("store/${r.id}.json"))
+    o.raw("values", values_now(m, p.setup.home, r.kept.you))
+    o.raw("secrets", "{${std.text.join(secrets, ",")}}")
+    o.text("mark", mark)
+    let s: str = o.end()
+    "${s[0..s.len() - 1]},${access_json(access_of(m, p.setup.home, r.kept.you))}}"
+}
+
+/// What a plugin's process is told whether it is a trial or not.
+fn Plugins.load_start(p: Plugins, r: Record) -> bfazai.Obj {
     let links: Vec<str> = p.records.filter({ o => o.kept.link != "" }).map { o => o.kept.link.clone() }
     let o: bfazai.Obj = bfazai.obj()
     o.text("op", "load")
@@ -242,20 +263,60 @@ fn Plugins.load_line(p: Plugins, r: Record, m: Manifest, mark: str) -> str needs
     o.flag("own", r.own)
     o.raw("files", "{${std.text.join(r.code.map { f => "${json_text(f.0)}:${json_text(f.1)}" }, ",")}}")
     o.text("home", p.setup.home)
-    o.text("data", data)
-    o.text("code", p.code_folder(r)?)
-    o.text("store", p.disk.at("store/${r.id}.json"))
     o.raw("private", json_list(p.setup.private))
     o.raw("protected", json_list(p.setup.protected))
     o.raw("links", json_list(links))
     o.text("only", p.setup.only)
-    o.raw("values", values_now(m, p.setup.home, r.kept.you))
-    o.raw("secrets", "{${std.text.join(secrets, ",")}}")
     o.text("language", p.setup.language)
     o.text("html", p.setup.html_off)
-    o.text("mark", mark)
-    let s: str = o.end()
-    "${s[0..s.len() - 1]},${access_json(access_of(m, p.setup.home, r.kept.you))}}"
+    o
+}
+
+fn Plugins.spawn(mut p: Plugins, line: str, mark: str) -> Live needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: p.setup.argv.map { a => a.clone() }, env: p.setup.env.map { e => e.clone() }, cwd: "/", stdin: true, program: p.setup.program.clone() }) catch { e => fail No { msg: "can't start it: ${e.text()}" } }
+    p.seq += 1
+    let l: Live = Live { key: p.seq, child, link: bfazai.sys.lines(LINE_MOST), mark: mark.clone(), due: std.sys.Clock.now() + STUCK }
+    l.tell(line)
+    l
+}
+
+/// Loads a plugin that isn't installed, without access to anything. The number is for `take`: its answer has
+/// `tools` and `phrases`, or says what is wrong.
+pub fn Plugins.try_out(mut p: Plugins, b: Bundle) -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let dir: str = p.disk.tmp("new", "trial")?
+    write_tree(dir, b.files) catch { std.sys.IoError { .. } => fail No { msg: "can't write the plugin's files to try it" } }
+    let r: Record = Record { id: b.manifest.id.clone(), own: false, enabled: true, kept: Kept { id: b.manifest.id.clone() } }
+    r.take(b.clone())
+    let o: bfazai.Obj = p.load_start(r)
+    o.text("data", "$dir/.data")
+    o.text("code", dir)
+    o.text("store", "$dir/.store.json")
+    o.raw("values", values_now(b.manifest, p.setup.home, Choices {}))
+    o.flag("dry", true)
+    let l: Live = p.spawn(o.end(), "")?
+    p.seq += 1
+    p.trials.push(Trial { n: p.seq, live: l, dir })
+    p.seq
+}
+
+fn Plugins.follow_trials(mut p: Plugins, now: u64) needs { bfazai.sys.Sys, std.sys.Fs } {
+    let i: u64 = 0
+    while i < p.trials.len() {
+        let (wants, _) = p.trials[i].live.pump("trial", now)
+        // Its phrases come right after it loaded.
+        let good: bool = wants.any({ w => w.op == "phrases" })
+        let l: view Live = p.trials[i].live
+        if !good && l.dead == "" {
+            i += 1
+            continue
+        }
+        let v: str = "{\"tools\":${json_list(l.offers.map { t => t.name.clone() })},\"phrases\":${json_list(l.listens.map { h => h.pattern.src.clone() })}}"
+        p.done.push(Done { n: p.trials[i].n, error: l.dead.clone(), v: std.json.Value.parse(v) ?? .Null })
+        let t: Trial = p.trials.remove(i) ?? return
+        t.live.child.close_pipes()
+        p.leaving.push((t.live.child, now + GRACE))
+        let _ = try std.sys.Fs.remove_tree(t.dir)
+    }
 }
 
 /// Starts a plugin that is on. What it adds is there once it said so.
@@ -271,11 +332,8 @@ fn Plugins.launch(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host 
         let .Some(m) = p.records[i].m.clone() else { fail No { msg: "it can't be read" } }
         let mark: str = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail No { msg: "no random numbers" } })
         let line: str = p.load_line(p.records[i], m, mark)?
-        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: p.setup.argv.map { a => a.clone() }, env: p.setup.env.map { e => e.clone() }, cwd: "/", stdin: true, program: p.setup.program.clone() }) catch { e => fail No { msg: "can't start it: ${e.text()}" } }
-        p.seq += 1
-        let l: Live = Live { key: p.seq, child, link: bfazai.sys.lines(LINE_MOST), mark: mark.clone(), due: std.sys.Clock.now() + STUCK }
-        p.marks.push((mark, m.shown_name(), child.pid))
-        l.tell(line)
+        let l: Live = p.spawn(line, mark)?
+        p.marks.push((mark, "The plugin ${m.shown_name()}", l.child.pid))
         l
     }
     match started {
@@ -499,7 +557,10 @@ pub fn Plugins.set_language(mut p: Plugins, language: str) needs { bfazai.sys.Sy
 
 // ---- the loop's view ----
 
-pub fn Plugins.watch(p: Plugins, mut fds: Vec<bfazai.sys.PollFd>) { for r in p.records { for l in r.live { l.watch(mut fds) } } }
+pub fn Plugins.watch(p: Plugins, mut fds: Vec<bfazai.sys.PollFd>) {
+    for r in p.records { for l in r.live { l.watch(mut fds) } }
+    for t in p.trials { t.live.watch(mut fds) }
+}
 
 /// When `tick` has something to do without input, 0 for never.
 pub fn Plugins.due(p: Plugins) -> u64 {
@@ -507,6 +568,8 @@ pub fn Plugins.due(p: Plugins) -> u64 {
     let all: Vec<u64> = p.leaving.map { l => std.num.min(l.1, l.1 - GRACE + 50 * bfazai.MS) }
     if p.records.any({ r => r.kept.link != "" && r.enabled }) { all.push(p.next_look) }
     for r in p.records { for l in r.live { all.push(l.next_due()) } }
+    for t in p.trials { all.push(t.live.next_due()) }
+    if !p.done.is_empty() || !p.wants.is_empty() || !p.marks.is_empty() { all.push(1) }
     for t in all { if t != 0 && (at == 0 || t < at) { at = t } }
     at
 }
@@ -515,6 +578,7 @@ pub fn Plugins.tick(mut p: Plugins, now: u64) needs { bfazai.sys.Sys, std.sys.Ho
     p.leaving.retain { l =>
         if l.0.try_wait() != .Running { false } else if now >= l.1 { !l.0.kill_group() } else { true }
     }
+    p.follow_trials(now)
     let news: bool = false
     for i in 0..p.records.len() {
         if p.records[i].live.is_empty() { continue }
@@ -572,3 +636,43 @@ pub fn Plugins.close(mut p: Plugins) needs { bfazai.sys.Sys, std.sys.Clock } {
 }
 
 pub fn Plugins.idle(p: Plugins) -> bool { p.leaving.is_empty() }
+
+pub fn Plugins.id_of(p: Plugins, key: u64) -> str { if p.at_key(key) is .Some(i) { p.records[i].id.clone() } else { "" } }
+
+pub fn Plugins.name_of(p: Plugins, id: str) -> str { if p.find(id) is .Some(i) { p.records[i].name() } else { id.clone() } }
+
+pub fn Plugins.link_of(p: Plugins, id: str) -> str { if p.find(id) is .Some(i) { p.records[i].kept.link.clone() } else { "" } }
+
+pub fn Plugins.choices_of(p: Plugins, id: str) -> Choices { if p.find(id) is .Some(i) { p.records[i].kept.you.clone() } else { Choices {} } }
+
+/// Whether a plugin may use a tool that isn't its own.
+pub fn Plugins.may_use(p: Plugins, id: str, tool: str) -> bool {
+    let .Some(i) = p.find(id) else { return false }
+    let .Some(m) = p.records[i].m else { return false }
+    let whose: str = p.owner(tool)
+    m.permissions.tools.contains(tool) || m.permissions.tools.contains("*") || whose != "" && whose != id && m.permissions.tools.contains("$PLUGIN_TOOLS$whose")
+}
+
+fn put_line(mut out: str, what: str, items: Vec<str>) {
+    let most: u64 = 40
+    if items.is_empty() { return }
+    out.push("$what: ${std.text.join(items.slice(0, std.num.min(items.len(), most)), ", ")}${if items.len() > most { " and ${items.len() - most} more" } else { "" }}\n")
+}
+
+/// The plugins for the agent.
+pub fn Plugins.describe(p: Plugins) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
+    if p.records.is_empty() { return "There are no plugins." }
+    let out: str = ""
+    for r in p.records {
+        out.push("${r.id}: ${r.name()} ${if r.m is .Some(m) { m.version } else { "" }} (${if r.enabled { "on" } else { "off" }}${if r.own { ", comes with bfazai" } else { "" }})\n")
+        if r.m is .Some(m) && m.description != "" { out.push("${clean_line(m.description, 500)}\n") }
+        if r.problem != "" && r.enabled { out.push("Problem: ${clean_line(r.problem, 500)}\n") }
+        for l in r.live {
+            put_line(mut out, "Tools", l.offers.map { t => t.name.clone() })
+            put_line(mut out, "Phrases", l.listens.map { h => h.pattern.src.clone() })
+        }
+        if r.m is .Some(m) { put_line(mut out, "Allowed to", sentences(m, p.setup.home, r.kept.you, !r.enabled)) }
+        out.push("\n")
+    }
+    cut_bytes(out.trim(), RESULT_MOST)
+}

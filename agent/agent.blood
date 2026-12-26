@@ -58,6 +58,10 @@ pub struct Config {
     pub past: Vec<Past> = []
     /// The browser extension is connected.
     pub browser: bool = false
+    /// The browser tools are turned off.
+    pub no_browser: bool = false
+    /// What the plugins say about using them.
+    pub guidance: str = ""
     /// The names of bfazai's tools, for an agent that does not report them.
     pub tools: Vec<str> = []
     /// Only find out which models there are.
@@ -129,7 +133,7 @@ fn args(c: Config) -> Vec<str> {
         "--mcp-config", mcp,
         "--allowedTools", "mcp__bfazai__*",
         "--permission-mode", "default",
-        "--append-system-prompt", prompt(c.browser),
+        "--append-system-prompt", c.prompt(),
         "--no-session-persistence",
     ]
     if c.model != "" { for x in ["--model", c.model.clone()] { a.push(x.clone()) } }

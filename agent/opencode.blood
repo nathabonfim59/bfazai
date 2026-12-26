@@ -28,9 +28,10 @@ fn start_opencode(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fai
         let env: Vec<str> = opencode_env(dir)
         env.push("BFAZAI_SOCKET=${c.socket}")
         env.push("BFAZAI_MCP_SESSION=${c.capability}")
+        env.push("BFAZAI_PROMPT=${c.prompt()}")
         env.push("BFAZAI_OPENCODE_DB=${opencode_db()}")
         env.push("BFAZAI_CACHE=${cache_dir()}")
-        let argv: Vec<str> = [c.exe.clone(), "opencode-agent", dir.clone(), exe, c.model.clone(), if c.browser { "browser" } else { "" }]
+        let argv: Vec<str> = [c.exe.clone(), "opencode-agent", dir.clone(), exe, c.model.clone()]
         let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "$dir/cwd", stdin: true })?
         let a: Agent = over(child, dir, [c.capability.clone()], c.past.clone())
         a.kind = .OpenCode

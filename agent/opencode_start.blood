@@ -201,7 +201,7 @@ fn must(name: str) -> str needs { std.sys.Env } fails { bfazai.Fail } {
 
 /// The process the daemon starts: `opencode-agent DIR OPENCODE MODEL browser|""`.
 pub fn become_opencode(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host } fails { bfazai.Fail } {
-    if args.len() != 4 { fail bfazai.Fail { msg: "only the bfazai daemon starts this" } }
+    if args.len() != 3 { fail bfazai.Fail { msg: "only the bfazai daemon starts this" } }
     let dir: str = args[0].clone()
     let exe: str = args[1].clone()
     let wanted: str = args[2].clone()
@@ -220,7 +220,7 @@ pub fn become_opencode(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, 
     let copied: std.json.Value = json(p.run("own", own, ["auth", "list", "--format", "json"], "/dev/null")?)?
     if copied.len() != 1 || (if copied.at_view(0) is .Some(x) { text_of(x, "id") } else { "" }) != login { fail bfazai.Fail { msg: "OpenCode has other logins than the one bfazai gave it" } }
     let me: str = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => fail bfazai.Fail { msg: "can't find bfazai itself" } }
-    write_private("$dir/config/opencode.json", opencode_config(dir, me, must("BFAZAI_SOCKET")?, must("BFAZAI_MCP_SESSION")?, model, login, prompt(args[3] == "browser")))?
+    write_private("$dir/config/opencode.json", opencode_config(dir, me, must("BFAZAI_SOCKET")?, must("BFAZAI_MCP_SESSION")?, model, login, must("BFAZAI_PROMPT")?))?
     let env: std.sys.EnvMap = std.sys.EnvMap.empty()
     try {
         for e in p.env {
