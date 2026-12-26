@@ -421,6 +421,7 @@ fn Pages.up_down(mut p: Pages, down: bool) -> Job {
         return if to == p.tab { .Nothing } else { p.go(to) }
     }
     if p.tab == 0 && !p.reading {
+        if p.olds.is_empty() { return .Nothing }
         if down { p.pick(p.picked + 1) } else if p.picked > 0 { p.pick(p.picked - 1) }
         if p.focus is .Some(.Pick(_)) { p.focus = .Some(.Pick(p.picked)) }
         // The list keeps the picked one in sight.
