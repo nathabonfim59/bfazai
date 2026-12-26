@@ -1,4 +1,4 @@
-/// A keeper: bfazai itself, started a second time for one command (`bfazai keeper`, not for people).
+/// A keeper: bfazai itself, started a second time for one command (`bfazai bfazai-keeper`, not for people).
 /// Everything the command starts is handed to the keeper when its parent ends, also from a session of
 /// its own, so all of it is below the keeper and nothing gets away. When the command exits, when it is
 /// stopped or when bfazai dies, the keeper ends all of it, says how it went, and exits.

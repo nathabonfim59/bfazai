@@ -63,6 +63,25 @@ expires within the hour, is refused: use `opencode` once to renew it.
 They are in `~/.config/bfazai/settings.json` and `~/.local/state/bfazai/history`. Until bfazai has
 settings of its own it uses fazai's, **including `"approvals": "yolo"`**. `bfazai ctl yolo off` asks again.
 
+If something other than bfazai edits `settings.json` so that it asks less, needs no takeover detection,
+allows HTML pages, or uses another agent or model, bfazai asks you at its next start, and that part has no
+effect until you say yes. What you agreed to is kept in `~/.local/state/bfazai/agreed-settings.json`. This
+catches an edit, not a program that rewrites both files.
+
+## Commands
+
+What a command starts ends with it, also when it went to the background, and the agent is told what was
+ended. Apps and pages it should leave open are opened with the tools for that.
+
+A command that calls bfazai is not you. It can't approve, deny, ask, talk, type, resume, start a new
+conversation, use the agent's tools or stand in for the browser. When it wants Yolo mode or weaker
+settings, the capsule asks you, in Yolo mode too, and says that a command asked. Cancelling, showing,
+reading the status and turning Yolo mode off stay free. While a command runs, a caller that bfazai can't
+place, such as one in a sandbox or run by root, counts as the command's.
+
+This is no sandbox: a command runs as you, and one that sets out to escape, or hands its work to
+`systemd-run`, can.
+
 With `BFAZAI_TRACE_DIR` set to a directory, the daemon writes there when each step began and ended,
 never what was said or seen.
 

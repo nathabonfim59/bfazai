@@ -36,10 +36,10 @@ What doesn't exist there, from the unresolved symbols:
 | Browser extension | yes, older than fazai's | no | no | S | extension 8,910 |
 | Shortcuts, start at login, packages | binds to copy, systemd unit | no | no | M | |
 | **Safety** | | | | | |
-| A command can't approve, ask or use the tools | no: the socket checks the user only | no | no | M | proctree 491, ownproc 539, ipc 850 |
-| What a command leaves running is ended | part: its process group | no | no | M | fazai-keeper |
-| Settings changed from outside are asked about | no | no | no | S | |
-| A command can't stand in for the browser | no | no | no | S | |
+| A command can't approve, ask or use the tools | yes | no | no | M | proctree 491, ownproc 539, ipc 850 |
+| What a command leaves running is ended | yes | no | no | M | fazai-keeper |
+| Settings changed from outside are asked about | yes, at the next start | no | no | S | |
+| A command can't stand in for the browser | yes | no | no | S | |
 | **Windows** | | | | | |
 | Conversations, Settings, Setup, light and dark | yes | no | no | M | |
 | Plugins | no | no | no | M | ui/plugins 3,116 |
@@ -57,7 +57,7 @@ What doesn't exist there, from the unresolved symbols:
 | The system's voice | no | no | no | M | system 1,980 |
 | The local voice | no | no | no | M | local 1,064, and `fazai-voice` in Rust |
 
-`speak_replies` is read from the settings and does nothing yet.
+`speak_replies` and `allow_html` are read from the settings and do nothing yet.
 
 ## Decided
 
