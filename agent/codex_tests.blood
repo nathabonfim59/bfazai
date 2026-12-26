@@ -14,7 +14,7 @@ fn codex(model: str) -> Agent {
 
 fn hello() -> Vec<str> {
     [
-        r#"{"id":1,"result":{"codexHome":"/d/own"}}"#,
+        r#"{"id":1,"result":{"codexHome":"/d/own","userAgent":"bfazai/0.178.0 (x)"}}"#,
         r#"{"id":2,"result":{"account":{"type":"chatgpt","email":null,"planType":"plus"},"requiresOpenaiAuth":true}}"#,
         MODELS,
         THREAD,

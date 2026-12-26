@@ -373,7 +373,11 @@ fn guard_class() -> u64 needs { Sys } {
             ("webView:stopURLSchemeTask:", Sys.kit_stop_cb().raw(), "v@:@@"),
             ("menuBegan:", Sys.kit_menu_cb().raw(), "v@:@"),
         ] { let _ = Sys.oc_add_method(c, sel(name), f, c_text(types)) }
-        for p in ["WKNavigationDelegate", "WKUIDelegate", "WKScriptMessageHandler", "WKURLSchemeHandler"] { let _ = Sys.oc_add_protocol(c, Sys.oc_protocol(c_text(p))) }
+        for p in ["WKNavigationDelegate", "WKUIDelegate", "WKScriptMessageHandler", "WKURLSchemeHandler"] {
+            // One that no code in the program names isn't there; WebKit asks for the methods, not for it.
+            let is: u64 = Sys.oc_protocol(c_text(p))
+            if is != 0 { let _ = Sys.oc_add_protocol(c, is) }
+        }
         Sys.oc_end_class(c)
         return c
     }

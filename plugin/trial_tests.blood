@@ -114,7 +114,7 @@ fazai.phrase { match = "home", run = function() return fazai.home end }
 """)?
         let (out, _) = trial_of(b, "answer yes yes\nsay read $dir/a.txt\nsay allow $dir\nsay home")
         let home: str = std.sys.Env.var("HOME") ?? "?"
-        std.r#test.assert_eq("wrong", if out.contains("private") || out.contains("question") || !out.contains("reaches no files outside") || !out.contains("off_limits") || out.contains("answer: $home\n") { out } else { "" }, "")
+        std.r#test.assert_eq("wrong: $out", if out.contains("private") || out.contains("question") || !out.contains("reaches no files outside") || !out.contains("off_limits") || out.contains("answer: $home\n") { out } else { "" }, "")
     }
 }
 

@@ -32,6 +32,7 @@ test "devices are told apart by udev, else by what they can do" {
 }
 
 test "no devices is a reason not to act" {
+    if !std.os.linux() { return }
     assert none().problem() == "Takeover detection hasn't started yet"
     let w: Watch = Watch { listed: true, next_scan: 1 }
     assert w.problem() == "Can't read the keyboard or mouse; add yourself to the input group"

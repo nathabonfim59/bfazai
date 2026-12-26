@@ -140,7 +140,7 @@ test "a phrase runs without the agent, which hears of it later with what plugins
         let dir: str = t.path()
         defer std.r#test.TempDir.close_quiet(move t)
         // The stand-in keeps what it is told in a file.
-        let b: Brain = helped(dir, "echo \"$$a\" > $dir/got; echo '$RESULT'; sleep 60", .Consequential)?
+        let b: Brain = helped(dir, "printf '%s\\n' \"$$a\" > $dir/got; echo '$RESULT'; sleep 60", .Consequential)?
         defer over(mut b)
         b.ask("Say Hello there")
         assert until(mut b, .Done)

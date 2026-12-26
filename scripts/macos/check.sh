@@ -20,7 +20,7 @@ down() { kill $d 2>/dev/null; wait $d 2>/dev/null; sleep 1; cat "$work/daemon.lo
 st() { "$b" ctl status 2>&1; }
 until_state() { local i; for ((i = 0; i < ${2:-20} * 5; i++)); do [[ "$(st)" == *"\"state\":\"$1\""* ]] && return 0; sleep 0.2; done; echo "never $1, but $(st | head -c 700)"; return 1; }
 say() { echo "> $1"; "$b" ctl ask "$1"; sleep 1.5; }
-last() { local h; h=$(find "$cfg/history" -type f | xargs ls -t 2>/dev/null | head -1); [ -n "$h" ] && tail -c "$1" "$h"; echo; }
+last() { local h; h=$(find "$cfg/history" -type f -print0 | xargs -0 ls -t 2>/dev/null | head -1); [ -n "$h" ] && tail -c "$1" "$h"; echo; }
 open_window() { "$b" window "$1" >"$work/window.log" 2>&1 & ws=$!; sleep 3; }
 shut_window() { kill $ws 2>/dev/null; wait $ws 2>/dev/null; cat "$work/window.log"; }
 # The words of a step and the plan for the agent; approves what it asks for unless told otherwise.
@@ -35,6 +35,8 @@ want app && { "$b" doctor 2>&1; "$b" autostart 2>&1; }
 fin
 
 if want app; then
+up; hand windows | grep -i bfazai >"$work/seen"; check "its windows stay out of pictures" "$(cat "$work/seen")" "shared 0"; down
+export BFAZAI_SEEN_IN_CAPTURES=1 # from here on they are in them
 part "The daemon"
 up
 check "stays" "$(kill -0 $d 2>&1 && echo up; cat "$work/daemon.log")" up
@@ -160,7 +162,11 @@ export BFAZAI_SEEN_IN_CAPTURES=1; up
 part "Views of plugins"
 ( cd "$here/viewer" && zip -qr "$work/viewer.zip" . ); ( cd "$here/pager" && zip -qr "$work/pager.zip" . )
 "$b" plugin list; "$b" plugin install --yes "$work/viewer.zip" 2>&1 | tail -3
-for m in window panel fullscreen; do say "view $m"; shot "40-view-$m"; hand windows | grep -i bfazai; done
+for m in fullscreen window panel fullscreen; do
+    say "view $m"; shot "40-view-$m"; hand windows | grep -i bfazai; pgrep -fl view-room
+done
+# Where the process of a view is when nothing is seen of it.
+sleep 3; hand windows | grep -i bfazai; shot 41-view-later; v=$(pgrep -f view-room | head -1); [ -n "$v" ] && sample "$v" 1 -mayDie 2>/dev/null | sed -n '/Call graph/,/Total number/p' | head -60 | cut -c1-200
 hand key 40; hand key 53; sleep 1; say "view log"; say "view close"; last 900
 fin
 

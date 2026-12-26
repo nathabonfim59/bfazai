@@ -9,7 +9,8 @@ const SOL_SOCKET: i32 = if std.os.macos() { 0xffff } else { 1 }
 const SO_ERROR: i32 = if std.os.macos() { 0x1007 } else { 4 }
 const SO_PEERCRED: i32 = 17
 const EINPROGRESS: i32 = if std.os.macos() { 36 } else { 115 }
-const SUN_PATH_MAX: u64 = if std.os.macos() { 103 } else { 107 }
+/// macOS writes 104 in its headers, but takes as much as the length, a byte, can say.
+const SUN_PATH_MAX: u64 = if std.os.macos() { 250 } else { 107 }
 
 /// How an address begins: macOS has its length there.
 fn push_family(mut b: std.bytes.Bytes, family: u16, len: u64) {

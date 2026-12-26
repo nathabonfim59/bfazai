@@ -19,7 +19,9 @@ pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// Starts `script` below a keeper.
 fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
-    start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(script)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=m1"], cwd: "/" })?
+    // A program that macOS sees for the first time is looked at before it runs.
+    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 2") } else { script }
+    start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(line)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=m1"], cwd: "/" })?
 }
 
 /// What the keeper says in the end, within ten seconds, and the command's output.
@@ -84,7 +86,7 @@ test "whatever a command leaves running ends with it, and is named" {
         let (s, out) = outcome(mut k)
         let r: Report = report(s)
         let pids: Vec<str> = out.trim().split("\n")
-        assert pids.len() == 5
+        std.r#test.assert_eq("pids in $out", pids.len(), 5)
         for p in pids { assert !alive(p) }
         assert r.code == 0 && r.ended == ["sleep"] && r.left.is_empty()
     }

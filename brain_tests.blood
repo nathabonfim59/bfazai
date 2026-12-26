@@ -237,8 +237,8 @@ test "the answer is read aloud, and the microphone waits until it is quiet" {
         defer std.r#test.TempDir.close_quiet(move t)
         provide { std.sys.Env.Overlay(bfazai.speech.alone(dir)?) } {
             // Hex is there but broken, so nothing is recorded and no Hex is started.
-            std.sys.Fs.make_dir_all("$dir/hex")?
-            std.sys.write_text("$dir/hex/local-api.json", "{}")?
+            std.sys.Fs.make_dir_all(bfazai.hex.folder())?
+            std.sys.write_text("${bfazai.hex.folder()}/local-api.json", "{}")?
             assert bfazai.hex.problem() == "Hex's local-api.json is invalid"
             let f: bfazai.speech.Fake = bfazai.speech.fake(dir)?
             f.length = 60_000

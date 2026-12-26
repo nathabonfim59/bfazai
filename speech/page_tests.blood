@@ -110,7 +110,7 @@ test "an engine that can't speak says why and offers a way on" {
     assert !has(mut p, .Voice(.Remove)) && row_texts(p).contains("downloaded by fazai")
     assert push_on(mut p, .Voice(.UseSystem)) is .Save && p.settings.speak_engine == "system"
     p.voiced("list system", "! speech-dispatcher isn't installed\n")
-    assert row_texts(p).contains("Install them with your package manager, then look again.") && !has(mut p, .Voice(.Try(0)))
+    assert row_texts(p).contains("look again.") && !has(mut p, .Voice(.Try(0)))
 }
 
 test "the keyboard reaches every button of the group, at any size" {

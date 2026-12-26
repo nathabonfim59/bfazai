@@ -73,7 +73,7 @@ test "doctor says what is wrong without starting anything" {
         provide { std.sys.Env.Overlay(alone(dir)?) } {
             assert problem(bfazai.config.Settings { speak_engine: "system" }) == ""
             assert problem(bfazai.config.Settings { speak_steps: true }) == NOT_CHOSEN
-            assert problem(spoken_settings()) == "Speech is off for now: speech-dispatcher isn't installed. Choose another in Settings"
+            assert problem(spoken_settings()) == if std.os.linux() { "Speech is off for now: speech-dispatcher isn't installed. Choose another in Settings" } else { "" }
             let local_one: str = problem(bfazai.config.Settings { speak_replies: true, speak_engine: "local" })
             assert local_one.starts_with("Speech is off for now: the ") && names_in(dir) == ""
         }

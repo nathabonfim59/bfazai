@@ -5,7 +5,7 @@ namespace bfazai.speech
 fn fake_curl(dir: str) -> str {
     """
 #!/bin/sh
-echo "$$*" >> "$dir/calls"
+printf '%s\\n' "$$*" >> "$dir/calls"
 for url in "$$@"; do :; done
 name=$${url##*/}
 if [ -f "$dir/say" ]; then

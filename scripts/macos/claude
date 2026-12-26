@@ -25,6 +25,7 @@ for line in sys.stdin:
     if mcp is None:
         mcp = subprocess.Popen([srv["command"]] + srv.get("args", ["mcp"]), env={**os.environ, **srv.get("env", {})}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         rpc("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "fake", "version": "1"}})
+        mcp.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n'); mcp.stdin.flush()
         tools = ["mcp__bfazai__" + t["name"] for t in rpc("tools/list", {})["tools"]]
         log(f"{len(tools)} tools")
         out({"type": "system", "subtype": "init", "session_id": "s", "model": "fake", "tools": tools, "mcp_servers": [{"name": "bfazai", "status": "connected"}], "permissionMode": "default", "apiKeySource": "none"})
