@@ -100,6 +100,12 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
     ]
 }
 
+/// Only looks: nothing is started and nothing is heard.
+fn speech(settings: bfazai.config.Settings) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    let on: bool = bfazai.speech.on(settings)
+    Check { name: "Speaking aloud", ok: if on { "bfazai can read aloud, on this computer alone" } else { "Off; Settings turns it on" }, problem: bfazai.speech.problem(settings), fix: "Open Settings and look under Voice, or run bfazai voice list.", required: false }
+}
+
 /// Prints the report; answers how many required things fail.
 pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
     let settings: bfazai.config.Settings = bfazai.config.current()?
@@ -110,6 +116,7 @@ pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, 
         takeover(settings.need_takeover),
     ]
     for c in desktop() { all.push(c.clone()) }
+    all.push(speech(settings))
     let failed: u64 = all.filter { c => c.required && c.problem != "" }.len()
     std.sys.Stdio.write_out(report(all, failed))?
     failed

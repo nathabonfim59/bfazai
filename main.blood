@@ -19,6 +19,7 @@ usage: bfazai [command]
   ctl status        print the current state as JSON
   mcp               MCP stdio server for the agent (bfazai starts it)
   browser install [chrome|chromium|helium|brave|all]  connect the browser extension
+  voice             list the voices, get the local voice model, or test it
   doctor            check the setup and print fixes
   version
 BFAZAI_TRACE_DIR=<dir> makes the daemon write the times of its steps there
@@ -53,6 +54,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
         "bfazai-keeper" => bfazai.keeper.keep(rest),
+        "voice" => bfazai.speech.command(rest)?,
         "doctor" => {
             let n: u64 = bfazai.doctor.run()?
             if n > 0 { fail Fail { msg: if n == 1 { "1 setup problem to fix" } else { "$n setup problems to fix" } } }

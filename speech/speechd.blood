@@ -1,0 +1,400 @@
+/// Linux: the voices of speech-dispatcher, which plays the sound itself. This is the only file that
+/// knows about it; another system gets a file of its own with the same functions.
+namespace bfazai.speech
+
+const NO_VOICES: str = "speech-dispatcher has no voice bfazai can use. Install espeak-ng, or RHVoice for better ones"
+pub const NO_SPEECHD: str = "speech-dispatcher isn't installed"
+/// What fits a unix socket's address.
+const MAX_SOCKET_PATH: u64 = 107
+
+// ---- rules ----
+
+/// One row of LIST SYNTHESIS_VOICES.
+@derive(Eq)
+struct Row {
+    name: str
+    lang: str
+    variant: str = ""
+}
+
+/// What an output module answered.
+struct Listing {
+    module: str
+    rows: Vec<Row> = []
+}
+
+/// The synthesizers of speech-dispatcher that work on this computer only, with how good they sound;
+/// lower is better. A module of any other name may be sd_generic, which runs whatever command its
+/// configuration says.
+fn grade_of(module: str) -> Option<u64> {
+    match module {
+        "rhvoice" => .Some(0),
+        "pico" => .Some(1),
+        "espeak-ng" => .Some(2),
+        "flite" => .Some(3),
+        "festival" => .Some(4),
+        _ => .None,
+    }
+}
+
+fn is_module(s: str) -> bool {
+    if s == "" || s.len() > 64 { return false }
+    for i in 0..s.len() { if s.byte(i) <= ' ' || s.byte(i) >= 0x7f { return false } }
+    true
+}
+
+fn parse_row(s: str) -> Option<Row> {
+    let f: Vec<str> = s.split("\t")
+    if f.len() < 2 || f[0] == "" || s.len() > 400 || plain_text(f[0]) != f[0] { return .None }
+    let r: Row = Row { name: f[0].clone(), lang: bcp47(f[1]), variant: if f.len() > 2 { f[2].clone() } else { "" } }
+    // Another voice with an effect: eSpeak has a hundred per language.
+    if r.variant != "" && r.variant != "none" && r.name.ends_with("+${r.variant}") { return .None }
+    .Some(r)
+}
+
+/// Adds rows, without doubles: some modules ignore the language they are asked for.
+fn Listing.add(mut l: Listing, data: Vec<str>) { for d in data { if parse_row(d) is .Some(r) && !l.rows.any({ o => o == r }) { l.rows.push(r.clone()) } } }
+
+/// The language of a module's voice. Both of these say plain "pt": RHVoice's Portuguese is Brazilian,
+/// eSpeak's is European.
+fn module_lang(module: str, lang: str) -> str { if lang != "pt" { lang.clone() } else if module == "rhvoice" { "pt-BR" } else if module == "espeak-ng" { "pt-PT" } else { lang.clone() } }
+
+/// Whether every voice of `l` is also one of `o`.
+fn within(l: Listing, o: Listing) -> bool { !l.rows.is_empty() && l.rows.all({ r => o.rows.any({ x => x == r }) }) }
+
+/// Sorts out which voices may be used, and counts the hidden ones. A module that has crashed stays in
+/// speech-dispatcher's list, but its lines, and questions about it, silently go to another module: the
+/// default one, or else the first that works. Two modules with the same voices show that, and which of
+/// them is real can't be told. So one that has only voices of a module that isn't allowed is left out,
+/// since its lines could reach that one.
+fn speechd_voices(all: Vec<Listing>, by_default: str) -> (Vec<Candidate>, u64) {
+    let out: Vec<Candidate> = []
+    let hidden: u64 = 0
+    for l in all {
+        let twin: bool = false
+        for o in all {
+            if o.module == l.module || !within(l, o) { continue }
+            // The old eSpeak is as local as its successor, and has the same voices when it is a link to it.
+            if grade_of(o.module) is .None { if o.module != "espeak" { twin = true } } else if o.module == by_default { twin = true }
+        }
+        for r in l.rows {
+            if !spoken(r.lang) { continue }
+            if grade_of(l.module) is .Some(grade) {
+                if !twin { out.push(Candidate { voice: Voice { id: "${l.module}/${r.name}", name: r.name.clone(), lang: module_lang(l.module, r.lang) }, grade }) }
+            } else { hidden += 1 }
+        }
+    }
+    (out, hidden)
+}
+
+/// The RATE, from -100 to 100, at which a module speaks at `speed` percent. Each has its own scale:
+/// eSpeak, RHVoice and Festival double their speed at 50, 100 and 100. eSpeak and RHVoice were timed;
+/// the others follow their source.
+fn speechd_rate(module: str, speed: u64) -> i64 {
+    let s: f64 = std.num.clamp(speed, 50, 200).to_f64()
+    let slow: bool = s < 100.0
+    let r: f64 = match module {
+        // Stretches by 1-rate/175 above zero, 1-rate/50 below.
+        "flite" => (if slow { 50.0 } else { 175.0 }) * (1.0 - 100.0 / s),
+        // 20 to 100 to 500 percent.
+        "pico" => (s - 100.0) / (if slow { 0.8 } else { 4.0 }),
+        // Two to the power of rate/100.
+        "festival" => 100.0 * std.f64.log2(s / 100.0),
+        "rhvoice" => (s - 100.0) * (if slow { 2.0 } else { 1.0 }),
+        _ => (s - 100.0) * (if slow { 2.0 } else { 0.5 }),
+    }
+    std.num.clamp(std.f64.round(r).to_i64(), -100, 100)
+}
+
+/// The VOLUME, from -100 to 100. 100 is what speech-dispatcher uses by itself.
+fn speechd_volume(volume: u64) -> i64 { 2 * std.num.clamp(volume, 1, 100).to_i64() - 100 }
+
+/// The text as SPEAK carries it. A line that starts with a dot gets one more, since a dot alone ends
+/// the message. Pico reads tags inside its text, so it gets none.
+fn speechd_text(module: str, text: str) -> str {
+    let s: str = plain_text(text)
+    if module == "pico" { s = s.replace("<", " ").replace(">", " ") }
+    if s.starts_with(".") { ".$s" } else { s }
+}
+
+/// Where speech-dispatcher listens: what SPEECHD_ADDRESS says if that is a unix socket, else its
+/// default. A network address is ignored, for the text would leave in the clear.
+fn speechd_socket(address: str, runtime: str) -> str {
+    if address.starts_with("unix_socket:/") && address.len() - 12 <= MAX_SOCKET_PATH { address[12..address.len()].clone() } else { "$runtime/speech-dispatcher/speechd.sock" }
+}
+
+// ---- the engine ----
+
+/// What a connection was opened for besides speaking.
+@derive(Copy, Eq)
+enum Asked { Nothing, Status, Voices }
+
+pub struct System {
+    socket: str
+    /// The program that starts it, or "" when it isn't installed.
+    program: str
+    /// Whether it runs already. Not known by connecting: systemd may hold the socket, and would start it.
+    runs: bool = false
+    times: Times = Times {}
+    /// None or one that speaks, and none or one that only asks.
+    talk: Vec<Talk> = []
+    look: Vec<Talk> = []
+    asked: Asked = .Nothing
+    leaving: Vec<Talk> = []
+    /// speech-dispatcher on its way: it puts itself in the background once it listens.
+    starter: Vec<bfazai.sys.Child> = []
+    start_by: u64 = 0
+    line: Option<Utterance> = .None
+    ends: Vec<End> = []
+    status: Option<str> = .None
+    found: Option<Voices> = .None
+}
+
+pub fn system() -> System needs { std.sys.Host } {
+    // What GLib, and so speech-dispatcher, uses for sockets.
+    let runtime: str = bfazai.config.base("XDG_RUNTIME_DIR", ".cache")
+    // What speech-dispatcher's own library starts.
+    let name: str = std.sys.Env.var("SPEECHD_CMD") ?? ""
+    if name == "" { name = "speech-dispatcher" }
+    System {
+        socket: speechd_socket(std.sys.Env.var("SPEECHD_ADDRESS") ?? "", runtime),
+        program: if name.starts_with("/") { if is_program(name) { name } else { "" } } else { std.sys.which(name, .AllowScripts) ?? "" },
+    }
+}
+
+/// Whether speech-dispatcher runs behind the socket.
+fn runs_behind(socket: str) -> bool needs { std.sys.Host } {
+    let dir: str = std.path.parent(socket) catch { NotFound { .. } => return false }
+    try {
+        let pid: str = std.sys.Fs.read_text("$dir/pid/speech-dispatcher.pid")?.trim()
+        // The name is cut to 15 bytes.
+        only_digits(pid) && std.sys.Fs.read_text("/proc/$pid/comm")?.starts_with("speech-dispatch")
+    } catch { std.sys.IoError { .. } => false, std.Malformed { .. } => false }
+}
+
+fn System.dial(s: System, now: u64) -> Option<Talk> needs { bfazai.sys.Sys } {
+    let fd: i32 = bfazai.sys.unix_connect(s.socket) catch { bfazai.sys.SysError { .. } => return .None }
+    .Some(talk(fd, s.times, now))
+}
+
+/// Finds out whether it can speak, starting nothing; `checked` has the answer. A computer with
+/// speech-dispatcher but no voice shows that at the first line.
+pub fn System.check(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    s.status = .None
+    if (s.runs || runs_behind(s.socket)) && s.dial(now) is .Some(t) {
+        s.drop_look()
+        s.look.push(t.clone())
+        s.asked = .Status
+        return
+    }
+    let socket: bool = try { std.sys.Fs.stat(s.socket)?.mode & 0xf000 == 0xc000 } catch { std.sys.IoError { .. } => false }
+    // A socket without the program runs outside of what bfazai sees, as in a container.
+    s.status = .Some(if s.program != "" || socket { "" } else { NO_SPEECHD })
+}
+
+pub fn System.checked(mut s: System) -> Option<str> { std.mem.replace(mut s.status, .None) }
+
+/// Lists the voices, starting speech-dispatcher when it doesn't run; `listed` has the answer.
+pub fn System.list(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    s.found = .None
+    s.drop_look()
+    s.asked = .Voices
+    if s.dial(now) is .Some(t) { s.look.push(t.clone()) } else {
+        let why: str = s.start(now)
+        if why != "" { s.no_start(why) }
+    }
+}
+
+pub fn System.listed(mut s: System) -> Option<Voices> { std.mem.replace(mut s.found, .None) }
+
+/// Runs speech-dispatcher the way its own library does. It serves every program of the user, and ends
+/// by itself when the last one has left.
+fn System.start(mut s: System, now: u64) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    if !s.starter.is_empty() { return "" }
+    if s.program == "" { return NO_SPEECHD.clone() }
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+    let argv: Vec<str> = [s.program.clone(), "--spawn", "--communication-method", "unix_socket", "--socket-path", s.socket.clone()]
+    s.starter.push(bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", capture: false }) catch { bfazai.sys.SysError { .. } => return "speech-dispatcher didn't start" })
+    s.start_by = now + s.times.start
+    ""
+}
+
+/// Nobody can be asked: everything that waited for it ends.
+fn System.no_start(mut s: System, why: str) {
+    if s.asked != .Nothing && s.look.is_empty() { s.found_out(why) }
+    if s.line is .Some(_) && s.talk.is_empty() { s.over(.Failed(why.clone())) }
+}
+
+/// Ends what was asked, with `why` when that failed.
+fn System.found_out(mut s: System, why: str) {
+    let v: Voices = Voices { problem: why.clone() }
+    if why == "" && !s.look.is_empty() {
+        v.list = listed(s.look[0].voices)
+        v.hidden = s.look[0].hidden
+    }
+    if s.asked == .Status { s.status = .Some(if why == "" && v.list.is_empty() { NO_VOICES.clone() } else { why.clone() }) } else { s.found = .Some(v) }
+    s.asked = .Nothing
+}
+
+fn System.drop_look(mut s: System) needs { bfazai.sys.Sys } {
+    for t in s.look { bfazai.sys.close(t.fd) }
+    s.look.clear()
+    s.asked = .Nothing
+}
+
+fn System.over(mut s: System, move e: End) {
+    s.line = .None
+    s.ends.push(e)
+}
+
+/// Begins to speak. How it ends comes from `take`.
+pub fn System.speak(mut s: System, u: Utterance, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if plain_text(u.text) == "" {
+        s.ends.push(.Done)
+        return
+    }
+    s.line = .Some(u.clone())
+    if s.talk.is_empty() { s.connect(now) }
+}
+
+fn System.connect(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if s.dial(now) is .Some(t) {
+        s.talk.push(t.clone())
+        return
+    }
+    let why: str = s.start(now)
+    if why != "" { s.no_start(why) }
+}
+
+/// Closes the connection, or leaves it in good order when a message may still play.
+fn System.hang_up(mut s: System, now: u64) needs { bfazai.sys.Sys } {
+    for gone in std.mem.take(mut s.talk) {
+        let t: Talk = gone.clone()
+        if t.message is .None {
+            bfazai.sys.close(t.fd)
+            continue
+        }
+        t.leave(now)
+        s.leaving.push(t)
+    }
+}
+
+/// Asks for silence; `take` tells when it is there.
+pub fn System.stop(mut s: System, now: u64) needs { bfazai.sys.Sys } {
+    if s.line is .None { return }
+    if !s.talk.is_empty() && s.talk[0].message is .Some(_) {
+        s.talk[0].cancel(now)
+        let _ = s.talk[0].io.flush(s.talk[0].fd)
+        return
+    }
+    // No text was sent. What was prepared for it is of no use to another line.
+    if !s.talk.is_empty() && !s.talk[0].free() { s.hang_up(now) }
+    s.over(.Stopped)
+}
+
+/// Doesn't wait for silence any longer. speech-dispatcher still gets the cancel.
+pub fn System.kill(mut s: System, now: u64) needs { bfazai.sys.Sys } {
+    s.hang_up(now)
+    if s.line is .Some(_) { s.over(.Stopped) }
+}
+
+/// Closes the connection. A speech-dispatcher that bfazai started then ends by itself.
+pub fn System.rest(mut s: System, now: u64) needs { bfazai.sys.Sys } { s.kill(now) }
+
+/// How the last line ended, once.
+pub fn System.take(mut s: System) -> Option<End> {
+    if s.ends.is_empty() { return .None }
+    let e: End = s.ends.remove(0) catch { NotFound { .. } => return .None }
+    .Some(e)
+}
+
+pub fn System.watch(s: System, mut fds: Vec<bfazai.sys.PollFd>) {
+    for t in s.talk { t.watch(mut fds) }
+    for t in s.look { t.watch(mut fds) }
+    for t in s.leaving { t.watch(mut fds) }
+}
+
+/// When `pump` has something to do without input, or 0.
+pub fn System.due(s: System, now: u64) -> u64 {
+    if !s.ends.is_empty() || s.status is .Some(_) || s.found is .Some(_) { return 1 }
+    if !s.starter.is_empty() { return now + 20 * MS }
+    let at: u64 = 0
+    // A line that waits for a free connection starts at once.
+    if s.line is .Some(_) && !s.talk.is_empty() && s.talk[0].free() { return 1 }
+    for t in s.talk { at = sooner(at, t.late) }
+    for t in s.look { at = sooner(at, t.late) }
+    for t in s.leaving { at = sooner(at, t.late) }
+    at
+}
+
+/// The earlier of two times, of which 0 is never.
+fn sooner(a: u64, b: u64) -> u64 { if a == 0 { b } else if b == 0 { a } else { std.num.min(a, b) } }
+
+/// Whether nothing is left to look after.
+pub fn System.idle(s: System) -> bool { s.talk.is_empty() && s.look.is_empty() && s.leaving.is_empty() && s.starter.is_empty() }
+
+pub fn System.pump(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    s.await_start(now)
+    let still: Vec<Talk> = []
+    for gone in std.mem.take(mut s.leaving) {
+        let t: Talk = gone.clone()
+        if t.left(now) { bfazai.sys.close(t.fd) } else { still.push(t) }
+    }
+    s.leaving = still
+    if !s.look.is_empty() {
+        s.look[0].pump(now)
+        let why: str = s.look[0].dead.clone()
+        if why != "" || s.look[0].known {
+            s.found_out(why)
+            s.drop_look()
+        }
+    }
+    if !s.talk.is_empty() { s.go_on(now) }
+}
+
+fn System.await_start(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if s.starter.is_empty() { return }
+    if s.starter[0].try_wait() == .Running {
+        if now < s.start_by { return }
+        let _ = s.starter[0].kill_group()
+        // Reaped by the next look, a moment later.
+        s.start_by = now + 100 * MS
+        return
+    }
+    s.starter.clear()
+    // Also after a failure: another program may have been first.
+    if s.asked != .Nothing && s.look.is_empty() && s.dial(now) is .Some(t) { s.look.push(t.clone()) }
+    if s.line is .Some(_) && s.talk.is_empty() && s.dial(now) is .Some(t) { s.talk.push(t.clone()) }
+    s.no_start("speech-dispatcher didn't start")
+}
+
+fn System.go_on(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    s.talk[0].pump(now)
+    if s.talk[0].ended() is .Some(e) {
+        let how: End = e.clone()
+        if s.talk[0].dead != "" { s.hang_up(now) }
+        if s.line is .Some(_) { s.over(how) }
+        return
+    }
+    if s.talk[0].dead != "" {
+        let why: str = s.talk[0].dead.clone()
+        // A connection kept from an earlier line may be to a speech-dispatcher that has ended.
+        let again: bool = s.talk[0].used
+        s.hang_up(now)
+        if s.line is .None { return }
+        if again { s.connect(now) } else { s.over(.Failed(why)) }
+        return
+    }
+    let .Some(kept) = s.line else { return }
+    if !s.talk[0].free() { return }
+    let u: Utterance = kept.clone()
+    match choose(s.talk[0].voices, u, NO_VOICES) {
+        .Ok(v) => {
+            s.talk[0].speak(v.id.split("/")[0], v, u, now)
+            s.talk[0].pump(now)
+        },
+        // The connection is fine.
+        .Err(e) => s.over(e.clone()),
+    }
+}

@@ -153,6 +153,9 @@ pub struct Brain {
     leaving: Vec<bfazai.agent.Agent> = []
     voice: Vec<bfazai.hex.Dictation> = []
     old_voice: Vec<bfazai.hex.Dictation> = []
+    pub aloud: bfazai.speech.Aloud
+    /// When the microphone opens although something may still be heard, 0 when it doesn't wait.
+    mic_by: u64 = 0
     /// Input may be held down and could not be let go.
     held: bool = false
     next_health: u64 = 0
@@ -189,6 +192,7 @@ pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bf
         talk: new_talk(),
         turn: Turn {},
         plugins: bfazai.plugin.plugins(bfazai.plugin.Setup { dir: "", home: "", argv: [], program: "", env: [] }),
+        aloud: bfazai.speech.aloud(settings),
     }
     b.tools.overlay = settings.show_overlay
     b
@@ -228,6 +232,7 @@ fn tell(mut b: Brain, n: bfazai.News) needs { std.sys.Clock } {
     }
     b.heard(n)
     b.hud.news(n, std.sys.Clock.now())
+    b.aloud.news(n, b.number, std.sys.Clock.now())
 }
 
 fn set_state(mut b: Brain, s: bfazai.State, reason: str) needs { std.sys.Clock } {
@@ -418,6 +423,7 @@ fn end_turn(mut b: Brain, abort: bool) needs { bfazai.sys.Sys, std.sys.Host } {
     b.turn = Turn {}
     while !b.calls.is_empty() { stop_call(mut b, 0, TASK_CANCELLED, "", false) }
     b.last_active = std.sys.Clock.now()
+    b.mic_by = 0
     while !b.voice.is_empty() {
         let d: bfazai.hex.Dictation = pull(mut b.voice, 0)
         d.cancel(b.last_active)
@@ -529,13 +535,26 @@ pub fn Brain.listen(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     if b.closed || b.state.busy() { return }
     begin_turn(mut b, .Voice)
     set_state(mut b, .Listening, "")
-    b.voice.push(bfazai.hex.listen(std.sys.Clock.now()))
+    // What is being read aloud must not reach the microphone.
+    let now: u64 = std.sys.Clock.now()
+    b.mic_by = now + bfazai.speech.QUIET_LIMIT
+    b.aloud.tick(now)
+    open_microphone(mut b, now)
+}
+
+/// Starts the dictation once nothing can be heard, or the wait was long enough.
+fn open_microphone(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if b.mic_by == 0 || (!b.aloud.silent() && now < b.mic_by) { return }
+    b.mic_by = 0
+    b.voice.push(bfazai.hex.listen(now))
+    // The user was quicker.
+    if b.state == .Transcribing { b.voice[0].finish(now) }
 }
 
 pub fn Brain.stop_listening(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
-    if b.state != .Listening || b.voice.is_empty() { return }
+    if b.state != .Listening || (b.voice.is_empty() && b.mic_by == 0) { return }
     set_state(mut b, .Transcribing, "")
-    b.voice[0].finish(std.sys.Clock.now())
+    if !b.voice.is_empty() { b.voice[0].finish(std.sys.Clock.now()) }
 }
 
 pub fn Brain.cancel_listening(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
@@ -1022,6 +1041,7 @@ pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfaza
     b.settings = s.clone()
     b.tools.overlay = s.show_overlay
     b.hud.set_bottom(s.hud_edge == "bottom")
+    b.aloud.settings(s, std.sys.Clock.now())
     refresh_health(mut b)
     tell(mut b, .Yolo(s.approvals == .Yolo))
 }
@@ -1043,6 +1063,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
     for s in b.session { s.agent.watch(mut fds) }
     for d in b.voice { d.watch(mut fds) }
     for d in b.old_voice { d.watch(mut fds) }
+    b.aloud.watch(mut fds)
     if !b.calls.is_empty() && !b.calls[0].job.is_empty() { b.calls[0].job[0].watch(mut fds) }
     b.plugins.watch(mut fds)
     b.tools.watch_ending(mut fds)
@@ -1050,9 +1071,9 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
 }
 
 /// When `tick` has something to do without input.
-pub fn Brain.due(b: Brain) -> u64 {
+pub fn Brain.due(b: Brain) -> u64 needs { std.sys.Clock } {
     let at: u64 = b.next_health
-    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.question_due(), b.plugins.due()]
+    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.question_due(), b.plugins.due(), b.mic_by, b.aloud.due(std.sys.Clock.now())]
     for s in b.session { sooner.push(s.agent.due()) }
     for d in b.voice { sooner.push(d.due()) }
     for d in b.old_voice { sooner.push(d.due()) }
@@ -1090,6 +1111,13 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         }
     }
     if b.hud.take_typed() is .Some(t) { b.ask(t) }
+    b.aloud.tick(now)
+    for t in b.aloud.notices() { b.notice(t) }
+    if b.aloud.problem() != b.health.speech {
+        b.health.speech = b.aloud.problem()
+        tell(mut b, .Health(b.health.clone()))
+    }
+    open_microphone(mut b, now)
     hear(mut b, now)
     hear_claude(mut b, now)
     finish_resume(mut b)
@@ -1117,13 +1145,15 @@ pub fn Brain.close(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     revoke(mut b)
     stop_turn(mut b, "bfazai is shutting down")
     if b.held { release(mut b) }
+    b.aloud.close(std.sys.Clock.now())
     save(mut b)
     b.plugins.close()
 }
 
-pub fn Brain.idle(b: Brain) -> bool { b.plugins.idle() && b.leaving.is_empty() && b.old_voice.is_empty() }
+pub fn Brain.idle(b: Brain) -> bool { b.plugins.idle() && b.aloud.idle() && b.leaving.is_empty() && b.old_voice.is_empty() }
 
 pub fn Brain.drop(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    b.aloud.drop(std.sys.Clock.now())
     b.hud.close()
     b.tools.desk.close()
     b.watch.close()

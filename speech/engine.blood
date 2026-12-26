@@ -1,0 +1,53 @@
+/// The engine in use, whichever kind it is. `System` is this system's own file: speech-dispatcher's
+/// on Linux (speechd.blood); Windows and macOS would bring theirs.
+namespace bfazai.speech
+
+pub struct Engine {
+    kind: Kind
+    local: Local
+    system: System
+    /// The local model's answer to `check`, which it has at once.
+    status: Option<str> = .None
+}
+
+/// Makes the engine of a kind. It starts nothing.
+pub fn engine(kind: Kind) -> Engine needs { std.sys.Host } { Engine { kind, local: local(model()), system: system() } }
+
+pub fn Engine.check(mut e: Engine, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    match e.kind {
+        .System => e.system.check(now),
+        .Local => e.status = .Some(e.local.problem()),
+        .None => e.status = .Some(""),
+    }
+}
+
+/// The answer to `check`, once: "" when it can speak, else why not.
+pub fn Engine.checked(mut e: Engine) -> Option<str> { if e.kind == .System { e.system.checked() } else { std.mem.replace(mut e.status, .None) } }
+
+/// Begins to speak. How it ends comes from `take`.
+pub fn Engine.speak(mut e: Engine, u: Utterance, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    match e.kind {
+        .System => e.system.speak(u, now),
+        .Local => e.local.speak(u, now),
+        .None => {},
+    }
+}
+
+pub fn Engine.stop(mut e: Engine, now: u64) needs { bfazai.sys.Sys } { if e.kind == .System { e.system.stop(now) } else { e.local.stop() } }
+
+pub fn Engine.kill(mut e: Engine, now: u64) needs { bfazai.sys.Sys } { if e.kind == .System { e.system.kill(now) } else { e.local.kill(now) } }
+
+/// Gives back memory, processes and connections until the next line.
+pub fn Engine.rest(mut e: Engine, now: u64) needs { bfazai.sys.Sys } { if e.kind == .System { e.system.rest(now) } else { e.local.rest(now) } }
+
+pub fn Engine.take(mut e: Engine) -> Option<End> { if e.kind == .System { e.system.take() } else { e.local.take() } }
+
+pub fn Engine.pump(mut e: Engine, now: u64) needs { bfazai.sys.Sys, std.sys.Host } { if e.kind == .System { e.system.pump(now) } else { e.local.pump(now) } }
+
+pub fn Engine.watch(e: Engine, mut fds: Vec<bfazai.sys.PollFd>) { if e.kind == .System { e.system.watch(mut fds) } else { e.local.watch(mut fds) } }
+
+/// When `pump` has something to do without input, or 0.
+pub fn Engine.due(e: Engine, now: u64) -> u64 { if e.status is .Some(_) { 1 } else if e.kind == .System { e.system.due(now) } else { e.local.due(now) } }
+
+/// Whether nothing is left to look after.
+pub fn Engine.idle(e: Engine) -> bool { if e.kind == .System { e.system.idle() } else { e.local.idle() } }

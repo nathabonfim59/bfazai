@@ -1,0 +1,209 @@
+namespace bfazai.speech
+
+/// A stand-in for fazai-voice. It makes no sound: it writes down what it was told and answers as its
+/// first argument-independent word, `mode`, says.
+fn fake_helper(dir: str, mode: str) -> str {
+    """
+#!/bin/sh
+echo "args $$*" >> "$dir/log"
+env > "$dir/env"
+mode="$mode"
+echo "chatter of a sound library" >&2
+case "$$mode" in
+  nomodel) printf '{"event":"error","id":0,"code":"model","detail":"bad magic"}\n'; exit 1 ;;
+  unready) sleep 30 ;;
+  garbled) echo 'Segmentation fault' ;;
+  *) printf '{"event":"ready"}\n' ;;
+esac
+while read -r line; do
+  echo "$$line" >> "$dir/log"
+  id=$${line#*\\"id\\":}
+  id=$${id%%[,\\}]*}
+  case "$$line" in
+    *'"op":"speak"'*)
+      case "$$mode" in
+        mute) ;;
+        crash) exit 3 ;;
+        output) printf '{"event":"error","id":%s,"code":"output","detail":"no card"}\n' "$$id" ;;
+        strange) i=0; while [ $$i -lt 60 ]; do printf '{"event":"started","id":999}\n'; i=$$((i+1)); done ;;
+        *) printf '{"event":"started","id":%s}\n' "$$id"; [ "$$mode" = ok ] && printf '{"event":"done","id":%s}\n' "$$id" ;;
+      esac ;;
+    *'"op":"stop"'*) [ "$$mode" = long ] && printf '{"event":"stopped","id":%s}\n' "$$id" ;;
+  esac
+done
+echo "input closed" >> "$dir/log"
+"""
+}
+
+/// Writes a program into `dir` and answers its path.
+fn put_program(dir: str, name: str, text: str) -> str needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let path: str = "$dir/$name"
+    std.sys.write_text(path, text.trim())?
+    let c: std.sys.Command = std.sys.command("chmod")
+    c.args = ["755", path.clone()]
+    let _ = std.sys.Process.run(c)?
+    path
+}
+
+/// A model of one small file, which is there.
+fn small_model(dir: str) -> Model needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$dir/model")?
+    std.sys.write_text("$dir/model/config.json", "{}")?
+    Model { dir: "$dir/model", pieces: [Piece { name: "config.json", size: 2, sha256: "" }] }
+}
+
+fn try_local(dir: str, mode: str) -> Local needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let l: Local = local(small_model(dir)?)
+    l.helper = put_program(dir, "fazai-voice", fake_helper(dir, mode))?
+    l
+}
+
+/// How the line ends, within five seconds.
+fn Local.ending(mut l: Local) -> End needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5000 * MS
+    while std.sys.Clock.now() < end {
+        l.pump(std.sys.Clock.now())
+        if l.take() is .Some(e) { return e.clone() }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        l.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, 10)
+    }
+    .Failed("the test waited too long")
+}
+
+/// Whether the sound begins within five seconds.
+fn Local.begins(mut l: Local) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let from: u64 = std.sys.Clock.now()
+    while std.sys.Clock.now() < from + 5000 * MS {
+        l.pump(std.sys.Clock.now())
+        if l.line is .Some(s) && s.given && s.late > from + 25_000 * MS { return true }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        l.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, 10)
+    }
+    false
+}
+
+/// Lets it go and waits until its process is gone.
+fn Local.gone(mut l: Local) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    l.rest(std.sys.Clock.now())
+    let end: u64 = std.sys.Clock.now() + 5000 * MS
+    while !l.idle() && std.sys.Clock.now() < end {
+        l.pump(std.sys.Clock.now())
+        let none: Vec<bfazai.sys.PollFd> = []
+        let _ = bfazai.sys.wait(mut none, 5)
+    }
+    l.idle()
+}
+
+fn hello() -> Utterance { Utterance { text: "Clicking “Send”" } }
+
+test "the helper is told each line, and is one process for all of them" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-voice")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l: Local = try_local(dir, "ok")?
+        assert l.problem() == ""
+        l.speak(hello(), std.sys.Clock.now())
+        assert l.ending() == End.Done
+        l.speak(Utterance { text: "Two", speed: 500, volume: 0 }, std.sys.Clock.now())
+        assert l.ending() == End.Done
+        assert l.gone()
+        let want: str = "args $dir/model\n{\"op\":\"speak\",\"id\":1,\"text\":\"Clicking “Send”\",\"speed\":100,\"volume\":80}\n{\"op\":\"speak\",\"id\":2,\"text\":\"Two\",\"speed\":200,\"volume\":1}\ninput closed\n"
+        assert std.sys.Fs.read_text("$dir/log")? == want
+        // Only what the sound system needs; the shell adds PWD, SHLVL and _ by itself.
+        for line in std.sys.Fs.read_text("$dir/env")?.lines() {
+            let name: str = line.split("=")[0].clone()
+            std.test.assert_eq("the helper sees $name", LOCAL_ENV.any({ k => k == name }) || ["PWD", "OLDPWD", "SHLVL", "_"].any({ k => k == name }), true)
+        }
+    }
+}
+
+test "a stopped line ends when the helper says so" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-voice")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l: Local = try_local(dir, "long")?
+        l.speak(hello(), std.sys.Clock.now())
+        assert l.begins()
+        assert l.take() is .None
+        l.stop()
+        assert l.ending() == End.Stopped
+        // The helper is kept for the next line.
+        assert l.run.len() == 1
+        // Stopped before the helper has it: nothing of it is ever played.
+        assert l.gone()
+        l.speak(hello(), std.sys.Clock.now())
+        l.stop()
+        assert l.ending() == End.Stopped
+        assert l.gone()
+        assert std.text.count(std.sys.Fs.read_text("$dir/log")?, "\"speak\"") == 1
+    }
+}
+
+test "a helper that doesn't stop is ended by force" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-voice")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l: Local = try_local(dir, "deaf")?
+        l.speak(hello(), std.sys.Clock.now())
+        assert l.begins()
+        l.stop()
+        l.pump(std.sys.Clock.now())
+        assert l.take() is .None
+        l.kill(std.sys.Clock.now())
+        assert l.ending() == End.Stopped
+        assert l.run.is_empty() && l.gone()
+    }
+}
+
+test "what goes wrong with the helper is said in words" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        for (mode, want, detail) in [
+            ("crash", "the voice program stopped unexpectedly", ""),
+            ("garbled", "the voice program sent something bfazai doesn't understand", ""),
+            ("strange", "the voice program sent something bfazai doesn't understand", ""),
+            ("nomodel", "the voice model can't be loaded; removing it and downloading it again may help", "bad magic"),
+            ("output", "there is no working sound output", "no card"),
+            ("mute", "the voice program didn't answer in time", ""),
+            ("unready", "the voice program didn't start in time", ""),
+        ] {
+            let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-voice")?
+            let dir: str = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            let l: Local = try_local(dir, mode)?
+            if mode == "unready" { l.ready_limit = 200 * MS }
+            l.start_limit = 300 * MS
+            l.speak(hello(), std.sys.Clock.now())
+            let e: End = l.ending()
+            std.test.assert_eq(mode, e == End.Failed(want.clone()), true)
+            std.test.assert_eq("$mode: detail", l.detail, detail)
+            std.test.assert_eq("$mode: gone", l.gone(), true)
+        }
+    }
+}
+
+test "some lines never reach the helper" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-voice")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l: Local = try_local(dir, "ok")?
+        l.speak(Utterance { text: "Pronto.", lang: "pt" }, 0)
+        assert l.ending() == End.NoVoice
+        l.speak(Utterance { text: "…!" }, 0)
+        assert l.ending() == End.Done
+        l.speak(Utterance { text: "Hi", voice: "espeak-ng/English" }, 0)
+        assert l.ending() == End.Failed("the chosen voice isn't one of the local model's")
+        std.sys.Fs.remove("$dir/model/config.json")?
+        l.speak(hello(), 0)
+        assert l.ending() == End.Failed("the voice model isn't downloaded")
+        std.sys.Fs.remove("$dir/fazai-voice")?
+        l.speak(hello(), 0)
+        assert l.ending() == End.Failed("the fazai-voice program isn't installed")
+        assert l.run.is_empty() && !std.sys.Fs.exists("$dir/log")?
+    }
+}

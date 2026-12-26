@@ -1,0 +1,125 @@
+/// Which voice of a system speaks, on every system. Any program can add a voice to a system, and some
+/// of those send the text to a server. So each system's engine offers only voices it can tell are the
+/// system's own, checks that again before every line, and counts the others as hidden.
+namespace bfazai.speech
+
+/// A voice that may be used, with how good its kind sounds; lower is better.
+struct Candidate {
+    voice: Voice
+    grade: u64 = 0
+}
+
+/// Bounds a line, which is a sentence or less.
+const MAX_SYSTEM_TEXT: u64 = 2000
+
+/// The first part of a language tag.
+fn language(tag: str) -> str { std.text.ascii_lower_str(tag.split("-")[0]) }
+
+/// Whether bfazai speaks the language.
+fn spoken(tag: str) -> bool { language(tag) == "en" || language(tag) == "pt" }
+
+/// Writes a language tag the usual way; systems use "en_GB", "en-gb" and "en-GB-SCOTLAND".
+fn bcp47(tag: str) -> str {
+    let out: Vec<str> = []
+    let private: bool = false
+    for raw in tag.replace("_", "-").split("-") {
+        let p: str = std.text.ascii_lower_str(raw)
+        if !out.is_empty() && !private {
+            if p.len() == 1 { private = true } else if p.len() == 2 { p = std.text.ascii_upper_str(p) } else if p.len() == 4 && p.byte(0) >= 'a' && p.byte(0) <= 'z' {
+                let rest: str = p[1..4].clone()
+                let first: str = p[0..1].clone()
+                p = "${std.text.ascii_upper_str(first)}$rest"
+            }
+        }
+        out.push(p)
+    }
+    std.text.join(out, "-")
+}
+
+/// European Portuguese comes after any Brazilian voice, however good it is: bfazai's Portuguese is
+/// Brazilian.
+fn foreign(tag: str) -> u64 { if language(tag) == "pt" && tag != "pt-BR" && tag != "pt" { 1 } else { 0 } }
+
+fn area(tag: str) -> u64 {
+    match tag {
+        "pt-BR" => 0,
+        "en-US" => 0,
+        "en-GB" => 1,
+        "pt" => 1,
+        "en" => 2,
+        _ => 3,
+    }
+}
+
+/// Orders voices of one language, best first.
+fn better(a: Candidate, b: Candidate) -> std.Ordering {
+    foreign(a.voice.lang).cmp(foreign(b.voice.lang))
+        .then(a.grade.cmp(b.grade))
+        .then(area(a.voice.lang).cmp(area(b.voice.lang)))
+        .then(a.voice.name.cmp(b.voice.name))
+        .then(a.voice.id.cmp(b.voice.id))
+}
+
+/// The voice for a line: the one it names, else the best one for its language. Without one, how the
+/// line ends; `none` says what to install on a system with no voice at all.
+fn choose(all: Vec<Candidate>, u: Utterance, none: str) -> Result<Voice, End> {
+    if all.is_empty() { return .Err(.Failed(none.clone())) }
+    if u.voice != "" {
+        for c in all { if c.voice.id == u.voice { return .Ok(c.voice.clone()) } }
+        return .Err(.Failed("the voice “${name_of(u.voice)}” isn't installed"))
+    }
+    let own: Vec<Candidate> = all.filter { c => language(c.voice.lang) == language(u.lang) }
+    if own.is_empty() { return .Err(.NoVoice) }
+    own.sort_by { a, b => better(a, b) }
+    .Ok(own[0].voice.clone())
+}
+
+/// What Settings shows: by language, the best first, each voice once.
+fn listed(all: Vec<Candidate>) -> Vec<Voice> {
+    let sorted: Vec<Candidate> = all.clone()
+    sorted.sort_by { a, b => language(a.voice.lang).cmp(language(b.voice.lang)).then(better(a, b)) }
+    let out: Vec<Voice> = []
+    for c in sorted { if !out.any({ v => v.id == c.voice.id }) { out.push(c.voice.clone()) } }
+    out
+}
+
+/// What to call a voice that is gone, of which only the id is left: "rhvoice/Letícia".
+pub fn name_of(id: str) -> str {
+    let s: str = plain_text(id)
+    let at: u64 = s.find("/") catch { NotFound { .. } => return s }
+    s[at + 1..s.len()].clone()
+}
+
+/// Makes `s` one line of words. Control characters could end a line of a protocol or be commands to a
+/// synthesizer, and invisible ones have no sound. "[[" starts phonemes in eSpeak, and is broken up so
+/// that text stays text.
+fn plain_text(s: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    // Drops leading spaces.
+    let space: bool = true
+    let bracket: bool = false
+    for c in s.chars() {
+        if n >= MAX_SYSTEM_TEXT { break }
+        let v: u32 = c
+        if v < 0x20 || (v >= 0x7f && v < 0xa0) || std.text.is_whitespace(c) {
+            if !space {
+                out.push(" ")
+                n += 1
+            }
+            space = true
+            bracket = false
+            continue
+        }
+        if v == 0xfffd || (v >= 0xe000 && v <= 0xf8ff) || v >= 0xf0000 || bfazai.visible.hidden(v) { continue }
+        if v == '[' && bracket { out.push(" ") }
+        std.text.push_char(mut out, c)
+        n += 1
+        space = false
+        bracket = v == '['
+    }
+    if out.ends_with(" ") { out[0..out.len() - 1].clone() } else { out }
+}
+
+/// A time no line needs, at half speed and with a slow voice.
+fn longest(text: str) -> u64 { (30_000 + std.text.char_count(text) * 300) * MS }

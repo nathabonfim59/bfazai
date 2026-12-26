@@ -1,0 +1,379 @@
+/// One connection to speech-dispatcher. SSIP is its protocol: one line per command, answered by a
+/// block of lines "249-data" that ends with "249 OK VOICE LIST SENT". Blocks with a code from 700 are
+/// events about a message, and may come before the answer to a command, but never inside it.
+namespace bfazai.speech
+
+/// Limits on what a server may send, well above what eSpeak's longest list needs.
+const MAX_SSIP_LINE: u64 = 4096
+const MAX_SSIP_LINES: u64 = 20000
+const MAX_SSIP_BYTES: u64 = 2097152
+/// How often a message that begins after it was cancelled is cancelled again.
+const MAX_CANCELS: u64 = 5
+/// Bounds the events of one message: it begins, ends, and may be paused in between.
+const MAX_EVENTS: u64 = 200
+const MAX_MODULES: u64 = 50
+
+const UNREADABLE: str = "speech-dispatcher sent something bfazai can't read"
+const WENT_AWAY: str = "speech-dispatcher went away"
+
+/// How long speech-dispatcher may take, in nanoseconds.
+@derive(Copy)
+struct Times {
+    /// To start and listen.
+    start: u64 = 10_000_000_000
+    /// For one command.
+    step: u64 = 5_000_000_000
+    /// From the text to its first sound; other programs' speech comes first.
+    begin: u64 = 10_000_000_000
+    /// From CANCEL to silence.
+    confirm: u64 = 3_000_000_000
+    /// To read what was sent before a connection was given up.
+    drain: u64 = 2_000_000_000
+}
+
+/// One answer or event.
+struct Block {
+    code: u64 = 0
+    data: Vec<str> = []
+    /// Of the last line.
+    text: str = ""
+}
+
+/// What an answer is for.
+@derive(Copy, Eq)
+enum Ask {
+    /// It must be accepted.
+    Plain
+    /// Names the default module.
+    Default
+    Modules
+    /// Lists voices of the module with this number.
+    Rows(u64)
+    /// The same, of every language.
+    All(u64)
+    /// Lists them again, to see that the chosen voice is still there.
+    Check
+    /// The text may follow.
+    Speak
+}
+
+/// One message between its text and its end.
+struct Message {
+    id: str = ""
+    begun: bool = false
+    over: bool = false
+    /// It ended because it was cancelled.
+    cut: bool = false
+    /// It was told to stop.
+    stopped: bool = false
+    cancels: u64 = 0
+    answers: u64 = 0
+    events: u64 = 0
+    /// Events that overtook the answer which names the message.
+    early: Vec<Block> = []
+}
+
+struct Talk {
+    fd: i32
+    io: bfazai.sys.Lines
+    times: Times
+    block: Block = Block {}
+    lines: u64 = 0
+    bytes: u64 = 0
+    /// Commands to send, one at a time, and what the one that was sent is for.
+    todo: Vec<(str, Ask)> = []
+    asked: Option<(str, Ask)> = .None
+    /// When the server is too late with what it must do next, 0 when it owes nothing.
+    late: u64 = 0
+    /// Why this connection is of no more use, or "".
+    dead: str = ""
+    listings: Vec<Listing> = []
+    by_default: str = ""
+    /// The voices are known.
+    known: bool = false
+    voices: Vec<Candidate> = []
+    hidden: u64 = 0
+    /// The voice the line needs, as its module names it.
+    needs: str = ""
+    /// The text, sent once SPEAK was accepted.
+    text: str = ""
+    message: Option<Message> = .None
+    /// It has served a line before.
+    used: bool = false
+}
+
+/// Introduces bfazai and asks for the voices.
+fn talk(fd: i32, times: Times, now: u64) -> Talk {
+    let t: Talk = Talk { fd, io: bfazai.sys.lines(MAX_SSIP_LINE), times }
+    for c in [
+        "SET SELF CLIENT_NAME bfazai:bfazai:voice",
+        "SET SELF PRIORITY message",
+        // Text is text, whatever speech-dispatcher's configuration says about this client.
+        "SET SELF SSML_MODE off",
+        "SET SELF NOTIFICATION BEGIN on",
+        "SET SELF NOTIFICATION END on",
+        "SET SELF NOTIFICATION CANCEL on",
+    ] { t.todo.push((c.clone(), .Plain)) }
+    t.todo.push(("GET OUTPUT_MODULE", .Default))
+    t.todo.push(("LIST OUTPUT_MODULES", .Modules))
+    t.late = now + times.step
+    t
+}
+
+/// Whether it waits for nothing and knows the voices.
+fn Talk.free(t: Talk) -> bool { t.dead == "" && t.known && t.todo.is_empty() && t.asked is .None && t.message is .None }
+
+/// Gets everything ready for a line and sends it.
+fn Talk.speak(mut t: Talk, module: str, voice: Voice, u: Utterance, now: u64) {
+    t.needs = name_after(voice.id)
+    t.text = speechd_text(module, u.text)
+    // A module that crashed since it was asked has its lines spoken by another. That one doesn't have
+    // this voice, which the second command shows.
+    t.todo.push(("SET SELF OUTPUT_MODULE $module", .Plain))
+    t.todo.push((rows_command(module, language(voice.lang)), .Check))
+    // In this order: the language can change the module, and the module forgets the voice.
+    t.todo.push(("SET SELF LANGUAGE ${voice.lang}", .Plain))
+    t.todo.push(("SET SELF OUTPUT_MODULE $module", .Plain))
+    t.todo.push(("SET SELF SYNTHESIS_VOICE ${t.needs}", .Plain))
+    t.todo.push(("SET SELF RATE ${speechd_rate(module, u.speed)}", .Plain))
+    t.todo.push(("SET SELF VOLUME ${speechd_volume(u.volume)}", .Plain))
+    t.todo.push(("SPEAK", .Speak))
+    t.late = now + t.times.step
+}
+
+/// What follows the module in a voice's id.
+fn name_after(id: str) -> str {
+    let at: u64 = id.find("/") catch { NotFound { .. } => return id.clone() }
+    id[at + 1..id.len()].clone()
+}
+
+/// eSpeak's hundred variants of each voice are left out.
+fn rows_command(module: str, lang: str) -> str { "LIST SYNTHESIS_VOICES $lang${if module.starts_with("espeak") { " none" } else { "" }}" }
+
+/// Tells speech-dispatcher to silence this client. It may be called more than once.
+fn Talk.cancel(mut t: Talk, now: u64) {
+    let .Some(kept) = t.message else { return }
+    let m: Message = kept.clone()
+    if !m.stopped { t.late = now + t.times.confirm }
+    m.stopped = true
+    m.cancels += 1
+    t.message = .Some(m)
+    t.io.put("CANCEL SELF\r")
+}
+
+fn Talk.lose(mut t: Talk, why: str) { if t.dead == "" { t.dead = why.clone() } }
+
+/// Moves the conversation on. Look at `dead`, `known` and `ended` afterwards.
+fn Talk.pump(mut t: Talk, now: u64) needs { bfazai.sys.Sys } {
+    if t.dead != "" { return }
+    t.next(now)
+    if !t.io.flush(t.fd) { t.io.ended = true }
+    t.io.fill(t.fd)
+    while t.dead == "" && t.io.next() is .Some(line) { t.line(line, now) }
+    if t.dead != "" { return }
+    if t.io.too_long { t.lose(UNREADABLE) } else if t.io.ended { t.lose(WENT_AWAY) } else if t.late != 0 && now >= t.late {
+        t.lose(if t.message is .Some(m) { if m.begun { "speech-dispatcher stopped answering" } else { "speech-dispatcher didn't play the line" } } else { "speech-dispatcher isn't answering" })
+    }
+    // What the last answer allowed goes out at once.
+    if t.dead == "" { let _ = t.io.flush(t.fd) }
+}
+
+/// Sends the next command when none is unanswered.
+fn Talk.next(mut t: Talk, now: u64) {
+    if t.asked is .Some(_) || t.message is .Some(_) || t.todo.is_empty() { return }
+    let (command, what) = t.todo.remove(0) catch { NotFound { .. } => return }
+    // A voice's name comes from the server.
+    if command != plain_text(command) {
+        t.lose(UNREADABLE)
+        return
+    }
+    t.io.put("$command\r")
+    t.asked = .Some((command, what))
+    t.late = now + t.times.step
+}
+
+fn Talk.line(mut t: Talk, raw: Vec<u8>, now: u64) {
+    let s: str = std.text.from_utf8_lossy(raw)
+    if s.ends_with("\r") { s = s[0..s.len() - 1].clone() }
+    t.lines += 1
+    t.bytes += raw.len()
+    let code: u64 = 0
+    let fine: bool = raw.len() >= 4 && raw.len() <= MAX_SSIP_LINE && t.lines <= MAX_SSIP_LINES && t.bytes <= MAX_SSIP_BYTES
+    if fine {
+        for i in 0..3 {
+            if !std.text.is_ascii_digit(raw[i]) { fine = false } else { code = code * 10 + (raw[i] - '0').to_u64() }
+        }
+    }
+    if fine && (t.lines > 1 && code != t.block.code || raw[3] != '-' && raw[3] != ' ') { fine = false }
+    if !fine {
+        t.lose(UNREADABLE)
+        return
+    }
+    t.block.code = code
+    let rest: str = if s.len() > 4 { s[4..s.len()].clone() } else { "" }
+    if raw[3] == '-' {
+        t.block.data.push(rest)
+        return
+    }
+    t.block.text = rest
+    let b: Block = std.mem.replace(mut t.block, Block {})
+    t.lines = 0
+    t.bytes = 0
+    if t.message is .Some(_) { t.follow(b, now) } else if b.code < 700 { t.answer(b, now) }
+    t.next(now)
+}
+
+/// Takes the answer to a command.
+fn Talk.answer(mut t: Talk, b: Block, now: u64) {
+    let .Some(asked) = t.asked else {
+        t.lose(UNREADABLE)
+        return
+    }
+    let (command, what) = asked.clone()
+    t.asked = .None
+    t.late = 0
+    let ok: bool = b.code >= 200 && b.code <= 299
+    match what {
+        .Plain => if !ok { t.lose(refused(command, b)) },
+        .Default => if ok && b.data.len() == 1 { t.by_default = b.data[0].clone() },
+        .Modules => {
+            if ok { for m in b.data { if is_module(m) && t.listings.len() < MAX_MODULES { t.listings.push(Listing { module: m.clone() }) } } }
+            for i in 0..t.listings.len() {
+                let m: str = t.listings[i].module.clone()
+                t.todo.push(("SET SELF OUTPUT_MODULE $m", .Plain))
+                for lang in ["en", "pt"] { t.todo.push((rows_command(m, lang), .Rows(i))) }
+            }
+        },
+        .Rows(i) => {
+            // A module that can't list its voices has none.
+            if ok { t.listings[i].add(b.data) }
+            // Some modules compare languages letter by letter, as "en_GB". Not asked of the ones that may
+            // speak: all of eSpeak's voices are 15,000 lines, and speech-dispatcher logs each.
+            if command.ends_with(" pt") && t.listings[i].rows.is_empty() && grade_of(t.listings[i].module) is .None {
+                let first: Vec<(str, Ask)> = [("LIST SYNTHESIS_VOICES", .All(i))]
+                for x in t.todo { first.push(x.clone()) }
+                t.todo = first
+            }
+        },
+        .All(i) => if ok { t.listings[i].add(b.data) },
+        .Check => {
+            let now_there: Listing = Listing { module: "" }
+            if ok { now_there.add(b.data) }
+            if !now_there.rows.any({ r => r.name == t.needs }) { t.lose("the voice “${plain_text(t.needs)}” has stopped working in speech-dispatcher") }
+        },
+        .Speak => {
+            if !ok {
+                t.lose(refused(command, b))
+                return
+            }
+            t.io.put("${t.text}\r\n.\r")
+            t.message = .Some(Message {})
+            t.late = now + t.times.step
+            return
+        },
+    }
+    if t.known || t.dead != "" || !t.todo.is_empty() { return }
+    let (voices, hidden) = speechd_voices(t.listings, t.by_default)
+    t.voices = voices
+    t.hidden = hidden
+    t.known = true
+}
+
+fn refused(command: str, b: Block) -> str { "speech-dispatcher refused $command: ${b.code} ${plain_text(b.text)}" }
+
+/// Follows the message from its text to its end.
+fn Talk.follow(mut t: Talk, b: Block, now: u64) {
+    let .Some(kept) = t.message else { return }
+    let m: Message = kept.clone()
+    if b.code >= 700 {
+        m.events += 1
+        if m.events > MAX_EVENTS {
+            t.lose(UNREADABLE)
+            return
+        }
+        if m.id == "" {
+            // It can overtake the answer that names the message.
+            m.early.push(b.clone())
+            t.message = .Some(m)
+            return
+        }
+        t.message = .Some(m)
+        t.event(b, now)
+        return
+    }
+    if m.id != "" {
+        m.answers += 1
+        if m.answers > m.cancels { t.lose(UNREADABLE) }
+        t.message = .Some(m)
+        return
+    }
+    if b.code != 225 || b.data.len() != 1 || b.data[0] == "" {
+        t.lose(refused("the text", b))
+        return
+    }
+    m.id = b.data[0].clone()
+    let early: Vec<Block> = std.mem.take(mut m.early)
+    if !m.stopped { t.late = now + t.times.begin }
+    t.message = .Some(m)
+    for e in early { t.event(e, now) }
+}
+
+fn Talk.event(mut t: Talk, b: Block, now: u64) {
+    let .Some(kept) = t.message else { return }
+    let m: Message = kept.clone()
+    if m.over || b.data.is_empty() || b.data[0] != m.id { return }
+    if b.code == 701 {
+        m.begun = true
+        let slipped: bool = m.stopped && m.cancels < MAX_CANCELS
+        if !m.stopped { t.late = now + longest(t.text) }
+        t.message = .Some(m)
+        // It was between the queue and the synthesizer when CANCEL came, and slipped through.
+        if slipped { t.cancel(now) }
+        return
+    }
+    if b.code != 702 && b.code != 703 { return }
+    m.over = true
+    m.cut = b.code == 703
+    // The answers to every cancel are still to come, or the next command would find them.
+    if !m.stopped { t.late = now + t.times.confirm }
+    t.message = .Some(m)
+}
+
+/// How the message ended, once it did and nothing of it is left to read. After that the connection can
+/// take another line, unless it is dead.
+fn Talk.ended(mut t: Talk) -> Option<End> {
+    let .Some(m) = t.message else { return .None }
+    let e: End = if m.over {
+        if t.dead == "" && m.answers < m.cancels { return .None }
+        // By bfazai, or by the user's own key for silence.
+        if m.cut { End.Stopped } else { End.Done }
+    } else if t.dead == "" { return .None } else if m.stopped { End.Stopped } else { End.Failed(t.dead.clone()) }
+    if t.dead == "" {
+        t.message = .None
+        t.late = 0
+        t.used = true
+    }
+    .Some(e)
+}
+
+/// Gives the connection up while a message may still play. speech-dispatcher goes on speaking for a
+/// client that is gone, and drops the commands it hasn't read when an answer can't be delivered. So it
+/// is told to cancel and to end the connection, and answers are taken until it does.
+fn Talk.leave(mut t: Talk, now: u64) needs { bfazai.sys.Sys } {
+    if t.message is .Some(m) && !m.over && m.cancels == 0 { t.io.put("CANCEL SELF\r") }
+    t.io.put("QUIT\r")
+    let _ = t.io.flush(t.fd)
+    t.late = now + t.times.drain
+}
+
+/// Whether a connection that was given up is over.
+fn Talk.left(mut t: Talk, now: u64) -> bool needs { bfazai.sys.Sys } {
+    let gone: bool = !t.io.flush(t.fd)
+    let rest: std.bytes.Bytes = std.bytes.Bytes.new()
+    if bfazai.sys.read_some(t.fd, mut rest, 65536) == .Closed { gone = true }
+    gone || now >= t.late
+}
+
+fn Talk.watch(t: Talk, mut fds: Vec<bfazai.sys.PollFd>) {
+    fds.push(bfazai.sys.PollFd { fd: t.fd, events: if t.io.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 })
+}

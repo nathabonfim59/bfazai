@@ -1,0 +1,188 @@
+namespace bfazai.pages
+
+const HAVE: str = r#"{"problem":"","hidden":2,"model":"","voices":[{"id":"espeak-ng/English","name":"English","lang":"en-US"},{"id":"rhvoice/Letícia","name":"Letícia","lang":"pt-BR"}]}"#
+
+fn speaking(engine: str) -> Pages { Pages { tab: 1, settings: bfazai.config.Settings { speak_steps: true, speak_engine: engine.clone() } } }
+
+/// A drawing tall enough to have every row in it.
+fn tall(mut p: Pages) {
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let _ = p.draw(960.0, 2400.0, 1.0, mut t, 0)
+}
+
+fn push_on(mut p: Pages, what: Do) -> Job {
+    tall(mut p)
+    for h in p.hits { if h.1 == what { return p.click(bfazai.Point { x: h.0.x + h.0.w / 2.0, y: h.0.y + h.0.h / 2.0 }) } }
+    assert false
+    .Nothing
+}
+
+fn has(mut p: Pages, what: Do) -> bool {
+    tall(mut p)
+    p.hits.any { h => h.1 == what }
+}
+
+fn row_texts(p: Pages) -> str {
+    let out: Vec<str> = []
+    for r in p.voice_rows(bfazai.paint.letters(.None), bfazai.theme.dark(), 700.0) { out.push("${r.title}: ${r.hint} ${r.fix}".trim()) }
+    std.text.join(out, "\n")
+}
+
+fn local_said(problem: str, model: str) -> str { "{\"problem\":\"$problem\",\"hidden\":0,\"model\":\"$model\",\"voices\":[]}\nok\n" }
+
+test "while speech is off only its switches show and nothing is asked" {
+    let p: Pages = Pages { tab: 1 }
+    assert p.unheard() == "" && !has(mut p, .Set(ENGINE, 0))
+    p.settings.speak_engine = "system"
+    assert p.unheard() == ""
+    assert push_on(mut p, .Set(SPEAK_STEPS, 0)) is .Save && p.settings.speak_steps && p.unheard() == "system"
+    p.settings.speak_engine = ""
+    assert p.unheard() == "" && row_texts(p).contains("Choose one. bfazai stays silent until then.") && row_texts(p).contains("English only, 65 MB, downloaded once from huggingface.co.")
+}
+
+test "voices are chosen by language, and another engine forgets them" {
+    let p: Pages = speaking("system")
+    assert row_texts(p).contains("Looking for voices…") && !has(mut p, .Voice(.Try(0)))
+    p.voiced("list system", "$HAVE\nok\n")
+    assert p.unheard() == "" && row_texts(p).contains("2 voices aren't listed because bfazai can't tell that they work offline.")
+    assert push_on(mut p, .Open(VOICE_PT)) is .Nothing && push_on(mut p, .Set(VOICE_PT, 1)) is .Save
+    assert p.settings.speak_voice_pt == "rhvoice/Letícia" && p.settings.speak_voice_en == ""
+    p.settings.speak_voice_en = "rhvoice/Gone"
+    assert row_texts(p).contains("English voice: The chosen voice isn't on this computer any more. Choose another.") && value(p.voice_field(0)) == "Gone"
+    assert push_on(mut p, .Set(SPEED, 2)) is .Save && p.settings.speak_speed == 125
+    assert push_on(mut p, .Set(VOLUME, 0)) is .Save && p.settings.speak_volume == 40
+    assert push_on(mut p, .Set(ENGINE, 0)) is .Save && p.settings.speak_voice_pt == "" && p.settings.speak_voice_en == "" && p.unheard() == "local"
+    // An answer about the other engine comes too late.
+    p.voiced("list system", "$HAVE\nok\n")
+    assert p.unheard() == "local"
+}
+
+test "a voice is tried, silenced, and says what went wrong" {
+    let p: Pages = speaking("system")
+    p.voiced("list system", "$HAVE\nok\n")
+    assert push_on(mut p, .Voice(.Try(1))) is .Voice(a) && a.words() == "try pt"
+    assert push_on(mut p, .Voice(.Try(1))) is .Voice(b) && b == .Quiet
+    p.voiced("try pt", "ok\n")
+    assert p.voice.trying is .None && p.voice.trial_error == ""
+    let _ = push_on(mut p, .Voice(.Try(1)))
+    p.voiced("try pt", "! no sound came out\n")
+    assert row_texts(p).contains("Reads answers in Portuguese. The test didn't work: no sound came out.")
+    let _ = push_on(mut p, .Voice(.Try(0)))
+    p.voiced("try en", "")
+    assert row_texts(p).contains("The test didn't work: bfazai's own helper ended unexpectedly.")
+}
+
+test "the model is downloaded only by its button, can be cancelled and removed" {
+    let p: Pages = speaking("local")
+    assert !has(mut p, .Voice(.Download))
+    p.voiced("list local", local_said("the voice model isn't downloaded", "absent"))
+    assert row_texts(p).contains("65 MB from huggingface.co. English only. Apache 2.0 licence.") && !row_texts(p).contains("It can't speak")
+    p.focus = .Some(.Voice(.Download))
+    assert push_on(mut p, .Voice(.Download)) is .Voice(a) && a.words() == "download" && p.focus == .Some(.Voice(.Cancel))
+    assert p.progress("0 65000000\n12000000 65000000\n130") && !p.progress("12000000 65000000\n") && !p.progress("junk\n")
+    // The download goes on with the other engine chosen.
+    p.settings.speak_engine = "system"
+    p.voiced("list system", "$HAVE\nok\n")
+    p.settings.speak_engine = "local"
+    assert row_texts(p).contains("Phonon 31M: 12 of 65 MB")
+    assert push_on(mut p, .Voice(.Cancel)) is .Voice(_) && row_texts(p).contains("Cancelling…") && !has(mut p, .Voice(.Cancel))
+    p.voiced("download", "0 65000000\n! the download was cancelled\n")
+    assert p.voice.model_error == "" && !p.voice.downloading && p.unheard() == "local"
+    p.voiced("list local", local_said("the voice model isn't downloaded", "absent"))
+    let _ = push_on(mut p, .Voice(.Download))
+    p.voiced("download", "! the network is gone\n")
+    p.voiced("list local", local_said("the voice model isn't downloaded", "absent"))
+    assert row_texts(p).contains("That didn't work: the network is gone.")
+    p.voiced("list local", local_said("", "here"))
+    assert has(mut p, .Voice(.Try(0))) && push_on(mut p, .Voice(.Remove)) is .Voice(c) && c.words() == "remove"
+    assert p.act(.Voice(.Download)) is .Nothing
+    p.voiced("remove", "ok\n")
+    assert !p.voice.removing && p.unheard() == "local"
+}
+
+test "an engine that can't speak says why and offers a way on" {
+    let p: Pages = speaking("local")
+    p.voiced("list local", local_said("the fazai-voice program isn't installed", ""))
+    assert row_texts(p).contains("It can't speak: The fazai-voice program isn't installed.") && !has(mut p, .Voice(.Download))
+    assert push_on(mut p, .Voice(.Look)) is .List && p.unheard() == "local"
+    p.voiced("list local", local_said("the fazai-voice program isn't installed", "borrowed"))
+    // fazai's own copy isn't bfazai's to remove.
+    assert !has(mut p, .Voice(.Remove)) && row_texts(p).contains("downloaded by fazai")
+    assert push_on(mut p, .Voice(.UseSystem)) is .Save && p.settings.speak_engine == "system"
+    p.voiced("list system", "! speech-dispatcher isn't installed\n")
+    assert row_texts(p).contains("Install them with your package manager, then look again.") && !has(mut p, .Voice(.Try(0)))
+}
+
+test "the keyboard reaches every button of the group, at any size" {
+    for engine in ["", "local", "system"] {
+        for model in ["absent", "here", "broken"] {
+            for w in [480.0f64, 960.0] {
+                let p: Pages = speaking(engine)
+                let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+                p.voiced("list $engine", if engine == "system" { "$HAVE\nok\n" } else { local_said(if model == "here" { "" } else { model }, if model == "broken" { "here" } else { model }) })
+                let _ = p.draw(w, 3000.0, 1.0, mut t, 0)
+                let found: Vec<Do> = []
+                for _ in 0..40 {
+                    let _ = p.key(.Tab)
+                    if p.focus is .Some(f) { found.push(f) }
+                }
+                for h in p.hits {
+                    assert h.0.x >= 0.0 && h.0.x + h.0.w <= w
+                    if h.1 is .Voice(_) { assert found.contains(h.1) }
+                }
+            }
+        }
+    }
+}
+
+/// Draws the group into PNGs when BFAZAI_WINDOW_SHEETS names a directory.
+test "every state of the group can be drawn" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let dir: str = std.sys.Env.var("BFAZAI_WINDOW_SHEETS") ?? ""
+        assert states().len() == 9
+        if dir != "" { voice_sheets(dir)? }
+    }
+}
+
+fn voice_sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
+    for light in [false, true] {
+        for w in [900.0f64, 480.0] {
+            let shots: Vec<bfazai.paint.Canvas> = []
+            for one in states() {
+                let q: Pages = one.clone()
+                q.light = light
+                q.body_at = 100_000.0
+                shots.push(q.draw(w, 640.0, 1.5, mut t, 0))
+            }
+            bfazai.paint.sheet("$dir/voice-${if w > 500.0 { "wide" } else { "small" }}-${if light { "light" } else { "dark" }}.png", shots, 3, 960)?
+        }
+    }
+}
+
+fn states() -> Vec<Pages> {
+    let all: Vec<Pages> = [Pages { tab: 1 }, speaking("")]
+    let p: Pages = speaking("local")
+    p.voiced("list local", local_said("the voice model isn't downloaded", "absent"))
+    all.push(p.clone())
+    let _ = p.act(.Voice(.Download))
+    let _ = p.progress("30000000 65000000\n")
+    all.push(p.clone())
+    p.voiced("download", "ok\n")
+    p.voiced("list local", local_said("", "here"))
+    all.push(p.clone())
+    p.voiced("list local", local_said("the fazai-voice program isn't installed", ""))
+    all.push(p.clone())
+    p = speaking("system")
+    p.voiced("list system", "$HAVE\nok\n")
+    p.settings.speak_voice_pt = "rhvoice/Gone"
+    let _ = p.act(.Voice(.Try(0)))
+    all.push(p.clone())
+    p.voiced("try en", "! no sound came out\n")
+    p.ring = true
+    p.focus = .Some(.Voice(.Try(0)))
+    all.push(p.clone())
+    p.voiced("list system", "! speech-dispatcher isn't installed\n")
+    all.push(p.clone())
+    all
+}

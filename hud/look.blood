@@ -316,7 +316,20 @@ fn Pages.conversation(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, view
 // ---- cards ----
 
 /// What stands at the end of a row.
-enum Control { Nothing, Switch(u64), Segments(u64), Value(u64), Typing, Keys(Vec<str>) }
+enum Control {
+    Nothing
+    Switch(u64)
+    Segments(u64)
+    Value(u64)
+    Typing
+    Keys(Vec<str>)
+    /// A button.
+    Push(str, Do)
+    /// A setting that is a voice, and the button that tries the voice of that language.
+    Voices(u64, u64)
+    /// The download's bar and its Cancel button.
+    Progress
+}
 
 struct Line {
     icon: str
@@ -349,6 +362,9 @@ fn Pages.control_width(p: Pages, t: bfazai.paint.Type, c: Control, card: f64) ->
             for k in all { w += key_width(t, k) + 4.0 }
             w
         },
+        .Push(s, _) => button_width(t, s),
+        .Voices(i, k) => (t.width(value(fields(p)[i]), bfazai.theme.STRONG) + 24.0).min(card * 0.3).ceil() + p.test_width(t, k),
+        .Progress => BAR_W + 16.0 + button_width(t, "Cancel"),
     }
 }
 
@@ -464,6 +480,13 @@ fn Pages.control(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, c: Contro
                 at += r.w + 4.0
             }
         },
+        .Push(s, what) => p.push(mut b, mut t, s, what, right, middle),
+        .Voices(i, k) => {
+            let button: f64 = p.test_width(t, k)
+            p.control(mut b, mut t, .Value(i), box(row.x, row.y, row.w - button, row.h), w - button)
+            p.push(mut b, mut t, p.test_name(k), .Voice(.Try(k)), right, middle)
+        },
+        .Progress => p.bar(mut b, mut t, right, middle),
     }
 }
 
@@ -563,6 +586,8 @@ fn Pages.options(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
         }
         y = p.card(mut b, mut t, x, y, w, rows) + bfazai.theme.SECTION_GAP
     }
+    y = b.section(mut t, "Voice", x, y)
+    y = p.card(mut b, mut t, x, y, w, p.voice_rows(t, b.k, w)) + bfazai.theme.SECTION_GAP
     p.body_end = (y + p.body_at - view.y - view.h).max(0.0)
     b.more(view, p.body_at, p.body_end)
     b.everywhere()

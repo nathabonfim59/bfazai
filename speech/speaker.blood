@@ -1,0 +1,350 @@
+/// The speaker decides what is said when, and what happens when speaking fails. It follows the
+/// brain's news and never touches an engine itself: `next` says what the engine should do now, and
+/// `ended` and `checked` take what became of it. So it needs no clock, no process and no sound.
+namespace bfazai.speech
+
+const MS: u64 = 1_000_000
+/// How long the microphone waits for silence.
+pub const QUIET_LIMIT: u64 = 150 * MS
+/// How long an engine may take to stop by itself before what plays is killed, which must still fit in
+/// `QUIET_LIMIT`.
+const STOP_LIMIT: u64 = 110 * MS
+/// How long after a turn the engine stays loaded for a follow-up.
+const REST_AFTER: u64 = 30_000 * MS
+/// Ends a line whose engine hangs. The longest line takes about 30 s at half speed.
+const SPEAK_LIMIT: u64 = 60_000 * MS
+
+const NOT_CHOSEN: str = "Nothing is spoken because no voice engine is chosen. Choose one in Settings"
+const STOPPED_WORKING: str = "the voice engine stopped working"
+
+/// What the engine should do now.
+@derive(Eq)
+pub enum Want {
+    Nothing
+    /// Give this engine up and use another kind.
+    Use(Kind)
+    /// Find out whether the engine can speak; the answer goes to `checked`.
+    Check
+    /// Speak a line; its end goes to `ended`.
+    Speak(Utterance)
+    /// Silence the line.
+    Stop
+    /// The line didn't end in time: end it by force.
+    Kill
+    /// Give back memory and processes until the next line.
+    Rest
+}
+
+/// The line the engine has.
+struct Playing {
+    /// The engine has one; else the rest means nothing.
+    active: bool = false
+    line: Line = Line {}
+    since: u64 = 0
+    /// When it was to be silent, 0 while it may play on.
+    stop: u64 = 0
+    /// The engine was told so.
+    told: bool = false
+    killed: bool = false
+    hung: bool = false
+}
+
+pub struct Speaker {
+    filter: Filter
+    set: bfazai.config.Settings
+    pace: Pace = Pace {}
+    playing: Playing = Playing {}
+    /// The engine in use.
+    kind: Kind = .None
+    /// It spoke since it last rested.
+    loaded: bool = false
+    /// It must rest before the next line: it failed.
+    fresh: bool = false
+    /// When to rest, 0 while a turn runs.
+    rest_at: u64 = 0
+    state: bfazai.State = .Idle
+    /// Something else plays, such as a voice being tried in Settings.
+    held: bool = false
+    /// The turn being spoken.
+    turn: u64 = 0
+    looked: bool = false
+    /// The latest message, which is the answer unless a step follows it.
+    answer: str = ""
+    /// The engine was restarted once in this turn.
+    restarted: bool = false
+    /// It failed again: silent until the next turn.
+    muted: bool = false
+    check: bool = true
+    checking: bool = false
+    /// Why the engine can't speak, "" when it can.
+    status: str = ""
+    /// How it failed while speaking, until it speaks again.
+    fault: str = ""
+    /// It just failed for the second time, and is asked why.
+    failing: bool = false
+    /// Causes the user was told about in this run.
+    told: Vec<str> = []
+    /// One-line notices for the capsule; the caller takes them.
+    pub notices: Vec<str> = []
+}
+
+pub fn speaker(set: bfazai.config.Settings) -> Speaker { Speaker { filter: filter(), set: set.clone() } }
+
+/// Whether anything is to be spoken at all.
+pub fn on(s: bfazai.config.Settings) -> bool { s.speak_steps || s.speak_replies }
+
+fn listening(s: bfazai.State) -> bool { s == .Listening || s == .Transcribing }
+
+/// The engine the settings ask for; none while both switches are off.
+fn Speaker.wanted(s: Speaker) -> Kind { if on(s.set) { kind(s.set.speak_engine) } else { .None } }
+
+/// Whether nothing may be spoken now.
+fn Speaker.blocked(s: Speaker) -> bool { s.held || listening(s.state) || s.state == .Paused }
+
+/// Stops what plays and drops what waits.
+pub fn Speaker.hush(mut s: Speaker, now: u64) {
+    s.pace.clear()
+    s.halt(now)
+}
+
+fn Speaker.halt(mut s: Speaker, now: u64) { if s.playing.active && s.playing.stop == 0 { s.playing.stop = std.num.max(now, 1) } }
+
+/// Whether nothing can be heard.
+pub fn Speaker.silent(s: Speaker) -> bool { !s.playing.active }
+
+/// While `held` nothing is said, because something else plays.
+pub fn Speaker.hold(mut s: Speaker, held: bool, now: u64) {
+    if held && !s.held { s.hush(now) }
+    s.held = held
+}
+
+/// Why nothing is spoken although it should be, in words for the user, or "".
+pub fn Speaker.problem(s: Speaker) -> str {
+    if !on(s.set) { return "" }
+    if s.set.speak_engine == "" { return NOT_CHOSEN.clone() }
+    if s.status != "" { silent_text(s.status) } else if s.fault != "" { silent_text(s.fault) } else { "" }
+}
+
+fn silent_text(cause: str) -> str { "Speech is off for now: $cause. Choose another in Settings" }
+
+/// Makes an engine's reason fit inside a sentence.
+fn cause_text(s: str) -> str {
+    let t: str = plain(s)
+    while t.ends_with(".") || t.ends_with(" ") { t = t[0..t.len() - 1].clone() }
+    if t == "" { "the voice engine isn't ready" } else { t }
+}
+
+/// Follows new settings at once.
+pub fn Speaker.settings(mut s: Speaker, set: bfazai.config.Settings, now: u64) {
+    let before: Kind = s.wanted()
+    let steps: bool = s.set.speak_steps && !set.speak_steps
+    let replies: bool = s.set.speak_replies && !set.speak_replies
+    s.set = set.clone()
+    if s.wanted() != before {
+        s.hush(now)
+        // Another engine, or a new yes to this one: earlier trouble says nothing about it.
+        s.status = ""
+        s.fault = ""
+        s.restarted = false
+        s.muted = false
+        s.failing = false
+        s.check = true
+    } else if steps || replies { s.hush(now) }
+}
+
+/// Takes one piece of the brain's news. `turn` is the number of the turn it belongs to.
+pub fn Speaker.news(mut s: Speaker, n: bfazai.News, turn: u64, now: u64) {
+    match n {
+        .State { state, reason: _ } => s.enter(state, turn, now),
+        .Reset => {
+            s.answer = ""
+            s.turn = 0
+            s.hush(now)
+        },
+        .Assistant(text) => s.answer = text.clone(),
+        .Started(step) => {
+            // What came before a step was not the answer.
+            s.answer = ""
+            if s.set.speak_steps { s.offer(s.filter.step(step), now) }
+        },
+        .Finished(step) => s.pace.ended(now, step.id),
+        .Asked(a) => if s.set.speak_steps { s.offer(question(a), now) },
+        .Answered { id, .. } => s.pace.answered(id),
+        .Failed(_) => if s.set.speak_steps { s.offer(failure(), now) },
+        .TurnDone { cancelled, .. } => {
+            let said: str = s.answer.clone()
+            s.answer = ""
+            if cancelled {
+                s.hush(now)
+                return
+            }
+            if !s.set.speak_replies { return }
+            let text: str = s.filter.reply(said)
+            // Nobody can hear a reply in a language without a likely voice.
+            let lang: str = guess(text, s.set.language)
+            if text != "" && lang != "" { s.offer(Line { sort: .Reply, text, lang }, now) }
+        },
+        // A notice says nothing, which also keeps the speaker's own from being spoken.
+        _ => {},
+    }
+}
+
+fn Speaker.enter(mut s: Speaker, state: bfazai.State, turn: u64, now: u64) {
+    s.state = state
+    if state.busy() {
+        s.rest_at = 0
+        if turn != s.turn {
+            s.turn = turn
+            s.looked = false
+            s.answer = ""
+            s.restarted = false
+            s.muted = false
+            // It belongs to the turn before.
+            s.pace.clear()
+            s.check = true
+        }
+    } else { s.rest_at = now + REST_AFTER }
+    if listening(state) || state == .Paused || state == .Idle { s.hush(now) }
+}
+
+fn Speaker.offer(mut s: Speaker, l: Line, now: u64) {
+    if s.blocked() || l.sort == .Nothing { return }
+    if l.sort == .Look {
+        if s.looked { return }
+        s.looked = true
+    }
+    if s.pace.offer(now, l) { s.halt(now) }
+}
+
+fn Speaker.utterance(s: Speaker, l: Line) -> Utterance {
+    Utterance {
+        text: l.text.clone(),
+        lang: l.lang.clone(),
+        voice: if l.lang == "pt" { s.set.speak_voice_pt.clone() } else { s.set.speak_voice_en.clone() },
+        speed: if s.set.speak_speed == 0 { 100 } else { s.set.speak_speed },
+        volume: if s.set.speak_volume == 0 { 80 } else { s.set.speak_volume },
+    }
+}
+
+/// Tells the user once per run and cause.
+fn Speaker.notice(mut s: Speaker, cause: str) {
+    let key: str = "${s.kind.name()}: $cause"
+    if s.told.any({ t => t == key }) { return }
+    s.told.push(key)
+    s.notices.push(silent_text(cause))
+}
+
+/// When `next` has something to do without news, or 0.
+pub fn Speaker.due(s: Speaker) -> u64 {
+    if s.playing.active {
+        if s.playing.killed { return 0 }
+        if s.playing.stop == 0 { return s.playing.since + SPEAK_LIMIT }
+        return if s.playing.told { s.playing.stop + STOP_LIMIT } else { 1 }
+    }
+    if s.kind != s.wanted() || s.fresh { return 1 }
+    if s.checking { return 0 }
+    if s.check { return 1 }
+    let line: u64 = s.pace.due()
+    let rest: u64 = if s.loaded { s.rest_at } else { 0 }
+    if line == 0 { rest } else if rest == 0 { line } else { std.num.min(line, rest) }
+}
+
+/// What the engine should do now. Call it again until it says nothing.
+pub fn Speaker.next(mut s: Speaker, now: u64) -> Want {
+    if s.playing.active {
+        if s.playing.killed { return .Nothing }
+        if s.playing.stop == 0 {
+            if now < s.playing.since + SPEAK_LIMIT { return .Nothing }
+            s.playing.hung = true
+        } else if !s.playing.told {
+            s.playing.told = true
+            return .Stop
+        } else if now < s.playing.stop + STOP_LIMIT { return .Nothing }
+        s.playing.killed = true
+        return .Kill
+    }
+    if s.kind != s.wanted() {
+        s.kind = s.wanted()
+        s.loaded = false
+        s.fresh = false
+        s.checking = false
+        s.check = true
+        return .Use(s.kind)
+    }
+    if s.fresh {
+        s.fresh = false
+        s.loaded = false
+        return .Rest
+    }
+    if s.checking { return .Nothing }
+    if s.check {
+        s.check = false
+        if s.kind != .None {
+            s.checking = true
+            return .Check
+        }
+    }
+    if s.pace.next(now) is .Some(l) {
+        if s.blocked() || s.muted || s.status != "" || s.kind == .None {
+            s.pace.finished()
+            if s.status != "" && s.kind != .None && !s.blocked() { s.notice(s.status.clone()) }
+            return .Nothing
+        }
+        s.playing = Playing { active: true, line: l.clone(), since: now }
+        s.loaded = true
+        return .Speak(s.utterance(l))
+    }
+    if s.loaded && s.rest_at != 0 && now >= s.rest_at {
+        s.loaded = false
+        return .Rest
+    }
+    .Nothing
+}
+
+/// The engine answered a `Check`: "" when it can speak, else why not.
+pub fn Speaker.checked(mut s: Speaker, why: str) {
+    // An answer of an engine that was replaced meanwhile says nothing.
+    if !s.checking { return }
+    s.checking = false
+    s.status = if why == "" { "" } else { cause_text(why) }
+    if !s.failing { return }
+    s.failing = false
+    s.muted = true
+    s.pace.clear()
+    if s.status == "" { s.fault = STOPPED_WORKING.clone() }
+    s.notice(if s.status == "" { STOPPED_WORKING.clone() } else { s.status.clone() })
+}
+
+/// The line the engine had is over, and nothing of it can be heard.
+pub fn Speaker.ended(mut s: Speaker, end: End, now: u64) {
+    if !s.playing.active { return }
+    let p: Playing = s.playing.clone()
+    s.playing = Playing {}
+    s.pace.finished()
+    // Whatever the engine says, it was told to stop.
+    if p.stop != 0 { return }
+    let why: str = if p.hung { "the voice engine hung" } else {
+        match end {
+            .Failed(w) => w.clone(),
+            .Done => {
+                if s.fault != "" { s.check = true }
+                s.fault = ""
+                return
+            },
+            _ => return,
+        }
+    }
+    if why == "" { why = STOPPED_WORKING.clone() }
+    // The same engine starts afresh once per turn. When it fails again bfazai says so and stays silent
+    // for the rest of the turn; no other engine takes over.
+    s.fresh = true
+    if s.restarted {
+        // The engine may know why.
+        s.failing = true
+        s.check = true
+        s.pace.clear()
+        return
+    }
+    s.restarted = true
+    if !s.blocked() { s.pace.retry(now, p.line) }
+}

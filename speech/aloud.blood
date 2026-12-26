@@ -1,0 +1,182 @@
+/// The daemon's voice: the speaker with its engine, and a voice being tried in Settings. It never
+/// waits; the daemon's loop watches its descriptors and calls `tick`.
+namespace bfazai.speech
+
+/// How long a trial goes on without the window asking about it: a window that is gone can't stop it.
+const LEASE: u64 = 2_000_000_000
+const LISTENING: str = "bfazai is listening, so the voice stays quiet"
+
+/// A voice being tried.
+struct Trial {
+    engine: Engine
+    line: Utterance
+    /// The engine has the line.
+    begun: bool = false
+    /// When it was to be silent, 0 while it may play on.
+    stop: u64 = 0
+    /// The engine was told so.
+    told: bool = false
+    killed: bool = false
+    lease: u64
+}
+
+pub struct Aloud {
+    speaker: Speaker
+    engine: Engine
+    /// Engines that were replaced and still have something to end.
+    old: Vec<Engine> = []
+    /// None or one.
+    trial: Vec<Trial> = []
+    /// Why the last trial didn't work, or "".
+    verdict: str = ""
+}
+
+pub fn aloud(set: bfazai.config.Settings) -> Aloud needs { std.sys.Host } { Aloud { speaker: speaker(set), engine: engine(.None) } }
+
+pub fn Aloud.news(mut a: Aloud, n: bfazai.News, turn: u64, now: u64) {
+    a.speaker.news(n, turn, now)
+    if listening(a.speaker.state) { a.end_trial(LISTENING, now) }
+}
+
+pub fn Aloud.settings(mut a: Aloud, set: bfazai.config.Settings, now: u64) { a.speaker.settings(set, now) }
+
+/// Whether nothing can be heard, so that the microphone may open.
+pub fn Aloud.silent(a: Aloud) -> bool { a.speaker.silent() && !a.trial.any({ t => t.begun }) }
+
+/// Why nothing is spoken although it should be, or "".
+pub fn Aloud.problem(a: Aloud) -> str { a.speaker.problem() }
+
+/// What the user should be told, once.
+pub fn Aloud.notices(mut a: Aloud) -> Vec<str> { std.mem.take(mut a.speaker.notices) }
+
+/// Speaks a line with the voice the settings choose for its language, instead of whatever is said.
+pub fn Aloud.attempt(mut a: Aloud, set: bfazai.config.Settings, lang: str, now: u64) needs { std.sys.Host } fails { bfazai.Fail } {
+    if listening(a.speaker.state) { fail bfazai.Fail { msg: LISTENING.clone() } }
+    if !a.trial.is_empty() { fail bfazai.Fail { msg: "a voice is being tried already" } }
+    let k: Kind = kind(set.speak_engine)
+    if k == .None { fail bfazai.Fail { msg: "no voice engine is chosen" } }
+    a.verdict = ""
+    a.speaker.hold(true, now)
+    a.trial.push(Trial { engine: engine(k), line: trial_line(set, lang), lease: now + LEASE })
+}
+
+/// What a voice says when it is tried.
+fn trial_line(set: bfazai.config.Settings, lang: str) -> Utterance {
+    let s: Speaker = speaker(set)
+    s.utterance(if lang == "pt" { Line { text: "É assim que o bfazai lê as respostas para você.", lang: "pt" } } else { Line { text: "This is how bfazai reads its steps to you." } })
+}
+
+fn Aloud.end_trial(mut a: Aloud, why: str, now: u64) {
+    if a.trial.is_empty() || a.trial[0].stop != 0 { return }
+    a.trial[0].stop = std.num.max(now, 1)
+    a.verdict = why.clone()
+}
+
+pub fn Aloud.stop_trial(mut a: Aloud, now: u64) { a.end_trial("", now) }
+
+/// Whether a voice is still being tried, for a window that wants to know: "playing", or how it ended.
+pub fn Aloud.trying(mut a: Aloud, now: u64) -> str {
+    if a.trial.is_empty() { return a.verdict.clone() }
+    a.trial[0].lease = now + LEASE
+    "playing"
+}
+
+pub fn Aloud.watch(a: Aloud, mut fds: Vec<bfazai.sys.PollFd>) {
+    a.engine.watch(mut fds)
+    for e in a.old { e.watch(mut fds) }
+    for t in a.trial { t.engine.watch(mut fds) }
+}
+
+pub fn Aloud.due(a: Aloud, now: u64) -> u64 {
+    let at: u64 = sooner(a.speaker.due(), a.engine.due(now))
+    for e in a.old { at = sooner(at, e.due(now)) }
+    for t in a.trial {
+        at = sooner(at, t.engine.due(now))
+        at = sooner(at, if t.stop != 0 { if t.killed { 0 } else if t.told { t.stop + STOP_LIMIT } else { 1 } } else if t.begun { t.lease } else if a.speaker.silent() { 1 } else { 0 })
+    }
+    at
+}
+
+/// Moves everything that is ready.
+pub fn Aloud.tick(mut a: Aloud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    a.engine.pump(now)
+    a.hear(now)
+    // Each round does one thing, and few follow each other.
+    for _ in 0..20 {
+        match a.speaker.next(now) {
+            .Nothing => break,
+            .Use(k) => {
+                let e: Engine = std.mem.replace(mut a.engine, engine(k))
+                e.rest(now)
+                a.old.push(e)
+            },
+            .Check => a.engine.check(now),
+            .Speak(u) => a.engine.speak(u, now),
+            .Stop => a.engine.stop(now),
+            .Kill => a.engine.kill(now),
+            .Rest => a.engine.rest(now),
+        }
+        a.hear(now)
+    }
+    for e in mut a.old { e.pump(now) }
+    a.old.retain { e => !e.idle() }
+    a.tick_trial(now)
+}
+
+/// Tells the speaker what became of the engine's work.
+fn Aloud.hear(mut a: Aloud, now: u64) {
+    if a.engine.checked() is .Some(why) { a.speaker.checked(why) }
+    while a.engine.take() is .Some(e) { a.speaker.ended(e, now) }
+}
+
+fn Aloud.tick_trial(mut a: Aloud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if a.trial.is_empty() { return }
+    if a.trial[0].begun && now >= a.trial[0].lease { a.end_trial("", now) }
+    let over: bool = !a.trial[0].begun && a.trial[0].stop != 0
+    if !a.trial[0].begun && !over && a.speaker.silent() {
+        a.trial[0].begun = true
+        let line: Utterance = a.trial[0].line.clone()
+        a.trial[0].engine.speak(line, now)
+    }
+    if a.trial[0].begun && a.trial[0].stop != 0 && !a.trial[0].killed {
+        if now >= a.trial[0].stop + STOP_LIMIT {
+            a.trial[0].killed = true
+            a.trial[0].engine.kill(now)
+        } else if !a.trial[0].told {
+            a.trial[0].told = true
+            a.trial[0].engine.stop(now)
+        }
+    }
+    a.trial[0].engine.pump(now)
+    if a.trial[0].engine.take() is .Some(e) {
+        over = true
+        if a.trial[0].stop == 0 {
+            a.verdict = match e {
+                .Failed(why) => cause_text(why),
+                .NoVoice => "there is no voice for this language",
+                _ => "",
+            }
+        }
+    }
+    if !over { return }
+    let t: Trial = a.trial.remove(0) catch { NotFound { .. } => return }
+    t.engine.rest(now)
+    a.old.push(t.engine)
+    a.speaker.hold(false, now)
+}
+
+/// Falls silent for good; keep ticking until `idle`.
+pub fn Aloud.close(mut a: Aloud, now: u64) {
+    a.speaker.settings(bfazai.config.Settings {}, now)
+    a.end_trial("", now)
+}
+
+/// Whether nothing plays and no process or connection is left.
+pub fn Aloud.idle(a: Aloud) -> bool { a.speaker.silent() && a.trial.is_empty() && a.old.is_empty() && a.engine.idle() }
+
+/// Ends what is left, however it is.
+pub fn Aloud.drop(mut a: Aloud, now: u64) needs { bfazai.sys.Sys } {
+    a.engine.kill(now)
+    for t in mut a.trial { t.engine.kill(now) }
+    for e in mut a.old { e.kill(now) }
+}

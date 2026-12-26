@@ -1,0 +1,186 @@
+namespace bfazai.speech
+
+/// Titles each built-in tool really produces, and what is said.
+fn tool_lines() -> Vec<(str, str, str)> { [
+    ("screenshot", "Looking at the screen", "Looking at the screen"),
+    ("screenshot", "Looking closer", ""),
+    ("click", "Clicking “Send”", "Clicking “Send”"),
+    ("click", "Clicking at (640, 82)", "Clicking"),
+    ("click", "Clicking at (-1e+06, 82.5)", "Clicking"),
+    ("double_click", "Double-clicking “notes.txt”", "Double-clicking “notes.txt”"),
+    ("right_click", "Right-clicking at (1, 2)", "Right-clicking"),
+    ("move", "Moving the pointer “Send”", ""),
+    ("move", "Moving the pointer at (1, 2)", ""),
+    ("drag", "Dragging from (1, 2) to (3, 4)", "Dragging"),
+    ("drag", "Dragging “the slider”", "Dragging “the slider”"),
+    ("scroll", "Scrolling down at (640, 400)", "Scrolling down"),
+    ("scroll", "Scrolling up “the list”", "Scrolling up “the list”"),
+    ("type_text", "Typing “hunter2”", "Typing"),
+    ("type_text", "Typing “the password”", "Typing"),
+    ("type_text", "", "Typing"),
+    ("press_keys", "Pressing ctrl+shift+t", "Pressing ctrl+shift+t"),
+    ("press_keys", "Pressing enter", "Pressing enter"),
+    ("press_keys", "Pressing h", "Pressing"),
+    ("press_keys", "Pressing shift+h", "Pressing"),
+    ("press_keys", "Pressing 7", "Pressing"),
+    ("windows", "Listing windows", ""),
+    ("focus_window", "Focusing “Firefox”", "Focusing “Firefox”"),
+    ("elements", "Inspecting UI elements matching “hunter2”", ""),
+    ("click_element", "Toggling “Dark mode”", "Toggling “Dark mode”"),
+    ("click_element", "Running expand on “Files”", "Running expand on “Files”"),
+    ("click_element", "Running expand on “ana@example.com”", "Running expand"),
+    ("set_text", "Setting text in “hunter2”", "Setting text"),
+    ("launch_app", "Launching “org.gnome.Nautilus”", "Launching “org.gnome.Nautilus”"),
+    ("open_url", "Opening github.com", "Opening github.com"),
+    ("open_url", "Opening a8f3k2x9.example.com", "Opening"),
+    ("open_file", "Opening “report 2026.pdf”", "Opening “report 2026.pdf”"),
+    ("open_file", "Opening “/home/ana/secret.txt”", "Opening"),
+    ("clipboard_get", "Reading the clipboard", "Reading the clipboard"),
+    ("clipboard_set", "Copying to the clipboard", "Copying to the clipboard"),
+    ("annotate", "Circling an area", "Circling an area"),
+    ("clear_annotations", "Clearing annotations", ""),
+    ("wait", "Waiting 3 s", ""),
+    ("run_command", "Running a command", "Running a command"),
+    ("run_command", "Running rm -rf ~", "Running a command"),
+    ("browser_tabs", "Listing browser tabs", ""),
+    ("browser_activate", "Activating “tab 1234567890” in the browser", "Activating tab in the browser"),
+    ("browser_open", "Opening “github.com” in the browser", "Opening “github.com” in the browser"),
+    ("browser_close", "Closing “Inbox” in the browser", "Closing “Inbox” in the browser"),
+    ("browser_navigate", "Navigating “github.com” in the browser", "Navigating “github.com” in the browser"),
+    ("browser_snapshot", "Reading the browser page", ""),
+    ("browser_click", "Clicking “@e12” in the browser", "Clicking in the browser"),
+    ("browser_click", "Clicking “Sign in” in the browser", "Clicking “Sign in” in the browser"),
+    ("browser_fill", "Filling “hunter2” in the browser", "Filling in the browser"),
+    ("browser_select", "Selecting “Country” in the browser", "Selecting “Country” in the browser"),
+    ("browser_press", "Pressing “Enter” in the browser", "Pressing “Enter” in the browser"),
+    ("browser_scroll", "Scrolling “@e3” in the browser", "Scrolling in the browser"),
+    ("browser_text", "Reading text in the browser", ""),
+    ("browser_screenshot", "Looking at the browser tab", ""),
+    ("browser_wait", "Waiting in the browser", ""),
+    // A name with quotes of its own, one that never closes, and a time that isn't private.
+    ("click", "Clicking “a “b” c”", "Clicking “a “b” c”"),
+    ("click", "Clicking “Send", "Clicking “Send”"),
+    ("click", "Clicking “12:30”", "Clicking “12:30”"),
+    ("focus_window", "Focusing “Windows11 H264”", "Focusing “Windows11 H264”"),
+    ("press_keys", "Something else", "Pressing"),
+] }
+
+fn started(tool: str, title: str) -> bfazai.Step {
+    bfazai.Step { id: "s1", tool: tool.clone(), title: title.clone(), detail: "SECRET detail", error: "SECRET error" }
+}
+
+/// The words of `secret` that are long enough to tell.
+fn leaks(said: str, secret: str) -> bool { std.text.split_whitespace(secret).any({ w => w.len() > 3 && said.contains(w) }) }
+
+fn asked(title: str) -> bfazai.Approval { bfazai.Approval { id: "a", step: "s1", title: title.clone(), detail: "rm -rf ~", risk: "risk", expires: 0 } }
+
+test "every pattern can be made" { assert filter().whole() }
+
+test "every tool has a line" {
+    let f: Filter = filter()
+    for (tool, title, want) in tool_lines() { std.test.assert_eq("$tool $title", f.step(started(tool, title)).text, want) }
+}
+
+// A new tool fails here until `rule` says how it is spoken and the table shows it.
+test "every built-in tool is decided" {
+    provide { std.sys.Host } {
+        let names: Vec<str> = bfazai.tools.open().names()
+        assert names.len() > 30
+        for n in names {
+            std.test.assert_eq("$n has a rule", rule(n) != .Unknown, true)
+            std.test.assert_eq("$n has an example", tool_lines().any({ l => l.0 == n }), true)
+        }
+    }
+}
+
+// Whatever a title holds, fields other than it are never read, and what is private never comes out.
+test "lines hold nothing private" {
+    let f: Filter = filter()
+    let secrets: Vec<str> = [
+        "ana@example.com", "sk-ant-api03-Xy7Zq9LmN2pQ", "Fy4x9Kq2", "4111 1111 1111 1111", "483920",
+        "p@ssw0rd", "https://x.test/?t=1", "/home/ana/tax.pdf", "C:\\Users\\ana", "password: hunter2",
+        "550e8400-e29b-41d4-a716-446655440000", "long name long name long name long name long name long name ",
+    ]
+    let names: Vec<str> = ["some_plugin"]
+    for (tool, _, _) in tool_lines() { if !names.contains(tool) { names.push(tool.clone()) } }
+    for tool in names {
+        for secret in secrets {
+            for title in ["Clicking “$secret”", "Clicking “$secret", "Clicking “a” “$secret” in the browser"] {
+                let got: str = f.step(started(tool, title)).text
+                std.test.assert_eq("$tool $title said $got", leaks(got, secret) || got.contains("SECRET"), false)
+            }
+        }
+    }
+    for tool in ["type_text", "set_text", "browser_fill"] { assert !f.step(started(tool, "Typing “hello”")).text.contains("hello") }
+}
+
+test "the title of a tool that isn't built in" {
+    let f: Filter = filter()
+    let x: str = std.text.join(Vec.filled<str>(80, "x"), "")
+    for (title, want) in [
+        ("Making a video", "Making a video"),
+        ("Making\na\u{202e} video\t", "Making a video"),
+        ("Rendering the opening scene of the very long holiday video for Ana", "Rendering the opening scene of the very long holiday video"),
+        (x, ""),
+        ("Signing in with token: abc", "Signing in with"),
+        ("Mailing ana@example.com now", "Mailing now"),
+        ("Paying with 4111 1111 1111 1111 today", "Paying with today"),
+        ("", ""),
+    ] {
+        let got: str = f.step(started("video_maker_make", title)).text
+        std.test.assert_eq(title, got, want)
+        assert std.text.char_count(got) <= MAX_TITLE
+    }
+}
+
+// The questions are compared with the ones the brain asks, so a reworded one isn't lost silently.
+test "an approval is one of the fixed questions" {
+    provide { std.sys.Host } {
+        let src: str = std.sys.Fs.read_text("brain.blood")?
+        for q in QUESTIONS { if q != "Allow this for good?" { assert src.contains("(\"$q\", ") } }
+    }
+    let known: Line = question(asked("Run this command?"))
+    assert known == Line { sort: .Urgent, text: "I need your answer. Run this command?", id: "a" }
+    assert question(asked("Send “hunter2” to Ana?")).text == "I need your answer."
+    assert failure() == Line { sort: .Reply, text: "Something went wrong" }
+}
+
+test "what is read of an answer" {
+    let f: Filter = filter()
+    for (md, want) in [
+        ("Done. I also closed it.", "Done."),
+        ("**All set!** Ana has it", "All set!"),
+        ("It costs 3.50 now. Buy?", "It costs 3.50 now."),
+        ("See [the docs](https://x.test/a). More", "See the docs."),
+        ("It is at https://x.test/a. More", "It is at."),
+        ("I wrote to ana@example.com. Then left.", "I wrote to."),
+        ("# Title\n\n```go\nfmt.Println(1)\n```\n\nIt works now.", "It works now."),
+        ("- one\n  more of one\n- two\n\nBoth are open.", "Both are open."),
+        ("| a | b |\n|---|---|\n| 1 | 2 |\n\nThat is the table.", "That is the table."),
+        ("```\nonly code\n```", ""),
+        ("The password is hunter2. Keep it.", ""),
+        ("A senha é hunter2.", ""),
+        ("Enviei para a Dra. Ana, e ela já viu. Mais?", "Enviei para a Dra. Ana, e ela já viu."),
+        ("The meeting is on 12/25/2026. Bye.", "The meeting is on 12/25/2026."),
+        ("", ""),
+        ("The file\nis open. Next", "The file is open."),
+    ] { std.test.assert_eq(md, f.reply(md), want) }
+    let long: u64 = std.text.char_count(f.reply(std.text.join(Vec.filled<str>(100, "word"), " ")))
+    assert long <= MAX_REPLY && long >= MAX_REPLY - 10
+}
+
+test "which language a text is in" {
+    for (text, hint, want) in [
+        ("I opened the calendar and added lunch.", "pt-BR", "en"),
+        ("Done.", "pt-BR", "en"),
+        ("Abri a agenda e adicionei o almoço.", "en", "pt"),
+        ("Pronto.", "", "pt"),
+        ("Não encontrei nada.", "", "pt"),
+        ("Spotify", "pt_BR", "pt"),
+        ("Spotify", "en-US", "en"),
+        ("Spotify", "", ""),
+        ("Spotify", "fr", ""),
+        ("El archivo de Ana ya está listo y abierto.", "", ""),
+        ("Das Fenster ist jetzt offen.", "", ""),
+    ] { std.test.assert_eq("$text ($hint)", guess(text, hint), want) }
+}

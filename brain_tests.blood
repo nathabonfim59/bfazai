@@ -216,3 +216,54 @@ test "a failed step keeps one line, the agent gets everything" {
     for _ in 0..400 { long.push("é") }
     assert std.text.char_count(headline(long)) == 300 && headline(long).ends_with("é…")
 }
+
+/// Lets the brain and the pretended speech-dispatcher work until `done`, for five seconds at most.
+fn beside(mut b: Brain, mut f: bfazai.speech.Fake, done: (Brain, bfazai.speech.Fake) -> bool) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5_000_000_000
+    while !done(b, f) && std.sys.Clock.now() < end {
+        b.tick(std.sys.Clock.now())
+        f.serve(std.sys.Clock.now())
+        let fds: Vec<bfazai.sys.PollFd> = []
+        b.watch(mut fds)
+        bfazai.sys.wait(mut fds, 1)
+    }
+    done(b, f)
+}
+
+test "the answer is read aloud, and the microphone waits until it is quiet" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-aloud")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Env.Overlay(bfazai.speech.alone(dir)?) } {
+            // Hex is there but broken, so nothing is recorded and no Hex is started.
+            std.sys.Fs.make_dir_all("$dir/hex")?
+            std.sys.write_text("$dir/hex/local-api.json", "{}")?
+            assert bfazai.hex.problem() == "Hex's local-api.json is invalid"
+            let f: bfazai.speech.Fake = bfazai.speech.fake(dir)?
+            f.length = 60_000
+            let say: str = r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[{"type":"text","text":"It is open now. Anything else?"}]}}"#
+            let b: Brain = brain("echo '$say'; echo '$RESULT'; sleep 5", .Consequential)?
+            b.settings.speak_replies = true
+            b.settings.speak_engine = "system"
+            b.aloud.settings(b.settings, std.sys.Clock.now())
+            b.ask("hello")
+            assert beside(mut b, mut f, { x, y => x.state == .Done && y.playing >= 0 })
+            assert f.texts == ["It is open now.|"]
+            // The server is slow to fall silent, so that the wait shows.
+            f.silent = "CANCEL"
+            b.listen()
+            assert b.state == .Listening && b.voice.is_empty() && b.mic_by != 0
+            // Let go at once: the recording still begins and ends in order.
+            b.stop_listening()
+            assert b.state == .Transcribing && b.voice.is_empty()
+            let from: u64 = std.sys.Clock.now()
+            assert beside(mut b, mut f, { x, _ => x.state == .Error })
+            // It was the microphone's turn after what a line may take to be ended by force.
+            assert b.reason.contains("Hex") && b.mic_by == 0 && std.sys.Clock.now() - from >= 90_000_000
+            b.close()
+            assert beside(mut b, mut f, { x, _ => x.aloud.idle() })
+            f.close()
+        }
+    }
+}

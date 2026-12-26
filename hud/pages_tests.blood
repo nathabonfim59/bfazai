@@ -320,3 +320,9 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         bfazai.paint.sheet("$dir/large-$name.png", [p.draw(1900.0, 1000.0, 1.0, mut t, now)], 1, 1000)?
     }
 }
+
+test "the arrows do nothing where there are no conversations" {
+    let p: Pages = Pages {}
+    drawn(mut p)
+    assert p.key(.Down) is .Nothing && p.key(.Up) is .Nothing && p.picked == 0 && p.list_at == 0.0
+}

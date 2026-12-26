@@ -11,8 +11,8 @@ clicks, types and runs commands, and stops the moment you touch the mouse or key
 
 The capsule at the top of the screen, in four moments of `bfazai daemon --demo`, which plays a scripted turn.
 
-This is fazai rewritten in [Blood](https://blood-lang.org). It uses only Blood's `std`
-and libc: the Wayland client, keymaps, PNG scaling, font rendering, MCP server and HTTP client are
+This is fazai rewritten in [Blood](https://blood-lang.org). It uses only Blood's `std`,
+its packages and libc: the Wayland client, keymaps, PNG scaling, font rendering, MCP server and HTTP client are
 all in this repository.
 
 ## Use it
@@ -25,6 +25,7 @@ bin/bfazai ctl talk      # start listening, again to send (bind this to a key)
 bin/bfazai ctl ask "open my inbox"
 bin/bfazai window        # conversations, settings and setup
 bin/bfazai browser install   # connect the browser extension
+bin/bfazai voice list    # the voices that can read aloud
 bin/bfazai help
 ```
 
@@ -88,6 +89,27 @@ never what was said or seen.
 The window follows your desktop's light or dark look. **Theme** in its settings picks one for good; the
 capsule is always dark.
 
+## Speaking aloud
+
+bfazai can read the capsule's steps and the first sentence of the answer aloud. It is off until you
+turn it on under **Voice** in the settings and choose one of two engines, which both work on this
+computer alone:
+
+- **System voice**: the voices of speech-dispatcher, in English and Portuguese. A voice that bfazai
+  can't tell to be offline is left out.
+- **Local model**: Phonon 31M, English only. It is 65 MB, downloaded from huggingface.co with `curl`
+  only when you press Download, and checked before it is used. It needs the `fazai-voice` program,
+  which fazai's package installs; bfazai looks beside itself, in `../lib/bfazai`, in
+  `/usr/lib/fazai` and in `PATH`. A model that fazai downloaded is used too.
+
+Text it types, commands, and names that look like secrets, addresses, paths or numbers are never read.
+An approval is read as one of a few fixed questions. The voice falls silent before the microphone
+opens, and when you take over, cancel or start anew.
+
+`bfazai voice list`, `download`, `remove` and `test "text"` do the same from a terminal. In the
+settings file the names are `speak_steps`, `speak_replies`, `speak_engine` (`local` or `system`),
+`speak_voice_en`, `speak_voice_pt`, `speak_speed` and `speak_volume` (percent).
+
 ## Screenshots
 
 A screenshot is at most 1280 pixels on its long edge, below Claude's limits: 8000 pixels, or 3000
@@ -109,7 +131,9 @@ blood check && blood lint
 Tests named `live:` drive a real compositor and run only when `BFAZAI_LIVE_WAYLAND` equals
 `WAYLAND_DISPLAY` and niri is not around: use a headless or nested sway, never your own session.
 `BFAZAI_SHEET=/tmp/sheet.png blood test hud/view_tests.blood` draws every state of the capsule;
-`BFAZAI_WINDOW_SHEETS=/tmp blood test hud/pages_tests.blood` draws every page of the window.
+`BFAZAI_WINDOW_SHEETS=/tmp blood test hud/pages_tests.blood` draws every page of the window,
+and the same with `speech/page_tests.blood` every state of its Voice settings. No test makes a sound,
+downloads anything or talks to your speech-dispatcher.
 
 ## License
 

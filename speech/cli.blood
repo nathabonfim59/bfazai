@@ -1,0 +1,312 @@
+/// `bfazai voice`: the voices of this computer, the local model, and what the window runs to look for
+/// voices, try one and download the model. All of it is a process of its own and may wait.
+namespace bfazai.speech
+
+const USAGE: str = """
+usage: bfazai voice <command>
+
+  list                    show the voices on this computer
+  download                get the local voice model (Phonon 31M, 65 MB, English only)
+  remove                  delete the local voice model
+  test "text"             say something with the local voice model
+      --wav <file>        write it to a sound file instead of playing it
+"""
+
+/// How long an engine may take to say whether it can speak, and to list its voices.
+const STATUS_TIME: u64 = 2_000_000_000
+const LIST_TIME: u64 = 15_000_000_000
+
+fn wrong(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }
+
+fn print(s: str) needs { std.sys.Host } fails { std.sys.IoError } { std.sys.Stdio.write_out(s)? }
+
+/// Runs one command.
+pub fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let what: str = if args.is_empty() { "" } else { args[0].clone() }
+    if what == "help" || what == "-h" || what == "--help" {
+        print(USAGE)?
+        return
+    }
+    if what == "" { fail wrong(USAGE) }
+    bfazai.sys.ignore_sigpipe()
+    let rest: Vec<str> = args.slice(1, args.len())
+    // The window ends what it runs by closing its input, and is gone when that closes by itself.
+    if what == "window" {
+        let why: str = try { for_window(rest, 0)?; "" } catch {
+            bfazai.Fail { msg } => msg,
+            std.sys.IoError { .. } => "can't write the output",
+        }
+        print(if why == "" { "ok\n" } else { "! ${plain(why)}\n" })?
+        return
+    }
+    let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => fail wrong("can't watch for signals") }
+    defer { let _ = try { w.close()?; true } catch { std.sys.IoError { .. } => false } }
+    let stop: i32 = if std.sys.Signals.poll_fd(w) is .Some(fd) { fd.raw_fd() } else { -1 }
+    if what == "test" {
+        let (text, wav) = test_words(rest)?
+        try_model(text, wav, stop)?
+        return
+    }
+    if !["list", "download", "remove"].any({ c => c == what }) { fail wrong("unknown voice command ${bfazai.quote(what)}\n\n$USAGE") }
+    if !rest.is_empty() { fail wrong(USAGE) }
+    if what == "list" { list(stop)? } else if what == "download" { download(own_model(), stop, false)? } else {
+        own_model().remove()?
+        print("The local voice model is removed.\n")?
+    }
+}
+
+/// The text to say and the file to write it to. The flag may come before or after the text.
+fn test_words(args: Vec<str>) -> (str, str) fails { bfazai.Fail } {
+    let words: Vec<str> = []
+    let wav: str = ""
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--wav" {
+            i += 1
+            if i == args.len() || args[i] == "" { fail wrong("voice test: --wav needs a file\n\n$USAGE") }
+            wav = args[i].clone()
+        } else if args[i].starts_with("--wav=") && args[i].len() > 6 { wav = args[i][6..args[i].len()].clone() } else if args[i].starts_with("-") && words.is_empty() { fail wrong("voice test: unknown option ${bfazai.quote(args[i])}\n\n$USAGE") } else { words.push(args[i].clone()) }
+        i += 1
+    }
+    if words.is_empty() { fail wrong(USAGE) }
+    (std.text.join(words, " "), wav)
+}
+
+/// Whether the user wants it to end: a signal came, or the window closed the input.
+fn stopped(stop: i32) -> bool needs { bfazai.sys.Sys } { stop >= 0 && bfazai.sys.wait_one(stop, bfazai.sys.POLLIN, 0) }
+
+/// Waits for the engine or for `stop`, a moment at most.
+fn rest_for(e: Engine, stop: i32) needs { bfazai.sys.Sys, std.sys.Host } {
+    let fds: Vec<bfazai.sys.PollFd> = []
+    if stop >= 0 { fds.push(bfazai.sys.PollFd { fd: stop, events: bfazai.sys.POLLIN, revents: 0 }) }
+    e.watch(mut fds)
+    let now: u64 = std.sys.Clock.now()
+    let due: u64 = e.due(now)
+    let ms: u64 = if due == 0 { 100 } else if due <= now { 0 } else { std.num.min((due - now) / MS + 1, 100) }
+    let _ = bfazai.sys.wait(mut fds, ms.to_i32())
+}
+
+/// Lets the engine go and waits until nothing of it is left.
+fn finish(mut e: Engine) needs { bfazai.sys.Sys, std.sys.Host } {
+    e.rest(std.sys.Clock.now())
+    let end: u64 = std.sys.Clock.now() + 3000 * MS
+    while !e.idle() && std.sys.Clock.now() < end {
+        e.pump(std.sys.Clock.now())
+        rest_for(e, -1)
+    }
+}
+
+/// Why an engine can't speak, or "". It starts nothing that stays.
+fn status(mut e: Engine) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + STATUS_TIME
+    e.check(std.sys.Clock.now())
+    while std.sys.Clock.now() < end {
+        if e.checked() is .Some(why) { return why }
+        e.pump(std.sys.Clock.now())
+        rest_for(e, -1)
+    }
+    "the voice engine isn't answering"
+}
+
+/// What `bfazai doctor` and Setup say: "" when speech is off or works.
+pub fn problem(set: bfazai.config.Settings) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let s: Speaker = speaker(set)
+    if s.wanted() == .None { return s.problem() }
+    bfazai.sys.ignore_sigpipe()
+    let e: Engine = engine(s.wanted())
+    let why: str = status(mut e)
+    finish(mut e)
+    s.checking = true
+    s.checked(why)
+    s.problem()
+}
+
+/// The system's voices. This starts speech-dispatcher when it doesn't run.
+fn system_voices(mut e: Engine, stop: i32) -> Voices needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + LIST_TIME
+    e.system.list(std.sys.Clock.now())
+    while std.sys.Clock.now() < end && !stopped(stop) {
+        if e.system.listed() is .Some(v) { return v }
+        e.pump(std.sys.Clock.now())
+        rest_for(e, stop)
+    }
+    Voices { problem: "speech-dispatcher isn't answering" }
+}
+
+fn list(stop: i32) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let own: Engine = engine(.Local)
+    print("Local model\n")?
+    let why: str = own.local.problem()
+    if why == "" { print(voice_lines(Voices { list: local_voices() }))? } else {
+        print("  not ready: $why\n")?
+        if why.starts_with(NOT_DOWNLOADED) { print("  run \"bfazai voice download\" to get it\n")? }
+    }
+    print("System voices\n")?
+    let e: Engine = engine(.System)
+    why = status(mut e)
+    if why != "" { print("  not ready: $why\n")? } else {
+        let v: Voices = system_voices(mut e, stop)
+        print(if v.problem != "" { "  can't list them: ${v.problem}\n" } else { voice_lines(v) })?
+    }
+    finish(mut e)
+}
+
+fn voice_lines(v: Voices) -> str {
+    let out: str = ""
+    for x in v.list { out.push("  ${pad(x.lang, 7)} ${pad(x.name, 30)} ${x.id}\n") }
+    if v.hidden > 0 { out.push("  ${hidden_text(v.hidden)}\n") } else if v.list.is_empty() { out.push("  none\n") }
+    out
+}
+
+fn pad(s: str, n: u64) -> str {
+    let out: str = s.clone()
+    for _ in std.text.char_count(s)..n { out.push(" ") }
+    out
+}
+
+pub fn hidden_text(n: u64) -> str { if n == 1 { "1 voice isn't listed because bfazai can't tell that it works offline" } else { "$n voices aren't listed because bfazai can't tell that they work offline" } }
+
+/// Downloads the model. For the window it prints the bytes so far and in all, and nothing else.
+fn download(m: Model, stop: i32, plain_numbers: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let there: bool = m.problem() == ""
+    if !plain_numbers { print(if there { "Checking $MODEL_NAME in ${m.dir}\n" } else { "Downloading $MODEL_NAME: ${m.size() / 1_000_000} MB from $MODEL_SOURCE, $MODEL_LICENCE licence\n" })? }
+    let d: Download = m.download()?
+    let why: str = try {
+        fetch_all(mut d, stop, plain_numbers)?
+        ""
+    } catch {
+        bfazai.Fail { msg } => msg,
+        std.sys.IoError { .. } => "can't write the output",
+    }
+    // Whatever happened, no half a file and no curl stays.
+    d.give_up()
+    if why != "" { fail wrong(why) }
+    if !plain_numbers { print("The voice model is ready in ${m.dir}\n")? }
+}
+
+fn fetch_all(mut d: Download, stop: i32, plain_numbers: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let shown: Option<u64> = .None
+    loop {
+        // In a terminal one line per tenth reads well; the window's bar moves by hundredths.
+        let part: u64 = d.done * (if plain_numbers { 100 } else { 10 }) / d.total
+        if shown != .Some(part) {
+            shown = .Some(part)
+            print(if plain_numbers { "${d.done} ${d.total}\n" } else { "  ${pad_left(part * 10)}%\n" })?
+        }
+        if stopped(stop) { fail wrong("the download was cancelled") }
+        if d.at == d.model.pieces.len() { return }
+        let _ = d.step(100)?
+    }
+}
+
+fn pad_left(n: u64) -> str { if n < 10 { "  $n" } else if n < 100 { " $n" } else { "$n" } }
+
+/// Says `text` with the local model, or writes it to a file.
+fn try_model(text: str, wav: str, stop: i32) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    if !speakable(text) { fail wrong("there is nothing to say in this text") }
+    let e: Engine = engine(.Local)
+    if wav != "" { e.local.wav = if wav.starts_with("/") { wav.clone() } else { "${std.sys.Env.var("PWD") ?? ""}/$wav" } }
+    let why: str = say_all(mut e, Utterance { text: text.clone() }, stop)
+    let detail: str = e.local.detail.clone()
+    finish(mut e)
+    if why != "" { fail wrong(if detail == "" { why } else { "$why (${plain(detail)})" }) }
+    if wav != "" { print("Written to $wav\n")? }
+}
+
+/// Speaks a line to its end; answers why that failed, or "".
+fn say_all(mut e: Engine, u: Utterance, stop: i32) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    e.speak(u, std.sys.Clock.now())
+    // When it was told to stop, 0 before.
+    let since: u64 = 0
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        e.pump(now)
+        if e.take() is .Some(end) {
+            return match end {
+                .Done => "",
+                .Stopped => "stopped",
+                .NoVoice => "there is no voice for this language",
+                .Failed(why) => why.clone(),
+            }
+        }
+        if since == 0 && stopped(stop) {
+            since = now
+            e.stop(now)
+        }
+        if since != 0 && now >= since + STOP_LIMIT { e.kill(now) }
+        rest_for(e, if since == 0 { stop } else { -1 })
+    }
+}
+
+// ---- for the window ----
+
+/// What the window runs: `list local|system`, `try en|pt`, `download` and `remove`. It ends early when
+/// `stop` closes.
+fn for_window(args: Vec<str>, stop: i32) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let what: str = std.text.join(args, " ")
+    match what {
+        "list local" => {
+            let e: Engine = engine(.Local)
+            let why: str = e.local.problem()
+            // A model that is missing beside a program that is too isn't worth its download yet.
+            let model: str = if why.starts_with(NOT_DOWNLOADED) { "absent" } else if e.local.model.problem() != "" { "" } else if e.local.model.dir == own_model().dir { "here" } else { "borrowed" }
+            print("${voices_json(Voices { list: local_voices(), problem: why }, model)}\n")?
+        },
+        "list system" => {
+            let e: Engine = engine(.System)
+            let v: Voices = system_voices(mut e, stop)
+            finish(mut e)
+            print("${voices_json(v, "")}\n")?
+        },
+        "try en" => try_voice("en", stop)?,
+        "try pt" => try_voice("pt", stop)?,
+        "download" => download(own_model(), stop, true)?,
+        "remove" => own_model().remove()?,
+        _ => fail wrong(USAGE),
+    }
+}
+
+fn voices_json(v: Voices, model: str) -> str {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("problem", v.problem)
+    o.raw("hidden", "${v.hidden}")
+    // The local model: "here", "absent", or "borrowed" for fazai's copy, which bfazai doesn't remove.
+    o.text("model", model)
+    let all: Vec<str> = []
+    for x in v.list {
+        let one: bfazai.Obj = bfazai.obj()
+        one.text("id", x.id)
+        one.text("name", x.name)
+        one.text("lang", x.lang)
+        all.push(one.end())
+    }
+    o.raw("voices", bfazai.list(all))
+    o.end()
+}
+
+/// Tries a voice with the saved settings. The daemon does it when it runs, because it knows when the
+/// microphone is open.
+fn try_voice(lang: str, stop: i32) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let up: bool = try { let _ = bfazai.ipc.call("ctl.status", "null", 1000)?; true } catch { bfazai.Fail { .. } => false }
+    if !up {
+        let set: bfazai.config.Settings = bfazai.config.load()?
+        let e: Engine = engine(kind(set.speak_engine))
+        if e.kind == .None { fail wrong("no voice engine is chosen") }
+        let why: str = say_all(mut e, trial_line(set, lang), stop)
+        finish(mut e)
+        if why != "" && why != "stopped" { fail wrong(cause_text(why)) }
+        return
+    }
+    let _ = bfazai.ipc.call("ctl.voice", "{\"Op\":\"start\",\"Lang\":${std.json.encode(lang)}}", 2000)?
+    loop {
+        if bfazai.sys.wait_one(stop, bfazai.sys.POLLIN, 200) {
+            let _ = bfazai.ipc.call("ctl.voice", "{\"Op\":\"stop\"}", 2000)?
+            return
+        }
+        let v: std.json.Value = bfazai.ipc.call("ctl.voice", "{\"Op\":\"ask\"}", 2000)?
+        let now: str = said(v, "trial")
+        if now == "playing" { continue }
+        if now != "" { fail wrong(now) }
+        return
+    }
+}

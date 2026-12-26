@@ -1,0 +1,559 @@
+namespace bfazai.speech
+
+// ---- the rules ----
+
+fn listing(module: str, rows: Vec<str>) -> Listing {
+    let l: Listing = Listing { module: module.clone() }
+    l.add(rows.map { r => r.replace("|", "\t") })
+    l
+}
+
+fn espeak_rows() -> Listing {
+    listing("espeak-ng", [
+        "English (Great Britain)|en-GB|none", "English (America)|en-US|none", "English (America)+Adam|en-US|Adam",
+        "Portuguese (Portugal)|pt|none", "Portuguese (Brazil)|pt-BR|none", "German|de|none",
+    ])
+}
+
+fn mary_rows() -> Listing { listing("mary-generic", ["dfki-spike|en_GB|MALE1", "cmu-slt|en_US|FEMALE1", "pavoque|de|MALE1"]) }
+
+fn renamed(l: Listing, module: str) -> Listing { Listing { module: module.clone(), rows: l.rows.clone() } }
+
+test "only voices that work on this computer are offered" {
+    let rhvoice: Listing = listing("rhvoice", ["Letícia-F123|pt|none"])
+    let (all, hidden) = speechd_voices([espeak_rows(), mary_rows(), rhvoice.clone()], "espeak-ng")
+    assert all.len() == 5 && hidden == 2
+    assert chosen(all, "en", "") == "espeak-ng/English (America)" && chosen(all, "pt", "") == "rhvoice/Letícia-F123"
+    for c in all {
+        if c.voice.name == "Letícia-F123" { assert c.voice.lang == "pt-BR" }
+        if c.voice.name == "Portuguese (Portugal)" { assert c.voice.lang == "pt-PT" }
+    }
+    for name in ["espeak-ng-mbrola-generic", "Espeak-NG", "rhvoice2", "piper", "openai", "voxin", ""] {
+        let (let_in, left_out) = speechd_voices([renamed(rhvoice, name)], name)
+        std.test.assert_eq("module $name", let_in.is_empty() && left_out == 1, true)
+    }
+    assert listing("x", ["a\u{1}|en|none", "|en|none", "nolang"]).rows.is_empty()
+}
+
+// speech-dispatcher answers for a crashed module with another module's voices.
+test "a crashed module's voices aren't offered" {
+    let (all, _) = speechd_voices([renamed(espeak_rows(), "rhvoice"), espeak_rows()], "espeak-ng")
+    assert chosen(all, "en", "") == "espeak-ng/English (America)" && chosen(all, "pt", "") == "espeak-ng/Portuguese (Brazil)"
+    let (unknown, hidden) = speechd_voices([renamed(mary_rows(), "rhvoice"), mary_rows()], "mary-generic")
+    assert unknown.is_empty() && hidden == 2
+    // Asked in two ways, the two lists differ in length.
+    let part: Listing = Listing { module: "espeak-ng", rows: [mary_rows().rows[0].clone()] }
+    let (partly, _) = speechd_voices([part, mary_rows()], "")
+    assert partly.is_empty()
+    let (old, _) = speechd_voices([renamed(espeak_rows(), "espeak"), espeak_rows()], "")
+    assert old.len() == 4
+}
+
+test "speed, volume and text are what each module takes" {
+    let speeds: Vec<u64> = [50, 75, 100, 150, 200]
+    let scales: Vec<(str, Vec<i64>)> = [
+        ("espeak-ng", [-100, -50, 0, 25, 50]), ("rhvoice", [-100, -50, 0, 50, 100]), ("flite", [-50, -17, 0, 58, 88]),
+        ("pico", [-63, -31, 0, 13, 25]), ("festival", [-100, -42, 0, 58, 100]),
+    ]
+    for (module, want) in scales {
+        assert grade_of(module) is .Some(_)
+        for i in 0..5 { std.test.assert_eq("$module at ${speeds[i]}", speechd_rate(module, speeds[i]), want[i]) }
+    }
+    assert speechd_volume(1) == -98 && speechd_volume(50) == 0 && speechd_volume(80) == 60 && speechd_volume(100) == 100
+    assert speechd_rate("rhvoice", 900) == 100 && speechd_volume(0) == -98
+    for (raw, want) in [(".", ".."), ("..", "..."), ("a.b", "a.b"), ("<b>", "<b>")] { std.test.assert_eq(raw, speechd_text("rhvoice", raw), want) }
+    assert !speechd_text("pico", "<speed level='500'>x").contains("<")
+}
+
+test "only a unix socket is spoken to" {
+    assert speechd_socket("unix_socket:/a:b/s", "/run/user/1") == "/a:b/s"
+    let long: str = "unix_socket:/${std.text.join(Vec.filled<str>(200, "a"), "")}"
+    for address in ["", "unix_socket", "unix_socket:", "inet_socket:127.0.0.1:6560", "inet_socket", "/a/s", "unix_socket:@abstract", "unix_socket:rel/s", long] {
+        std.test.assert_eq(address, speechd_socket(address, "/run/user/1"), "/run/user/1/speech-dispatcher/speechd.sock")
+    }
+}
+
+// ---- a pretended speech-dispatcher ----
+
+struct Client {
+    fd: i32
+    io: bfazai.sys.Lines
+    module: str = "espeak-ng"
+    /// The text of a message is coming.
+    data: bool = false
+    text: str = ""
+    messages: u64 = 0
+    /// It hangs up once everything is sent.
+    closing: bool = false
+}
+
+/// Answers as speech-dispatcher 0.12.1 does, from a recording of the real one, and goes wrong in the
+/// ways a test asks for. It makes no sound. It lives in the test's own loop.
+pub struct Fake {
+    listener: i32
+    pub path: str
+    clients: Vec<Client> = []
+    modules: Vec<Listing> = []
+    /// Speaks with the first module's voices.
+    crashed: str = ""
+    /// How long a message lasts, in ms.
+    pub length: u64 = 5
+    /// A command that gets no answer.
+    pub silent: str = ""
+    /// A command, and the last thing the server says.
+    odd: str = ""
+    says: str = ""
+    /// Cancels that come too early to catch the message.
+    slips: u64 = 0
+    /// BEGIN overtakes the answer to the text.
+    early: bool = false
+    /// The message never begins.
+    mute: bool = false
+    /// The client whose message plays, its number, and when it begins and ends; 0 is not at all.
+    pub playing: i32 = -1
+    number: u64 = 0
+    begins: u64 = 0
+    ends: u64 = 0
+    conns: u64 = 0
+    left: u64 = 0
+    commands: Vec<str> = []
+    pub texts: Vec<str> = []
+}
+
+pub fn fake(dir: str) -> Fake needs { bfazai.sys.Sys } fails { bfazai.sys.SysError } {
+    // As every part of bfazai that speaks does.
+    bfazai.sys.ignore_sigpipe()
+    let path: str = "$dir/s"
+    Fake {
+        listener: bfazai.sys.unix_listen(path)?, path,
+        modules: [
+            listing("espeak-ng", ["English (America)|en-US|none", "Portuguese (Brazil)|pt-BR|none"]),
+            listing("mary-generic", ["cmu-slt|en_US|FEMALE1"]),
+            listing("rhvoice", ["Letícia-F123|pt|none"]),
+        ],
+    }
+}
+
+fn Fake.got(f: Fake, command: str) -> u64 {
+    let n: u64 = 0
+    for c in f.commands { if c == command { n += 1 } }
+    n
+}
+
+fn Fake.say(mut f: Fake, i: u64, text: str) needs { bfazai.sys.Sys } {
+    // Every line ends in CR LF, and the last one here gets its LF from `put`.
+    f.clients[i].io.put("${text.replace("\n", "\r\n")}\r")
+    let _ = f.clients[i].io.flush(f.clients[i].fd)
+}
+
+fn Fake.event(mut f: Fake, code: u64, name: str) needs { bfazai.sys.Sys } {
+    for i in 0..f.clients.len() { if f.clients[i].fd == f.playing { f.say(i, "$code-${f.number}\n$code-1\n$code $name") } }
+}
+
+fn Fake.voices(f: Fake, asked: str, line: str) -> str {
+    let module: str = if asked == f.crashed { f.modules[0].module.clone() } else { asked.clone() }
+    let words: Vec<str> = std.text.split_whitespace(line)
+    let out: str = ""
+    for m in f.modules {
+        if m.module != module { continue }
+        for r in m.rows {
+            let fits: bool = module == "rhvoice" || words.len() == 2 || module != "mary-generic" && language(r.lang) == words[2]
+            if !fits { continue }
+            out.push("249-${r.name}\t${r.lang}\t${r.variant}\n")
+            if module == "espeak-ng" && !line.ends_with(" none") { out.push("249-${r.name}+Adam\t${r.lang}\tAdam\n") }
+        }
+    }
+    "${out}249 OK VOICE LIST SENT"
+}
+
+fn Fake.finish(mut f: Fake, code: u64) needs { bfazai.sys.Sys } {
+    if f.playing < 0 { return }
+    f.event(code, if code == 702 { "END" } else { "CANCELED" })
+    f.playing = -1
+}
+
+fn Fake.command(mut f: Fake, i: u64, line: str, now: u64) needs { bfazai.sys.Sys } {
+    f.commands.push(line.clone())
+    if f.silent != "" && line.starts_with(f.silent) { return }
+    if f.odd != "" && line.starts_with(f.odd) {
+        f.clients[i].io.put(f.says)
+        f.clients[i].closing = true
+        return
+    }
+    if line == "GET OUTPUT_MODULE" { f.say(i, "251-espeak-ng\n251 OK GET RETURNED") } else if line == "LIST OUTPUT_MODULES" {
+        let all: str = ""
+        for m in f.modules { all.push("250-${m.module}\n") }
+        f.say(i, "${all}250 OK MODULE LIST SENT")
+    } else if line.starts_with("SET SELF OUTPUT_MODULE ") {
+        f.clients[i].module = line[23..line.len()].clone()
+        f.say(i, "216 OK OUTPUT MODULE SET")
+    } else if line.starts_with("LIST SYNTHESIS_VOICES") { f.say(i, f.voices(f.clients[i].module, line)) } else if line.starts_with("SET ") { f.say(i, "201 OK SET") } else if line == "SPEAK" {
+        f.clients[i].data = true
+        f.clients[i].text = ""
+        f.say(i, "230 OK RECEIVING DATA")
+    } else if line == "CANCEL SELF" {
+        f.say(i, "213 OK CANCELED")
+        if f.slips > 0 {
+            f.slips -= 1
+            f.begins = now + 20 * MS
+        } else if f.clients[i].fd == f.playing { f.finish(703) }
+    } else if line == "QUIT" {
+        f.say(i, "231 HAPPY HACKING")
+        bfazai.sys.close(f.clients[i].fd)
+        f.clients[i].fd = -1
+    } else { f.say(i, "500 ERR INVALID COMMAND") }
+}
+
+fn Fake.speak(mut f: Fake, i: u64, now: u64) needs { bfazai.sys.Sys } {
+    f.texts.push(f.clients[i].text.clone())
+    f.clients[i].messages += 1
+    f.number = f.clients[i].messages
+    f.playing = f.clients[i].fd
+    f.begins = 0
+    f.ends = now + f.length * MS
+    let queued: str = "225-${f.number}\n225 OK MESSAGE QUEUED"
+    if f.mute {
+        f.ends = 0
+        f.say(i, queued)
+    } else if f.early {
+        // Another message's events, too: they must not be taken for this one's.
+        f.say(i, "702-999\n702-1\n702 END\n701-${f.number}\n701-1\n701 BEGIN\n$queued")
+    } else {
+        f.say(i, queued)
+        if f.slips == 0 { f.event(701, "BEGIN") }
+    }
+}
+
+/// Does what is due and answers what came.
+pub fn Fake.serve(mut f: Fake, now: u64) needs { bfazai.sys.Sys } {
+    if f.listener >= 0 {
+        while bfazai.sys.accept(f.listener) is .Some(fd) {
+            f.conns += 1
+            f.clients.push(Client { fd, io: bfazai.sys.lines(65536) })
+        }
+    }
+    for i in 0..f.clients.len() {
+        if f.clients[i].fd < 0 { continue }
+        f.clients[i].io.fill(f.clients[i].fd)
+        while f.clients[i].fd >= 0 && f.clients[i].io.next() is .Some(raw) {
+            let line: str = std.text.from_utf8_lossy(raw).replace("\r", "")
+            if !f.clients[i].data { f.command(i, line, now) } else if line == "." {
+                f.clients[i].data = false
+                f.speak(i, now)
+            } else { f.clients[i].text.push("$line|") }
+        }
+        if f.clients[i].closing && !f.clients[i].io.flush(f.clients[i].fd) { f.clients[i].io.ended = true }
+        if f.clients[i].fd >= 0 && (f.clients[i].io.ended || f.clients[i].closing && !f.clients[i].io.pending()) {
+            bfazai.sys.close(f.clients[i].fd)
+            f.clients[i].fd = -1
+        }
+        if f.clients[i].fd < 0 { f.left += 1 }
+    }
+    f.clients.retain { c => c.fd >= 0 }
+    if f.playing >= 0 && f.begins != 0 && now >= f.begins {
+        f.begins = 0
+        f.event(701, "BEGIN")
+    }
+    if f.playing >= 0 && f.ends != 0 && now >= f.ends { f.finish(702) }
+}
+
+pub fn Fake.close(mut f: Fake) needs { bfazai.sys.Sys } {
+    bfazai.sys.close(f.listener)
+    for c in f.clients { bfazai.sys.close(c.fd) }
+    f.clients.clear()
+    f.listener = -1
+}
+
+fn Fake.engine(f: Fake) -> System { System { socket: f.path.clone(), program: "", runs: true } }
+
+/// Times for servers that never answer.
+fn quick() -> Times { Times { start: 2000 * MS, step: 150 * MS, begin: 150 * MS, confirm: 150 * MS, drain: 200 * MS } }
+
+/// Lets both sides work for a moment.
+fn both(mut s: System, mut f: Fake) needs { bfazai.sys.Sys, std.sys.Host } {
+    let now: u64 = std.sys.Clock.now()
+    s.pump(now)
+    f.serve(now)
+    let fds: Vec<bfazai.sys.PollFd> = []
+    s.watch(mut fds)
+    let _ = bfazai.sys.wait(mut fds, 1)
+}
+
+/// How the line ends, within five seconds.
+fn ending(mut s: System, mut f: Fake) -> End needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5000 * MS
+    while std.sys.Clock.now() < end {
+        both(mut s, mut f)
+        if s.take() is .Some(e) { return e.clone() }
+    }
+    .Failed("the test waited too long")
+}
+
+fn line_of(lang: str, voice: str) -> Utterance { Utterance { text: "x", lang: lang.clone(), voice: voice.clone() } }
+
+fn says(mut s: System, mut f: Fake, u: Utterance) -> End needs { bfazai.sys.Sys, std.sys.Host } {
+    s.speak(u, std.sys.Clock.now())
+    ending(mut s, mut f)
+}
+
+/// Whether the server plays a message within five seconds.
+fn plays(mut s: System, mut f: Fake) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5000 * MS
+    while f.playing < 0 && std.sys.Clock.now() < end { both(mut s, mut f) }
+    // Its news has to arrive.
+    for _ in 0..3 { both(mut s, mut f) }
+    f.playing >= 0
+}
+
+fn settle(mut s: System, mut f: Fake) needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 3000 * MS
+    while !s.leaving.is_empty() && std.sys.Clock.now() < end { both(mut s, mut f) }
+    for _ in 0..3 { both(mut s, mut f) }
+}
+
+fn status_of(mut s: System, mut f: Fake) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    s.check(std.sys.Clock.now())
+    for _ in 0..3000 {
+        if s.checked() is .Some(why) { return why }
+        both(mut s, mut f)
+    }
+    "no answer"
+}
+
+fn all_voices(mut s: System, mut f: Fake) -> Voices needs { bfazai.sys.Sys, std.sys.Host } {
+    s.list(std.sys.Clock.now())
+    for _ in 0..3000 {
+        if s.listed() is .Some(v) { return v }
+        both(mut s, mut f)
+    }
+    Voices { problem: "no answer" }
+}
+
+/// A folder for the socket.
+fn scratch() -> std.r#test.TempDir needs { std.sys.Host } fails { std.sys.IoError } { std.r#test.TempDir.with_prefix("bfazai-ssip")? }
+
+test "it speaks through speech-dispatcher" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        let s: System = f.engine()
+        assert status_of(mut s, mut f) == ""
+        let v: Voices = all_voices(mut s, mut f)
+        assert v.list.len() == 3 && v.hidden == 1 && v.problem == ""
+        f.commands.clear()
+        let before: u64 = f.conns
+        assert says(mut s, mut f, Utterance { text: ".\r\nCANCEL ALL\r\n.\r\n<speak>Olá</speak>", lang: "pt", speed: 200 }) == End.Done
+        assert says(mut s, mut f, line_of("en", "espeak-ng/English (America)")) == End.Done
+        assert f.texts == [".. CANCEL ALL . <speak>Olá</speak>|", "x|"]
+        for c in ["SET SELF SSML_MODE off", "SET SELF SYNTHESIS_VOICE Letícia-F123", "SET SELF RATE 100", "SET SELF VOLUME 60"] { std.test.assert_eq(c, f.got(c) > 0, true) }
+        // The connection is kept between lines, and text never becomes a command.
+        assert f.got("SET SELF SSML_MODE off") == 1 && f.conns == before + 1 && f.got("CANCEL ALL") == 0
+        // The whole list is what fills speech-dispatcher's log: only a module that isn't allowed is asked.
+        assert f.got("LIST SYNTHESIS_VOICES") == 1
+        assert says(mut s, mut f, line_of("de", "")) == End.NoVoice
+        assert says(mut s, mut f, line_of("en", "mary-generic/cmu-slt")) == End.Failed("the voice “cmu-slt” isn't installed")
+        assert says(mut s, mut f, Utterance { text: " \n" }) == End.Done
+        assert f.texts.len() == 2
+        s.rest(std.sys.Clock.now())
+        settle(mut s, mut f)
+        assert s.idle() && f.clients.is_empty()
+        f.close()
+    }
+}
+
+test "a stopped line is silent before that is said" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        for how in ["plain", "early", "slips"] {
+            let t: std.r#test.TempDir = scratch()?
+            let dir: str = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            let f: Fake = fake(dir)?
+            f.length = 60_000
+            f.early = how == "early"
+            let s: System = f.engine()
+            // The second on the same connection.
+            for _ in 0..2 {
+                if how == "slips" { f.slips = 1 }
+                s.speak(line_of("en", ""), std.sys.Clock.now())
+                std.test.assert_eq("$how: plays", plays(mut s, mut f), true)
+                s.stop(std.sys.Clock.now())
+                std.test.assert_eq("$how: stopped", ending(mut s, mut f) == End.Stopped, true)
+                std.test.assert_eq("$how: silent", f.playing, -1)
+            }
+            std.test.assert_eq("$how: connections", f.conns, 1)
+            f.close()
+            s.kill(std.sys.Clock.now())
+        }
+    }
+}
+
+test "silence that comes from the user's own key isn't a failure" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        f.length = 60_000
+        let s: System = f.engine()
+        s.speak(line_of("en", ""), std.sys.Clock.now())
+        assert plays(mut s, mut f)
+        f.finish(703)
+        assert ending(mut s, mut f) == End.Stopped
+        f.close()
+        s.kill(std.sys.Clock.now())
+    }
+}
+
+// speech-dispatcher goes on without its client, so the cancel must reach it even then.
+test "a server that doesn't confirm is given up, but told to cancel" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        f.length = 60_000
+        f.silent = "CANCEL"
+        let s: System = f.engine()
+        for told in [true, false] {
+            s.speak(line_of("en", ""), std.sys.Clock.now())
+            assert plays(mut s, mut f)
+            let before: u64 = f.got("CANCEL SELF")
+            if told { s.stop(std.sys.Clock.now()) }
+            for _ in 0..5 { both(mut s, mut f) }
+            assert s.take() is .None
+            s.kill(std.sys.Clock.now())
+            let e: Option<End> = s.take()
+            assert e == .Some(End.Stopped)
+            settle(mut s, mut f)
+            assert f.got("CANCEL SELF") == before + 1 && s.idle() && f.clients.is_empty()
+            f.playing = -1
+        }
+        f.close()
+    }
+}
+
+test "a line stopped before its text is never sent" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        f.silent = "SPEAK"
+        let s: System = f.engine()
+        s.speak(line_of("en", ""), std.sys.Clock.now())
+        let end: u64 = std.sys.Clock.now() + 5000 * MS
+        while f.got("SPEAK") == 0 && std.sys.Clock.now() < end { both(mut s, mut f) }
+        s.stop(std.sys.Clock.now())
+        assert s.take() == .Some(End.Stopped)
+        f.silent = ""
+        assert says(mut s, mut f, line_of("pt", "")) == End.Done
+        assert f.texts.len() == 1
+        f.close()
+        s.kill(std.sys.Clock.now())
+    }
+}
+
+test "a server that goes wrong is a failure in words" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let long: str = std.text.join(Vec.filled<str>(70_000, "2"), "")
+        let events: str = std.text.join(Vec.filled<str>(5000, "701-9\r\n701 BEGIN\r\n"), "")
+        let rows: str = std.text.join(Vec.filled<str>(20_001, "249-x\ten\tnone\r\n"), "")
+        for (what, odd, answer, want) in [
+            ("silent", "", "", "speech-dispatcher isn't answering"),
+            ("silent text", "", "", "speech-dispatcher didn't play the line"),
+            ("mid-line", "SET SELF RATE", "203 OK RA", "speech-dispatcher went away"),
+            ("mid-block", "LIST OUTPUT", "250-espeak-ng\r", "speech-dispatcher went away"),
+            ("garbage", "SET SELF RATE", "\u{1}\u{2}hello\r", UNREADABLE),
+            ("mixed codes", "LIST OUTPUT", "250-a\r\n249 OK\r", UNREADABLE),
+            ("long line", "SET SELF RATE", long, UNREADABLE),
+            ("endless list", "LIST SYNTHESIS", rows, UNREADABLE),
+            ("endless events", "SPEAK", "230 OK\r\n$events", UNREADABLE),
+            ("refusal", "SET SELF RATE", "303 ERR COULDNT SET RATE\r", "speech-dispatcher refused SET SELF RATE 0: 303 ERR COULDNT SET RATE"),
+            ("no modules", "", "", NO_VOICES),
+        ] {
+            let t: std.r#test.TempDir = scratch()?
+            let dir: str = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            let f: Fake = fake(dir)?
+            f.odd = odd.clone()
+            f.says = answer.clone()
+            if what == "silent" { f.silent = "SET SELF CLIENT" }
+            if what == "silent text" { f.mute = true }
+            if what == "no modules" { f.modules.clear() }
+            let s: System = f.engine()
+            // Only a server that says nothing may run into a time limit.
+            if what.starts_with("silent") { s.times = quick() }
+            std.test.assert_eq("$what: $want", says(mut s, mut f, line_of("en", "")) == End.Failed(want.clone()), true)
+            if what == "silent text" {
+                // A line that fails after its text was sent must not go on by itself.
+                settle(mut s, mut f)
+                assert f.playing < 0 && f.got("CANCEL SELF") == 1
+            }
+            f.close()
+            s.kill(std.sys.Clock.now())
+        }
+    }
+}
+
+test "another module never speaks for a crashed one" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        let s: System = f.engine()
+        assert says(mut s, mut f, line_of("pt", "")) == End.Done
+        f.crashed = "rhvoice"
+        assert says(mut s, mut f, line_of("pt", "rhvoice/Letícia-F123")) is .Failed(_)
+        assert f.texts.len() == 1
+        assert all_voices(mut s, mut f).list.len() == 2
+        f.close()
+        s.kill(std.sys.Clock.now())
+    }
+}
+
+test "a speech-dispatcher that ended meanwhile is connected to again" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        let s: System = f.engine()
+        assert says(mut s, mut f, line_of("en", "")) == End.Done
+        for i in 0..f.clients.len() {
+            bfazai.sys.close(f.clients[i].fd)
+            f.clients[i].fd = -1
+        }
+        assert says(mut s, mut f, line_of("en", "")) == End.Done
+        assert f.conns == 2 && f.texts.len() == 2
+        f.close()
+        s.kill(std.sys.Clock.now())
+    }
+}
+
+test "speech-dispatcher is started for a line, never to look" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let f: Fake = fake(dir)?
+        let s: System = f.engine()
+        // Nobody listens there yet, but it is installed. It ends once it listens, as the real one does.
+        s.socket = "$dir/later"
+        s.runs = false
+        s.program = put_program(dir, "speech-dispatcher", "#!/bin/sh\nprintf '%s\\n' \"$$@\" >> \"$dir/args\"\nln \"$dir/s\" \"$dir/later\"\n")?
+        assert status_of(mut s, mut f) == "" && !std.sys.Fs.exists("$dir/args")?
+        assert says(mut s, mut f, line_of("en", "")) == End.Done
+        assert std.sys.Fs.read_text("$dir/args")? == "--spawn\n--communication-method\nunix_socket\n--socket-path\n$dir/later\n"
+        s.kill(std.sys.Clock.now())
+        // Not installed, and no socket either.
+        std.sys.Fs.remove("$dir/later")?
+        s.program = ""
+        assert status_of(mut s, mut f) == NO_SPEECHD
+        assert says(mut s, mut f, line_of("en", "")) == End.Failed(NO_SPEECHD.clone())
+        assert all_voices(mut s, mut f).problem == NO_SPEECHD
+        f.close()
+    }
+}

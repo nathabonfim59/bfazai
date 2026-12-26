@@ -1,0 +1,81 @@
+namespace bfazai.speech
+
+fn words(args: Vec<str>) -> str {
+    try {
+        let (text, wav) = test_words(args)?
+        "$text > $wav"
+    } catch { bfazai.Fail { msg } => msg.split("\n")[0].clone() }
+}
+
+test "the test command takes its flag before or after the text" {
+    assert words(["Hello", "there"]) == "Hello there > "
+    assert words(["--wav", "a.wav", "Hello"]) == "Hello > a.wav" && words(["Hello", "--wav=b.wav"]) == "Hello > b.wav"
+    assert words(["Hello", "--wav"]) == "voice test: --wav needs a file"
+    assert words(["--loud", "Hello"]) == "voice test: unknown option \"--loud\""
+    assert words([]).starts_with("usage: bfazai voice")
+}
+
+test "voices are listed, and the hidden ones counted" {
+    let v: Voices = Voices { list: [Voice { id: "rhvoice/Letícia", name: "Letícia", lang: "pt-BR" }], hidden: 2 }
+    assert voice_lines(v) == "  pt-BR   Letícia                        rhvoice/Letícia\n  2 voices aren't listed because bfazai can't tell that they work offline\n"
+    assert voice_lines(Voices {}) == "  none\n"
+    assert voices_json(v, "here") == r#"{"problem":"","hidden":2,"model":"here","voices":[{"id":"rhvoice/Letícia","name":"Letícia","lang":"pt-BR"}]}"#
+}
+
+test "the download tells how far it is, and a stop ends it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let m: Model = web_model(dir)?
+        provide { std.sys.Stdio.Capture } {
+            download(m, -1, true)?
+            assert std.sys.Stdio.Capture.stdout_text()? == "0 39\n7 39\n39 39\n"
+            std.sys.Stdio.Capture.clear_stdout()
+            m.remove()?
+            download(m, -1, false)?
+            let said: str = std.sys.Stdio.Capture.stdout_text()?
+            assert said == "Downloading Phonon 31M: 0 MB from huggingface.co, Apache 2.0 licence\n    0%\n   10%\n  100%\nThe voice model is ready in ${m.dir}\n"
+            m.remove()?
+            // What the window does: it closes the input.
+            let (ours, theirs) = bfazai.sys.socket_pair()?
+            bfazai.sys.close(theirs)
+            let why: str = try { download(m, ours, true)?; "" } catch { bfazai.Fail { msg } => msg, std.sys.IoError { .. } => "?" }
+            bfazai.sys.close(ours)
+            assert why == "the download was cancelled" && names_in(m.dir) == ""
+        }
+    }
+}
+
+test "a line is said to its end, or until it is stopped" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        for (mode, want) in [("ok", ""), ("crash", CRASHED), ("long", "stopped"), ("deaf", "stopped")] {
+            let t: std.r#test.TempDir = scratch()?
+            let dir: str = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            let e: Engine = Engine { kind: .Local, local: try_local(dir, mode)?, system: system() }
+            let (ours, theirs) = bfazai.sys.socket_pair()?
+            if want == "stopped" { bfazai.sys.close(theirs) }
+            std.test.assert_eq(mode, say_all(mut e, hello(), ours), want)
+            finish(mut e)
+            std.test.assert_eq("$mode: gone", e.idle(), true)
+            if want != "stopped" { bfazai.sys.close(theirs) }
+            bfazai.sys.close(ours)
+        }
+    }
+}
+
+test "doctor says what is wrong without starting anything" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Env.Overlay(alone(dir)?) } {
+            assert problem(bfazai.config.Settings { speak_engine: "system" }) == ""
+            assert problem(bfazai.config.Settings { speak_steps: true }) == NOT_CHOSEN
+            assert problem(spoken_settings()) == "Speech is off for now: speech-dispatcher isn't installed. Choose another in Settings"
+            let local_one: str = problem(bfazai.config.Settings { speak_replies: true, speak_engine: "local" })
+            assert local_one.starts_with("Speech is off for now: the ") && names_in(dir) == ""
+        }
+    }
+}

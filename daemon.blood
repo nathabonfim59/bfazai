@@ -53,6 +53,10 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
             }
         },
         "ctl.status" => result = b.status(),
+        "ctl.voice" => match try { try_voice(mut b, text(r.params, "Op"), text(r.params, "Lang"))? } {
+            .Ok(s) => result = "{\"trial\":${std.json.encode(s)}}",
+            .Err(e) => error = e.msg.clone(),
+        },
         "tools.list" => result = b.tool_list(),
         "tools.call" => {
             let args: std.json.Value = if r.params.get_view("arguments") is .Some(a) { a.to_owned() } else { .Null }
@@ -101,6 +105,18 @@ fn yolo(mut b: bfazai.brain.Brain, mode: str) -> str needs { bfazai.sys.Sys, std
     // Off never means fewer questions than before.
     b.set_approvals(if on { .Yolo } else if b.settings.approvals == .Everything { .Everything } else { .Consequential })?
     b.settings.approvals.name()
+}
+
+/// Tries a voice for the window, stops that, or tells how it goes.
+fn try_voice(mut b: bfazai.brain.Brain, op: str, lang: str) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+    let now: u64 = std.sys.Clock.now()
+    match op {
+        "start" => b.aloud.attempt(b.settings, lang, now)?,
+        "stop" => b.aloud.stop_trial(now),
+        "ask" => {},
+        _ => fail bad("ctl.voice: op must be start, stop or ask, not ${bfazai.quote(op)}"),
+    }
+    b.aloud.trying(now)
 }
 
 fn choose(mut b: bfazai.brain.Brain, a: bfazai.tray.Action) needs { bfazai.sys.Sys, std.sys.Host } {

@@ -1,0 +1,51 @@
+namespace bfazai.speech
+
+fn candidate(id: str, name: str, lang: str, grade: u64) -> Candidate { Candidate { voice: Voice { id: id.clone(), name: name.clone(), lang: lang.clone() }, grade } }
+
+/// The id of the voice that is chosen, or why there is none.
+fn chosen(all: Vec<Candidate>, lang: str, id: str) -> str {
+    match choose(all, Utterance { text: "x", lang: lang.clone(), voice: id.clone() }, "none") {
+        .Ok(v) => v.id.clone(),
+        .Err(e) => match e {
+            .NoVoice => "no voice",
+            .Failed(why) => why.clone(),
+            _ => "?",
+        },
+    }
+}
+
+test "text becomes one line of words" {
+    for (raw, want) in [
+        ("Clicking “Send”", "Clicking “Send”"),
+        ("a\r\n.\r\nCANCEL ALL", "a . CANCEL ALL"),
+        ("a\u{0}b\u{1b}[31mc\u{7f}", "a b [31mc"),
+        ("  a \t\u{2028}\u{85} b  ", "a b"),
+        ("a\u{202e}b\u{200b}c\u{feff}", "abc"),
+        ("\u{fffd}a", "a"),
+        ("[[slnc 9000]] hi", "[ [slnc 9000]] hi"),
+        ("[[[x", "[ [ [x"),
+        ("\r\n", ""),
+        ("Olá, você", "Olá, você"),
+    ] { std.test.assert_eq(bfazai.quote(raw), plain_text(raw), want) }
+    assert plain_text(std.text.join(Vec.filled<str>(2100, "ab "), "")).len() <= MAX_SYSTEM_TEXT
+}
+
+test "language tags are written the usual way" {
+    for (raw, want) in [("en_GB", "en-GB"), ("pt-br", "pt-BR"), ("EN", "en"), ("en-GB-X-RP", "en-GB-x-rp"), ("en-GB-SCOTLAND", "en-GB-scotland"), ("en-SHAW", "en-Shaw"), ("en-029", "en-029"), ("", "")] {
+        std.test.assert_eq(raw, bcp47(raw), want)
+    }
+}
+
+test "the best voice of a language is chosen, never another than the named one" {
+    let all: Vec<Candidate> = [
+        candidate("gb", "A", "en-GB", 0), candidate("us", "B", "en-US", 0), candidate("us-poor", "A", "en-US", 2),
+        candidate("pt-fine", "A", "pt-PT", 0), candidate("br-poor", "B", "pt-BR", 2),
+    ]
+    for (lang, id, want) in [
+        ("en", "", "us"), ("pt", "", "br-poor"), ("pt-BR", "", "br-poor"), ("en", "gb", "gb"), ("en", "pt-fine", "pt-fine"), ("de", "", "no voice"),
+        ("en", "rhvoice/Letícia", "the voice “Letícia” isn't installed"), ("en", "x\ny", "the voice “x y” isn't installed"),
+    ] { std.test.assert_eq("$lang $id", chosen(all, lang, id), want) }
+    assert chosen([], "en", "") == "none"
+    all.push(candidate("gb", "A", "en-GB", 0))
+    assert std.text.join(listed(all).map { v => v.id.clone() }, " ") == "us gb us-poor br-poor pt-fine"
+}

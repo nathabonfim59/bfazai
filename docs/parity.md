@@ -53,11 +53,13 @@ What doesn't exist there, from the unresolved symbols:
 | Browser, ttb, gallery, canvas, automations, notes | no | no | no | S once the rest is there: they are Lua | plugins 3,808 |
 | HTML pages (off by default) | no | no | no | L | webview 3,598 |
 | **Speech** (off by default) | | | | | |
-| What is said, and when | no | no | no | S | speech 1,330 |
-| The system's voice | no | no | no | M | system 1,980 |
-| The local voice | no | no | no | M | local 1,064, and `fazai-voice` in Rust |
+| What is said, and when | yes | no | no | S | speech 1,330 |
+| The system's voice | yes | no | no | M | system 1,980 |
+| The local voice | yes, with `fazai-voice` installed | no | no | S | local 1,064, and `fazai-voice` in Rust |
 
-`speak_replies` and `allow_html` are read from the settings and do nothing yet.
+`allow_html` is read from the settings and does nothing yet.
+
+Speech is in `speech/`. Only `ssip.blood` and `speechd.blood` know Linux's system voice; another system brings its own `System` with the same functions (SAPI on Windows, AVSpeechSynthesizer on macOS). Both engines were tested against stand-ins only: no real voice was heard from bfazai yet. bfazai's package doesn't install `fazai-voice` yet.
 
 ## Decided
 
@@ -65,7 +67,7 @@ What doesn't exist there, from the unresolved symbols:
 - **Pictures, zip.** From `pkg/image`, `pkg/svg` and `pkg/zip`.
 - **https for plugins.** `pkg/tls` says it isn't for production. `curl` is used for OpenCode's model list already.
 - **HTML pages on Linux** need WebKitGTK, a C library with GTK. It would have to stay in a process of its own, loaded only when pages are on. Windows has WebView2 and macOS WebKit. Not tried yet on any of them.
-- **The local voice** is a Rust program that fazai starts. bfazai can start the same one.
+- **The local voice** is a Rust program that fazai starts. bfazai starts the same one.
 
 ## Order
 

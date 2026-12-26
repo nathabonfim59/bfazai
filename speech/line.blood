@@ -1,0 +1,317 @@
+/// Reading aloud: what is said about each thing that happens, and what is left out. The rules here
+/// (`line`, `reply`, `pace`, `speaker`) name no system call; the engines behind them do. Everything
+/// stays on this computer: no engine may send text anywhere.
+namespace bfazai.speech
+
+/// How a line takes its turn (see `Pace`).
+@derive(Copy, Eq)
+pub enum Sort {
+    Nothing
+    /// What bfazai is doing; stale soon after the step ended.
+    Step
+    /// "Looking at the screen", worth hearing once per turn.
+    Look
+    /// A question to the user: at once, ahead of everything.
+    Urgent
+    /// The end of a turn: the answer, or that it failed.
+    Reply
+}
+
+/// One thing to say.
+@derive(Eq)
+pub struct Line {
+    pub sort: Sort = .Nothing
+    pub text: str = ""
+    /// "en" or "pt".
+    pub lang: str = "en"
+    /// The step or approval it is about.
+    pub id: str = ""
+}
+
+/// Characters of a quoted name; a longer one is dropped.
+const MAX_NAME: u64 = 40
+/// Characters of a title that isn't one of bfazai's own.
+const MAX_TITLE: u64 = 60
+const LOOK: str = "Looking at the screen"
+
+/// How a built-in tool's title is spoken.
+@derive(Copy, Eq)
+enum Rule {
+    /// Not one of the built-in tools.
+    Unknown
+    /// Repeats between almost every action.
+    Silent
+    /// Only the plain "Looking at the screen", once per turn.
+    Look
+    /// The title, cleaned.
+    Title
+    /// The title without its quoted part, which may hold what is typed.
+    Bare
+    /// The title, without a key that types a character.
+    Keys
+    /// Always "Typing".
+    Typing
+    /// Always "Running a command".
+    Command
+}
+
+/// Decides for every built-in tool. A test compares it with the tools there are, so a new one can't be
+/// spoken before someone decides here what it says.
+fn rule(tool: str) -> Rule {
+    match tool {
+        "screenshot" => .Look,
+        "type_text" => .Typing,
+        "press_keys" => .Keys,
+        "set_text" => .Bare,
+        "browser_fill" => .Bare,
+        "run_command" => .Command,
+        _ => {
+            if ["click", "double_click", "right_click", "drag", "scroll", "focus_window", "click_element", "launch_app", "open_url", "open_file", "clipboard_get", "clipboard_set", "annotate", "browser_activate", "browser_open", "browser_close", "browser_navigate", "browser_click", "browser_select", "browser_press", "browser_scroll"].any({ n => n == tool }) { return .Title }
+            if ["move", "windows", "elements", "clear_annotations", "wait", "browser_tabs", "browser_snapshot", "browser_text", "browser_screenshot", "browser_wait"].any({ n => n == tool }) { return .Silent }
+            .Unknown
+        },
+    }
+}
+
+/// The questions bfazai itself asks. Any other title is left out: it could hold what the step is about
+/// to do, which stays on the screen.
+const QUESTIONS: [str; 4] = ["Allow this for good?", "Allow this action?", "Run this command?", "Allow this step?"]
+
+/// The patterns of what is left out, made once.
+pub struct Filter {
+    /// " at (640, 82)" and " from (1, 2) to (3, 4)": noise when heard.
+    places: Vec<regex.Matcher>
+    /// A value next to the name of a secret: "password: hunter2", "a senha é hunter2".
+    secret: Vec<regex.Matcher>
+    /// A card or phone number.
+    digits: Vec<regex.Matcher>
+    date: Vec<regex.Matcher>
+    image: Vec<regex.Matcher>
+    link: Vec<regex.Matcher>
+    code: Vec<regex.Matcher>
+    emphasis: Vec<regex.Matcher>
+    item: Vec<regex.Matcher>
+}
+
+/// One pattern. All of them are fixed, and a test makes each; one that couldn't be made would match
+/// nothing, so `Filter.whole` keeps everything silent then.
+fn pattern(p: str) -> Vec<regex.Matcher> { try { [regex.Matcher.compile(p, regex.CompileOptions {})?] } catch { regex.Refused { .. } => [] } }
+
+pub fn filter() -> Filter {
+    Filter {
+        places: pattern(r" (?:at|from|to) \([^()]*\)"),
+        secret: pattern(r#"(?i)\b(?:(?:pass(?:word|phrase|code)?|pwd|senha|token|secret|segredo|key|chave|pin|code|código)["']?\s*[:=]|(?:password|passphrase|passcode|senha|token|pin)\s+(?:is|é))\s*\S+"#),
+        digits: pattern(r"\b[0-9]{3,4}(?:[ -][0-9]{3,4}){2,}\b"),
+        date: pattern(r"^[0-9]{1,4}[/.-][0-9]{1,2}[/.-][0-9]{1,4}[.,;:!?]*$"),
+        image: pattern(r"!\[[^\]]*\]\([^)]*\)"),
+        link: pattern(r"\[([^\]]*)\]\([^)]*\)"),
+        code: pattern(r"`+[^`]*`+"),
+        emphasis: pattern(r"\*+|~~|__|\b_|_\b"),
+        item: pattern(r"^(?:[-*+•]|[0-9]+[.)])\s"),
+    }
+}
+
+/// Whether every pattern is there. Without one nothing may be said.
+fn Filter.whole(f: Filter) -> bool { f.places.len() + f.secret.len() + f.digits.len() + f.date.len() + f.image.len() + f.link.len() + f.code.len() + f.emphasis.len() + f.item.len() == 9 }
+
+fn found(m: Vec<regex.Matcher>, s: str) -> bool { m.any({ x => x.is_match_bytes_at(s, 0) }) }
+
+/// `s` without what the pattern matches; with `inner`, its first group stays.
+fn without(m: Vec<regex.Matcher>, s: str, inner: bool) -> str {
+    if m.is_empty() { return "" }
+    let out: str = ""
+    let at: u64 = 0
+    while at < s.len() && m[0].captures_at(s, at) is .Some(c) {
+        let .Some(whole) = c.get(0) else { break }
+        // Nothing here matches an empty text.
+        if whole.hi <= whole.lo { break }
+        out.push(s[at..whole.lo])
+        if inner && c.get(1) is .Some(g) { out.push(s[g.lo..g.hi]) }
+        at = whole.hi
+    }
+    out.push(s[at..s.len()])
+    out
+}
+
+fn is_digit(c: std.text.Char) -> bool { if c < 128 { c >= '0' && c <= '9' } else { std.text.is_alphanumeric(c) && !std.text.is_alphabetic(c) } }
+
+/// What a step's start says. It begins with the title, the capsule's own words, and only removes from
+/// them. Details, risks and error texts are never read: they hold commands, typed text and paths.
+pub fn Filter.step(f: Filter, s: bfazai.Step) -> Line {
+    if !f.whole() { return Line {} }
+    let l: Line = Line { sort: .Step, id: s.id.clone() }
+    match rule(s.tool) {
+        .Unknown => l.text = shorten(f.title(s.title, true), MAX_TITLE),
+        .Silent => {},
+        .Look => if s.title == LOOK {
+            l.sort = .Look
+            l.text = LOOK.clone()
+        },
+        .Title => l.text = f.title(s.title, true),
+        .Bare => l.text = f.title(s.title, false),
+        .Keys => l.text = keys_title(s.title),
+        .Typing => l.text = "Typing",
+        .Command => l.text = "Running a command",
+    }
+    if l.text == "" { Line {} } else { l }
+}
+
+/// An approval is one of the fixed questions, never what will happen.
+pub fn question(a: bfazai.Approval) -> Line {
+    let text: str = "I need your answer."
+    if QUESTIONS.any({ q => q == a.title }) { text = "$text ${a.title}" }
+    Line { sort: .Urgent, text, id: a.id.clone() }
+}
+
+pub fn failure() -> Line { Line { sort: .Reply, text: "Something went wrong" } }
+
+/// Takes out of a title what shouldn't be heard. `names` keeps a quoted name when it is harmless;
+/// without it the quoted part always goes.
+fn Filter.title(f: Filter, title: str, names: bool) -> str {
+    let s: str = plain(title)
+    let open: u64 = s.find("“") catch { NotFound { .. } => return f.words(s) }
+    // From the first quote to the last, because a name can hold quotes of its own. Without a closing
+    // one, everything after the opening one is the name.
+    let from: u64 = open + "“".len()
+    let end: u64 = std.text.rfind(s, "”") catch { NotFound { .. } => 0 }
+    let name: str = if end >= from { s[from..end].clone() } else { s[from..s.len()].clone() }
+    let after: str = if end >= from { f.words(s[end + "”".len()..s.len()]) } else { "" }
+    let before: str = f.words(s[0..open])
+    name = if names { f.name(name) } else { "" }
+    if name == "" {
+        // A preposition whose object was dropped.
+        for w in ["in", "on", "at", "to", "from", "of", "with"] {
+            if before.ends_with(" $w") {
+                before = before[0..before.len() - w.len() - 1].clone()
+                break
+            }
+        }
+    }
+    let out: str = ""
+    for p in [before, name, after] {
+        if p == "" { continue }
+        if out != "" { out.push(" ") }
+        out.push(p)
+    }
+    out
+}
+
+/// A quoted name as it is spoken, or "" when it must not be.
+fn Filter.name(f: Filter, name: str) -> str {
+    let s: str = name.trim()
+    if s.starts_with("tab ") && only_digits(s[4..s.len()]) { return "tab" }
+    if s == "" || (s.starts_with("@e") && only_digits(s[2..s.len()])) || std.text.char_count(s) > MAX_NAME || f.private(s) { return "" }
+    "“$s”"
+}
+
+fn only_digits(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_digit(s.byte(i)) { return false } }
+    s != ""
+}
+
+fn ends_sentence(s: str) -> bool { s.ends_with(".") || s.ends_with("!") || s.ends_with("?") }
+
+/// Drops the words that look private. It cleans what is outside the quotes of a title, which is
+/// bfazai's own wording except for a host name, an accessibility action's name and a plugin's whole
+/// title, and the sentences of an answer.
+fn Filter.words(f: Filter, text: str) -> str {
+    let s: str = without(f.digits, without(f.secret, without(f.places, text, false), false), false)
+    let kept: Vec<str> = []
+    for w in std.text.split_whitespace(s) {
+        if !f.private(w) || found(f.date, w) {
+            kept.push(w.clone())
+            continue
+        }
+        // The end of a sentence stays, or the next one would run into it.
+        let n: u64 = kept.len()
+        if n > 0 && ends_sentence(w) && !ends_sentence(kept[n - 1]) { kept[n - 1].push(w[w.len() - 1..w.len()]) }
+    }
+    std.text.join(kept, " ")
+}
+
+/// A `press_keys` title, "Pressing ctrl+c". A key that types a character is dropped unless a modifier
+/// turns the chord into a shortcut: a password can be typed key by key.
+fn keys_title(title: str) -> str {
+    let verb: str = "Pressing"
+    let s: str = plain(title)
+    if !s.starts_with("$verb ") { return verb }
+    let types: bool = false
+    let chord: str = s[verb.len() + 1..s.len()].clone()
+    for k in chord.split("+") {
+        if k == "ctrl" || k == "alt" || k == "super" { return s }
+        if std.text.char_count(k) <= 1 { types = true }
+    }
+    if types { verb } else { s }
+}
+
+/// `s` as one line of printable text.
+fn plain(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if std.text.is_whitespace(c) {
+            out.push(" ")
+            continue
+        }
+        let v: u32 = c
+        // An ellipsis, the sign for Enter, what isn't text, and private use.
+        if v == 0x2026 || v == 0x23ce || v == 0xfffd || (v >= 0xe000 && v <= 0xf8ff) || v >= 0xf0000 || bfazai.visible.hidden(v) { continue }
+        std.text.push_char(mut out, c)
+    }
+    std.text.join(std.text.split_whitespace(out), " ")
+}
+
+/// Cuts `s` to at most `n` characters, at a word when it can.
+fn shorten(s: str, n: u64) -> str {
+    if std.text.char_count(s) <= n { return s.clone() }
+    let at: u64 = 0
+    for _ in 0..n { at += std.text.decode_char(s, at).len }
+    let cut: str = s[0..at].clone()
+    let space: u64 = std.text.rfind(cut, " ") catch { NotFound { .. } => 0 }
+    if s.byte(at) != ' ' && space > 0 { cut = cut[0..space].clone() }
+    cut = cut.trim()
+    while cut.ends_with(",") || cut.ends_with(";") || cut.ends_with(":") || cut.ends_with("-") { cut = cut[0..cut.len() - 1].clone() }
+    cut
+}
+
+/// Whether `s` looks like something nobody should hear: an email address, a web address or path, a long
+/// number, or a password, key or other long run of letters and digits. It errs on the side of silence,
+/// since the title is on the screen anyway.
+fn Filter.private(f: Filter, s: str) -> bool {
+    if s.contains("@") || s.contains("://") || std.text.ascii_lower_str(s).starts_with("www.") || found(f.secret, s) { return true }
+    if s.starts_with("/") || s.starts_with("~/") || s.contains(":\\") || std.text.count(s, "/") > 1 { return true }
+    let digits: u64 = 0
+    let run: Run = Run {}
+    for c in s.chars() {
+        let d: bool = is_digit(c)
+        if d { digits += 1 }
+        if d || std.text.is_alphanumeric(c) {
+            if run.n > 0 && d != run.digit { run.changes += 1 }
+            run.digit = d
+            run.n += 1
+            if d { run.digits += 1 }
+            continue
+        }
+        if run.private() { return true }
+        run = Run {}
+    }
+    // More than seven digits are a card, a phone or an id; also in groups.
+    digits > 7 || run.private()
+}
+
+/// A run of letters and digits.
+@derive(Copy)
+struct Run {
+    n: u64 = 0
+    digits: u64 = 0
+    /// How often a letter follows a digit or the other way around.
+    changes: u64 = 0
+    /// The last one was a digit.
+    digit: bool = false
+}
+
+/// "Windows11" and "H264" are names; "Fy4x9Kq2" isn't, and neither is a code of six digits.
+fn Run.private(r: Run) -> bool {
+    if r.digits == r.n { return r.n >= 6 }
+    if r.digits == 0 { return r.n > 30 }
+    r.n >= 16 || r.n >= 6 && r.changes >= 2
+}
