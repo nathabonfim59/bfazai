@@ -41,6 +41,17 @@ pub struct Output {
     pointer: u32 = 0
 }
 
+/// A window as wlr-foreign-toplevel tells of it. What was said counts once `done` comes.
+struct Toplevel {
+    obj: u32
+    title: str = ""
+    app: str = ""
+    outputs: Vec<u32> = []
+    active: bool = false
+    /// None before the first `done`.
+    seen: Option<bfazai.windows.Window> = .None
+}
+
 /// Pixels as R, G, B, A bytes, rows packed.
 pub struct Image {
     pub w: u64
@@ -87,6 +98,12 @@ pub struct Desk {
     im_unavailable: bool = false
     im_until: u64 = 0
     pub cursor: Option<bfazai.Point> = .None
+    /// Asks for the windows, where nothing else tells of them.
+    pub wants_windows: bool = false
+    toplevels: u32 = 0
+    tops: Vec<Toplevel> = []
+    /// Which connection this is: object numbers start again on the next.
+    round: u64 = 0
 }
 
 /// A desk with no connection yet; `ready` makes one.
@@ -101,6 +118,8 @@ fn drop_session(mut d: Desk) needs { bfazai.sys.Sys } {
     let cursor: Option<bfazai.Point> = d.cursor
     let fresh: Desk = closed(d.global_pointer)
     fresh.cursor = cursor
+    fresh.wants_windows = d.wants_windows
+    fresh.round = d.round + 1
     fresh.held_buttons = d.held_buttons.clone()
     for b in d.let_go { if !fresh.held_buttons.contains(b) { fresh.held_buttons.push(b) } }
     d = move fresh
@@ -146,6 +165,7 @@ fn on_global(mut d: Desk, mut m: bfazai.wl.Msg) {
         },
         "zwp_virtual_keyboard_manager_v1" => if d.vk_manager == 0 { d.vk_manager = bind(mut d, name, iface, 1) },
         "zwp_input_method_manager_v2" => if d.im_manager == 0 { d.im_manager = bind(mut d, name, iface, 1) },
+        "zwlr_foreign_toplevel_manager_v1" => if d.wants_windows && d.toplevels == 0 { d.toplevels = bind(mut d, name, iface, 1) },
         "wl_output" => {
             let obj: u32 = bind(mut d, name, iface, std.num.min(version, 4))
             d.outputs.push(Output { global: name, obj })
@@ -246,12 +266,80 @@ fn handle(mut d: Desk, mut m: bfazai.wl.Msg) {
         }
         return
     }
+    if d.toplevels != 0 && m.obj == d.toplevels {
+        if m.op == 0 { d.tops.push(Toplevel { obj: m.u32() }) } else { d.toplevels = 0 }
+        return
+    }
+    for i in 0..d.tops.len() {
+        if m.obj != d.tops[i].obj { continue }
+        if m.op == 6 {
+            d.conn.send(m.obj, 7, bfazai.wl.args())
+            d.tops.retain { t => t.obj != m.obj }
+        } else { d.tops[i].event(mut m, d.outputs, d.round) }
+        return
+    }
     for i in 0..d.outputs.len() {
         if m.obj == d.outputs[i].obj || m.obj == d.outputs[i].xdg {
             on_output(mut d.outputs[i], mut m)
             settle(mut d.outputs[i])
             return
         }
+    }
+}
+
+// ---- windows ----
+
+fn Toplevel.event(mut t: Toplevel, mut m: bfazai.wl.Msg, outputs: Vec<Output>, round: u64) {
+    match m.op {
+        0 => t.title = m.text(),
+        1 => t.app = m.text(),
+        2 => t.outputs.push(m.u32()),
+        3 => {
+            let gone: u32 = m.u32()
+            t.outputs.retain { o => o != gone }
+        },
+        4 => {
+            t.active = false
+            for _ in 0..m.u32() / 4 { if m.u32() == 2 { t.active = true } }
+        },
+        5 => {
+            let on: str = ""
+            for o in outputs { if on == "" && t.outputs.contains(o.obj) { on = o.name.clone() } }
+            t.seen = .Some(bfazai.windows.Window { id: "window:$round-${t.obj}", app: t.app.clone(), title: t.title.clone(), output: on, focused: t.active })
+        },
+        _ => {},
+    }
+}
+
+/// The windows the compositor told of. `ready` makes them current.
+pub fn Desk.windows(d: Desk) -> Vec<bfazai.windows.Window> {
+    let out: Vec<bfazai.windows.Window> = []
+    for t in d.tops { if t.seen is .Some(w) { out.push(w.clone()) } }
+    out
+}
+
+/// Whether the compositor tells of its windows.
+pub fn Desk.knows_windows(d: Desk) -> bool { d.toplevels != 0 }
+
+fn Desk.toplevel(d: Desk, id: str) -> Option<u32> {
+    for t in d.tops { if t.seen is .Some(w) && w.id == id { return .Some(t.obj) } }
+    .None
+}
+
+/// Asks for a window to be brought to the front and focused.
+pub fn Desk.activate(mut d: Desk, id: str) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    let .Some(obj) = d.toplevel(id) else { fail bfazai.Fail { msg: "window $id is gone" } }
+    d.conn.send(obj, 4, bfazai.wl.args().u32(d.seat))
+    d.conn.flush()?
+}
+
+/// Reads what came in, so that a chatty window can't fill the socket between two actions.
+fn Desk.drain(mut d: Desk) needs { bfazai.sys.Sys } {
+    if d.toplevels == 0 || d.conn.dead != "" { return }
+    let _ = d.conn.fill(0)
+    while d.conn.next() is .Some(m) {
+        let e: bfazai.wl.Msg = m.clone()
+        handle(mut d, mut e)
     }
 }
 
@@ -453,6 +541,7 @@ pub fn Desk.arm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env 
 
 /// Gives the input method back once it was not used for a while, so an IME can start.
 pub fn Desk.idle(mut d: Desk, now: u64) needs { bfazai.sys.Sys } {
+    d.drain()
     if d.im == 0 || now < d.im_until || d.conn.dead != "" { return }
     d.conn.send(d.im, 6, bfazai.wl.args())
     d.im = 0

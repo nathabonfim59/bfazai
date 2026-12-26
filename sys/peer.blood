@@ -1,0 +1,12 @@
+namespace bfazai.sys
+
+/// The process that listens on a unix socket, or 0 when nobody does or it can't be told.
+pub fn listener_pid(path: str) -> i32 needs { Sys } {
+    let fd: i32 = unix_connect(path) catch { SysError { .. } => return 0 }
+    let cred: Vec<u32> = [0, 0, 0]
+    let len: IntOut = IntOut { value: 12 }
+    let rc: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, mut cred.items.slice_mut(0, 3), mut len) catch { std.os.Errno { .. } => -1 }
+    close(fd)
+    // systemd made the socket for a compositor it starts.
+    if rc == 0 && len.value == 12 && cred[0] > 1 { cred[0].to_i32() } else { 0 }
+}

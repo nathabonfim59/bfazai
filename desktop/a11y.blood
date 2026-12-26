@@ -440,9 +440,9 @@ fn choose(wins: Vec<Node>, title: str) -> Option<u64> {
 
 /// The window's place on the desktop, only when it is certain which window it is and that the
 /// application's coordinates start at its corner.
-fn origin_of(all: Vec<bfazai.niri.Window>, pid: i64, root: Node, showing: u64) -> Option<bfazai.Rect> {
-    let own: Vec<bfazai.niri.Window> = all.filter { x => x.pid == pid }
-    let same: Vec<bfazai.niri.Window> = own.filter { x => root.name != "" && clean(x.title, TEXT_LIMIT) == root.name }
+fn origin_of(all: Vec<bfazai.windows.Window>, pid: i64, root: Node, showing: u64) -> Option<bfazai.Rect> {
+    let own: Vec<bfazai.windows.Window> = all.filter { x => x.pid == pid }
+    let same: Vec<bfazai.windows.Window> = own.filter { x => root.name != "" && clean(x.title, TEXT_LIMIT) == root.name }
     if same.is_empty() && own.len() == 1 && showing == 1 { same = own }
     if same.len() != 1 || root.extent.len() != 4 { return .None }
     let .Some(r) = same[0].bounds else { return .None }
@@ -470,9 +470,10 @@ fn flag(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { 
 fn snapshot(mut w: Walk, q: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail, bfazai.bus.Trouble } {
     let pid: i64 = number(q, "pid")
     let title: str = ""
-    let all: Vec<bfazai.niri.Window> = bfazai.niri.windows() catch { bfazai.Fail { .. } => [] }
-    let front: Option<bfazai.niri.Window> = all.find { x => x.focused }
-    if pid == 0 && bfazai.niri.available() {
+    let session: bfazai.windows.Session = bfazai.windows.find()
+    let all: Vec<bfazai.windows.Window> = session.windows() catch { bfazai.Fail { .. } => [] }
+    let front: Option<bfazai.windows.Window> = all.find { x => x.focused }
+    if pid == 0 && session.kind != .Other {
         let .Some(f) = front else { fail bfazai.Fail { msg: "no window has focus; focus one or pass a pid" } }
         if f.pid <= 0 { fail bfazai.Fail { msg: "the compositor did not report the focused window's process id; pass a pid" } }
         pid = f.pid

@@ -7,7 +7,7 @@ fn refusal(t: Tools, name: str, json: str) -> str {
 }
 
 fn aimed() -> Tools {
-    let t: Tools = Tools { list: load(), desk: bfazai.desk.closed(false), shots: Map.new() }
+    let t: Tools = Tools { list: load(), desk: bfazai.desk.closed(false), windows: bfazai.windows.Session { kind: .Other }, shots: Map.new() }
     let out: bfazai.Rect = bfazai.Rect { x: 1920.0, y: 0.0, w: 1920.0, h: 1200.0 }
     t.shots.insert("DP-1", Shot {
         view: out,

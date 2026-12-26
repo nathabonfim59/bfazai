@@ -124,6 +124,7 @@ pub struct Job {
 pub struct Tools {
     pub list: Vec<Tool>
     pub desk: bfazai.desk.Desk
+    windows: bfazai.windows.Session
     /// Whether pulses and annotations are drawn.
     pub overlay: bool = true
     shots: Map<str, Shot>
@@ -138,8 +139,11 @@ pub struct Tools {
     left: Vec<bfazai.sys.Child> = []
 }
 
-pub fn open() -> Tools needs { std.sys.Env } {
-    Tools { list: load(), desk: bfazai.desk.closed(bfazai.niri.available()), shots: Map.new() }
+pub fn open() -> Tools needs { bfazai.sys.Sys, std.sys.Env } {
+    let windows: bfazai.windows.Session = bfazai.windows.find()
+    let desk: bfazai.desk.Desk = bfazai.desk.closed(windows.kind == .Niri)
+    desk.wants_windows = windows.kind == .Other
+    Tools { list: load(), desk, windows, shots: Map.new() }
 }
 
 /// Forgets what was seen, so stale coordinates and refs can no longer be used.
@@ -234,7 +238,7 @@ pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared nee
         "click_element" => click_element(t, a)?,
         "set_text" => set_text(t, a)?,
         "windows" => Prepared { tool: "windows", title: "Listing windows", work: .Windows },
-        "focus_window" => focus_window(a)?,
+        "focus_window" => focus_window(mut t, a)?,
         "launch_app" => launch_app(a)?,
         "open_url" => open_url(a)?,
         "open_file" => open_file(a)?,
@@ -393,9 +397,9 @@ fn press_keys(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sy
     }
 }
 
-fn focus_window(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+fn focus_window(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let id: str = str_arg(a, "id")
-    let all: Vec<bfazai.niri.Window> = list_windows()?
+    let all: Vec<bfazai.windows.Window> = list_windows(mut t)?
     let .Some(at) = all.find_index({ w => w.id == id }) else { fail bfazai.Fail { msg: "tools: no window ${bfazai.quote(id)}; call windows to list them" } }
     let title: str = all[at].title.clone()
     let app: str = all[at].app.clone()
@@ -640,11 +644,26 @@ fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { bfaz
     }
 }
 
-fn list_windows() -> Vec<bfazai.niri.Window> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
-    bfazai.niri.windows() catch { bfazai.Fail { msg } => fail bfazai.Fail { msg: "tools: list windows: $msg" } }
+fn list_windows(mut t: Tools) -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    try {
+        if t.windows.kind != .Other { return t.windows.windows()? }
+        t.desk.ready()?
+        if !t.desk.knows_windows() { fail bfazai.Fail { msg: bfazai.windows.NO_WINDOWS.clone() } }
+        t.desk.windows()
+    } catch { bfazai.Fail { msg } => fail bfazai.Fail { msg: "tools: list windows: $msg" } }
 }
 
-fn window_list(all: Vec<bfazai.niri.Window>) -> str {
+/// Asks for a window to be focused; `has_focus` tells when it happened.
+fn focus_now(mut t: Tools, id: str) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    if t.windows.kind == .Other { t.desk.activate(id)? } else { t.windows.focus(id)? }
+}
+
+fn has_focus(mut t: Tools, id: str) -> bool needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } {
+    if t.windows.kind != .Other { return t.windows.is_focused(id) }
+    try { t.desk.ready()?; t.desk.windows().any({ w => w.id == id && w.focused }) } catch { bfazai.Fail { .. } => false }
+}
+
+fn window_list(all: Vec<bfazai.windows.Window>) -> str {
     if all.is_empty() { return "No windows.\n" }
     let s: str = ""
     for w in all {

@@ -89,14 +89,17 @@ fn takeover(needed: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
 }
 
 fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
-    let d: bfazai.desk.Desk = bfazai.desk.closed(bfazai.niri.available())
+    let session: bfazai.windows.Session = bfazai.windows.find()
+    let d: bfazai.desk.Desk = bfazai.desk.closed(session.kind == .Niri)
+    d.wants_windows = session.kind == .Other
     let why: str = try { d.ready()?; "" } catch { bfazai.Fail { msg } => msg }
     let o: bfazai.desk.Offers = d.offers()
+    let windows: bool = session.kind != .Other || d.knows_windows()
     d.close()
     [
         Check { name: "Screenshots", ok: "The compositor lets bfazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "This compositor doesn't let bfazai take screenshots" }, fix: "Use a compositor with wlr-screencopy, such as niri or sway." },
         Check { name: "Input", ok: "The compositor lets bfazai click and type", problem: if why != "" { why.clone() } else if o.input { "" } else { "This compositor doesn't let bfazai send input" }, fix: "Use a compositor with virtual pointer and keyboard, such as niri or sway." },
-        Check { name: "Windows", ok: "niri lists and focuses windows", problem: if bfazai.niri.available() { "" } else { "Window titles and focus need niri" }, fix: "Optional: without it the agent finds windows by looking at the screen.", required: false },
+        Check { name: "Windows", ok: "The compositor lists and focuses windows", problem: if windows { "" } else { "This compositor doesn't let bfazai list and focus windows" }, fix: "Optional: without it the agent finds windows by looking at the screen.", required: false },
     ]
 }
 
