@@ -314,7 +314,14 @@ fn program_name(pid: u32) -> str needs { Sys } {
     ""
 }
 
-/// The windows Alt+Tab would show, the topmost first.
+/// Whether it is one of bfazai's, which the agent isn't to use.
+fn is_ours(win: u64) -> bool needs { Sys } {
+    let kind: Vec<u16> = std.Vec.filled(64, 0u16)
+    if std.os.target() is .Windows { let _ = Sys.u_kind_of(win, mut kind.items.slice_mut(0, 64), 64) }
+    narrow(kind).starts_with("bfazai.")
+}
+
+/// The windows Alt+Tab would show but bfazai's own, the topmost first.
 pub fn seen_windows() -> Vec<Seen> needs { Sys } {
     let out: Vec<Seen> = []
     if std.os.target() is .Windows {
@@ -326,7 +333,7 @@ pub fn seen_windows() -> Vec<Seen> needs { Sys } {
             // Raising a window in between can lead back to one already seen.
             if win == 0 || !met.insert(win) { break }
             let title: str = switchable(win)
-            if title == "" { continue }
+            if title == "" || is_ours(win) { continue }
             let pid: Vec<u32> = [0]
             let _ = Sys.u_owner_of(win, mut pid.items.slice_mut(0, 1))
             let r: Vec<u32> = [0, 0, 0, 0]

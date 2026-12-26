@@ -691,6 +691,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
         let sure: bool = w.shown is .Some(_) || w.scheme.known || now >= patience
         if w.ready && sure && (w.dirty || w.shown is .None || !w.spots.is_empty()) { w.draw()? }
         w.reader.pump()
+        w.reader.of(w.conn.window_of(w.surface), w.scale())
         if w.reader.on() && w.shown is .Some(_) { w.reader.tell(.Some(w.pages.spoken(w.front))) }
     }
     door.close()

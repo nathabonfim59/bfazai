@@ -151,6 +151,32 @@ pub fn close_menu() needs { Sys } { if std.os.target() is .Windows {
     }
 } }
 
+/// Hides our window with the pages, whichever of our processes has it, and answers what it hid.
+pub fn veil() -> Vec<u64> needs { Sys } {
+    let out: Vec<u64> = []
+    if std.os.target() is .Windows {
+        let (kind, title): (Vec<u16>, Vec<u16>) = (wide("bfazai.window"), wide("bfazai"))
+        let (n, m): (u64, u64) = (kind.len(), title.len())
+        let of: u64 = Sys.w_address16(mut kind.items.slice_mut(0, n), NUL, 0)
+        defer keep(kind)
+        let named: u64 = Sys.w_address16(mut title.items.slice_mut(0, m), NUL, 0)
+        defer keep(title)
+        let win: u64 = 0
+        for _ in 0..16 {
+            win = Sys.u_find_window(0, win, of, named)
+            if win == 0 { break }
+            if Sys.u_is_visible(win) == 0 || Sys.u_iconic(win) != 0 { continue }
+            let _ = Sys.u_show_soon(win, 0)
+            for _ in 0..40 { if Sys.u_is_visible(win) != 0 { Sys.w_sleep(5) } }
+            out.push(win)
+        }
+    }
+    out
+}
+
+/// Shows them again, without the keyboard.
+pub fn unveil(all: Vec<u64>) needs { Sys } { if std.os.target() is .Windows { for w in all { let _ = Sys.u_show_soon(w, 8) } } }
+
 /// Shows a menu at the pointer and answers what was chosen, 0 for nothing. It waits for that.
 pub fn choose_from(win: u64, all: Vec<Offer>) -> u64 needs { Sys } {
     if std.os.target() is .Windows {

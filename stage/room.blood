@@ -150,6 +150,7 @@ fn Room.hear_all(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } fails { bfa
 
 fn Room.tell_reader(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } {
     r.reader.pump()
+    r.reader.of(r.conn.window_of(r.surface), r.scale())
     if r.reader.on() && r.scene is .Some(s) && r.shown is .Some(_) {
         let words: bfazai.spoken.Scene = s.spoken(r.front)
         r.reader.tell(.Some(words))

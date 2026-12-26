@@ -57,6 +57,8 @@ pub fn window_told(win: u64, what: u32, w: u64, l: u64) -> u64 { provide { Sys }
                 let _ = Sys.u_set_pos(win, 0, b.x, b.y, b.w, b.h, 0x14)
                 return 0
             },
+            // WM_GETOBJECT, for UI Automation.
+            0x3d => if l & 0xffff_ffff == 0xffff_ffe7 { return answer_reader(win, w, l) },
             15 => {
                 let ps: Vec<u64> = std.Vec.filled(10, 0u64)
                 let to: u64 = Sys.u_begin_paint(win, mut ps.items.slice_mut(0, 10))
@@ -141,7 +143,10 @@ pub fn new_window(framed: bool, title: str, at: Box, host: bool = false) -> u64 
     0
 }
 
-pub fn destroy_window(win: u64) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_destroy(win) } }
+pub fn destroy_window(win: u64) needs { Sys } { if std.os.target() is .Windows {
+    forget_reader(win)
+    let _ = Sys.u_destroy(win)
+} }
 
 pub fn title_window(win: u64, title: str) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_say_title(win, wide(title)) } }
 

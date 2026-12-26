@@ -106,6 +106,8 @@ pub struct Hud {
     /// Taken away for a screenshot.
     hidden: bool = false
     through: bool = false
+    /// Our own windows on Windows that are hidden while bfazai clicks and types.
+    veiled: Vec<u64> = []
     over: bool = false
     x: f64 = 0.0
     y: f64 = 0.0
@@ -379,6 +381,7 @@ fn Hud.enter(mut h: Hud) {
 fn Hud.speak(mut h: Hud, now: u64) needs { bfazai.sys.Sys } {
     h.reader.pump()
     let says: Vec<bfazai.spoken.Say> = h.view.take_says()
+    if h.capsule.is_empty() { h.reader.of(0, 1.0) } else { h.reader.of(h.conn.window_of(h.capsule[0].surface), h.capsule[0].scale) }
     if !h.reader.on() { return }
     let there: bool = !h.hidden && !h.capsule.is_empty() && h.view.visible()
     h.reader.tell(if there { .Some(h.view.spoken(h.buttons, h.box, h.keyed, now)) } else { .None })
@@ -782,6 +785,7 @@ fn Hud.lost(mut h: Hud, why: str) needs { bfazai.sys.Sys } {
 
 /// Lets clicks through the capsule while bfazai clicks, so it can never press its own buttons.
 pub fn Hud.pass_through(mut h: Hud, on: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if !on { bfazai.sys.unveil(std.mem.take(mut h.veiled)) }
     if h.through == on { return }
     h.through = on
     h.stages.pass_through(on)
@@ -793,8 +797,9 @@ pub fn Hud.pass_through(mut h: Hud, on: bool) needs { bfazai.sys.Sys, std.sys.Cl
 
 /// Gives the keyboard back to the window that had it, before keys are typed into that.
 pub fn Hud.free_keys(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
-    // They would go to an open menu instead.
+    // They would go to an open menu instead, and what the agent does isn't for our own window.
     bfazai.sys.close_menu()
+    for w in bfazai.sys.veil() { h.veiled.push(w) }
     if !h.on || !h.focused || h.capsule.is_empty() || h.wants_keys() { return }
     h.ask_keys()
     h.wait_done()
