@@ -12,6 +12,10 @@ const CLIPBOARD_MAX: u64 = 65536
 const SNAPSHOT_MAX: u64 = 4194304
 const STREAM_MAX: u64 = 32768
 const COMMAND_MAX: u64 = 8192
+/// The command prompt takes 8191 of its units, its own name and quotes among them.
+const LINE_MOST: u64 = 8100
+/// This program itself, for what it does in a process of its own.
+const OWN: str = "/proc/self/exe"
 const NO_CLIPBOARD: str = "The clipboard is empty or holds no text."
 
 /// The screenshot the model last saw of an output, which its pixel coordinates refer to.
@@ -92,6 +96,8 @@ pub struct Prepared {
     pub risk: str = ""
     /// Looked at again right before it opens.
     file: Option<Target> = .None
+    /// The program on Windows whose file is looked up again right before it starts.
+    app: str = ""
     work: Work
 }
 
@@ -118,6 +124,7 @@ pub struct Job {
     /// What to tell the model about a better way than this click.
     tip: str = ""
     file: Option<Target> = .None
+    app: str = ""
     due: u64
     until: u64 = 0
     plan: bfazai.plan.Plan
@@ -464,7 +471,63 @@ fn app_id(raw: str) -> str fails { bfazai.Fail } {
     id
 }
 
-fn launch_app(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
+const SCRIPT_TYPES: str = " bat cmd com cpl hta inf js jse lnk msc msi msp pif ps1 reg scr url vbe vbs wsf wsh appref-ms "
+
+fn alnum(s: str) -> bool {
+    for i in 0..s.len() { if !std.text.is_ascii_alnum(s.byte(i)) { return false } }
+    s != ""
+}
+
+/// Whether this is a Store app's name, `Family_publisher!App`. Only these reach `shell:AppsFolder`.
+fn store_app(id: str) -> bool {
+    let halves: Vec<str> = id.split("!")
+    if halves.len() != 2 || halves[1].len() > 64 { return false }
+    for part in halves[1].split(".") { if !alnum(part) || !std.text.is_ascii_alpha(part.byte(0)) { return false } }
+    let family: Vec<str> = halves[0].split("_")
+    if family.len() != 2 || !alnum(family[1]) || family[1].len() != 13 { return false }
+    if family[0].len() < 3 || family[0].len() > 50 || !std.text.is_ascii_alnum(family[0].byte(0)) { return false }
+    alnum(family[0].replace(".", "").replace("-", ""))
+}
+
+/// A program's own name on Windows. One ending in the type of a script would only be looked for as
+/// `x.bat.exe`, but says that a script was meant, and this never runs one.
+fn program_name(raw: str) -> str fails { bfazai.Fail } {
+    let id: str = raw.trim().clone()
+    if id.len() > 4 && std.text.ascii_lower_str(id).ends_with(".exe") { id = id[0..id.len() - 4].clone() }
+    let ok: bool = id.len() > 0 && id.len() <= 64 && std.text.is_ascii_alnum(id.byte(0)) && bfazai.sys.plain_name(id)
+    for c in ["_", "+", "-", "."] { if id.replace(c, "") == "" { ok = false } }
+    if !alnum(id.replace("_", "").replace("+", "").replace("-", "").replace(".", "")) { ok = false }
+    if id.contains(".") && SCRIPT_TYPES.contains(file_type(id)) { ok = false }
+    if !ok { fail bfazai.Fail { msg: "tools: launch_app: ${bfazai.quote(raw)} is not a program name (letters, digits, \".\", \"_\", \"+\" and \"-\", e.g. \"notepad\" or \"msedge\") or a Store app ID" } }
+    id
+}
+
+/// What `launch_app` starts on Windows. The question names the file itself, so it is looked for now.
+fn launch_there(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { bfazai.Fail } {
+    let raw: str = str_arg(a, "app").trim().clone()
+    let store: bool = store_app(raw)
+    let id: str = if store { raw.clone() } else { program_name(raw)? }
+    let file: str = if store { "shell:AppsFolder\\$id" } else { bfazai.sys.installed(id) }
+    if file == "" { fail bfazai.Fail { msg: "tools: launch_app: no program named ${bfazai.quote("$id.exe")} is registered as an app, in the Windows folder or in PATH" } }
+    let label: str = str_arg(a, "label")
+    Prepared {
+        tool: "launch_app",
+        title: "Launching “${if label != "" { label } else { id.clone() }}”",
+        detail: if store { "launch Store app $id" } else { "launch program ${file.replace("/", "\\")}" },
+        mutates: true,
+        app: if store { "" } else { id.clone() },
+        work: .Run { kind: .Helper, name: "launch_app", argv: opener(file, ""), input: "", secs: HELPER_TIME, hint: "; check that $id is installed", done: "Launched $id." },
+    }
+}
+
+/// What opens a document or an address on this system.
+fn opener(what: str, linux: str) -> Vec<str> {
+    if std.os.windows() { return [OWN.clone(), "hand", "open", what.clone()] }
+    [linux.clone(), what.clone()]
+}
+
+fn launch_app(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { bfazai.Fail } {
+    if std.os.windows() { return launch_there(a)? }
     let id: str = app_id(str_arg(a, "app"))?
     let label: str = str_arg(a, "label")
     Prepared {
@@ -510,6 +573,8 @@ fn url_host(url: str, tool: str, max: u64) -> str fails { bfazai.Fail } {
 fn open_url(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     let url: str = str_arg(a, "url").trim()
     let host: str = url_host(url, "open_url", 2048)?
+    // Windows puts the address into the command line that the browser registered.
+    if std.os.windows() { for c in ["\"", "\\", "<", ">", "^", "`", "{", "|", "}"] { if url.contains(c) { fail bfazai.Fail { msg: "tools: open_url: URL must not contain ${bfazai.quote(c)} unescaped (percent-encode it)" } } } }
     Prepared {
         tool: "open_url",
         title: "Opening $host",
@@ -518,7 +583,7 @@ fn open_url(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
         work: .Run {
             kind: .Opener,
             name: "open_url",
-            argv: ["xdg-open", url.clone()],
+            argv: opener(url, "xdg-open"),
             input: "",
             secs: OPENER_TIME,
             hint: "; check that a default browser is configured",
@@ -534,7 +599,7 @@ fn clipboard_get() -> Prepared {
         work: .Run {
             kind: .Clipboard,
             name: "clipboard_get",
-            argv: ["wl-paste", "--no-newline", "--type", "text"],
+            argv: if std.os.windows() { [OWN.clone(), "hand", "paste"] } else { ["wl-paste", "--no-newline", "--type", "text"] },
             input: "",
             secs: CLIPBOARD_TIME,
             hint: "",
@@ -557,10 +622,10 @@ fn clipboard_set(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
         work: .Run {
             kind: .Helper,
             name: "clipboard_set",
-            argv: ["wl-copy", "--type", "text/plain;charset=utf-8"],
+            argv: if std.os.windows() { [OWN.clone(), "hand", "copy"] } else { ["wl-copy", "--type", "text/plain;charset=utf-8"] },
             input: text,
             secs: CLIPBOARD_TIME,
-            hint: "; check that a Wayland session with wl-clipboard is available",
+            hint: if std.os.windows() { "; another program may be holding it" } else { "; check that a Wayland session with wl-clipboard is available" },
             done: "Copied $n characters to the clipboard.",
         },
     }
@@ -667,6 +732,11 @@ fn run_command(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.En
     if cmd.trim() == "" { fail bfazai.Fail { msg: "tools: run_command: \"command\" must not be empty" } }
     if cmd.len() > COMMAND_MAX { fail bfazai.Fail { msg: "tools: run_command: command is longer than $COMMAND_MAX bytes" } }
     if cmd.contains("\0") { fail bfazai.Fail { msg: "tools: run_command: command must be valid text without NUL bytes" } }
+    if std.os.windows() {
+        // The command prompt would run the first line alone, or cut the line short.
+        if cmd.contains("\n") || cmd.contains("\r") { fail bfazai.Fail { msg: "tools: run_command: command must be one line; join commands with &&" } }
+        if bfazai.sys.units(cmd) > LINE_MOST { fail bfazai.Fail { msg: "tools: run_command: command is longer than the command prompt takes" } }
+    }
     let secs: i32 = if has(a, "timeout_seconds") { int_arg(a, "timeout_seconds") } else { 30 }
     if secs < 1 || secs > 300 { fail bfazai.Fail { msg: "tools: run_command: timeout_seconds must be 1 to 300, got $secs" } }
     Prepared {

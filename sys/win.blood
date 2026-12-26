@@ -11,6 +11,9 @@ const KILLED: u32 = 0xc000_0009
 
 fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s.replace("\0", "")) }
 
+/// How long a text is in the units that Windows counts.
+pub fn units(s: str) -> u64 { wide(s).len() - 1 }
+
 /// What a buffer of the system's says, up to its NUL.
 fn narrow(b: Vec<u16>) -> str {
     let n: u64 = 0

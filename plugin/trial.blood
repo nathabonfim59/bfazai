@@ -366,7 +366,7 @@ fn Trying.answer_call(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.Ho
 
 /// A mistake in a call of one of bfazai's own tools that needs no desktop to find.
 fn call_mistake(name: str, args: std.json.Value) -> str {
-    for line in bfazai.tools.SCHEMAS.split("\n") {
+    for line in bfazai.tools.schemas().split("\n") {
         let v: std.json.Value = std.json.Value.parse(line) catch { _ => continue }
         if text_of(v, "name") != name { continue }
         let .Some(s) = v.get_view("inputSchema") else { return "" }

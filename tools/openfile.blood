@@ -89,16 +89,17 @@ fn open_path(p: str) -> str {
     for c in p.chars() {
         if c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return "the path has control characters" }
     }
+    if std.os.windows() { return if bfazai.sys.local_path(p) { "" } else { "${bfazai.quote(p)} is not a plain path on a drive; start it with ~/ or give the whole path" } }
     if !p.starts_with("/") { return "${bfazai.quote(p)} is not an absolute path; start it with ~/ or give the whole path" }
     ""
 }
 
 /// Turns the argument into the real path of something that is there and safe to open.
 fn open_target(raw: str) -> Target needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { bfazai.Fail } {
-    let p: str = if raw.starts_with("~/") { at_home(raw, home()?) } else { raw.clone() }
+    let p: str = if raw.starts_with("~/") || std.os.windows() && raw.starts_with("~\\") { at_home(bfazai.sys.slashes(raw), home()?) } else { raw.clone() }
     let bad: str = open_path(p)
     if bad != "" { fail no_file(bad) }
-    let real: str = resolved(p)?
+    let real: str = bfazai.sys.slashes(resolved(p)?)
     let there: bool = std.sys.Fs.exists(real) catch { std.sys.IoError { .. } => false }
     if !there { fail no_file("there is no file or folder ${bfazai.quote(p)}") }
     check_target(real)?
@@ -128,9 +129,11 @@ fn check_target(p: str) -> Target needs { bfazai.sys.Sys, std.sys.Fs } fails { b
     if st.kind != .File { fail no_file("$p is not a regular file; $only") }
     let kind: str = file_type(p)
     if kind != "" && RUN_TYPES.contains(kind) { fail no_file("$p is a program, script, shortcut or installer; $only") }
+    // Without a type Windows may start a program of that name instead.
+    if std.os.windows() && (kind == "" || bfazai.sys.warned_about(".${kind.trim()}")) { fail no_file("$p ${if kind == "" { "has no file type" } else { "is of a type Windows warns about" }}; $only") }
     let head: std.bytes.Bytes = first_bytes(p)?
     if looks_runnable(head.view_of()) { fail no_file("$p is a program or a script; $only") }
-    if st.mode & 0o111 != 0 && !looks_document(head.view_of()) { fail no_file("$p is marked as a program; $only") }
+    if !std.os.windows() && st.mode & 0o111 != 0 && !looks_document(head.view_of()) { fail no_file("$p is marked as a program; $only") }
     Target { path: p.clone(), folder: false }
 }
 
@@ -149,7 +152,7 @@ fn first_bytes(p: str) -> std.bytes.Bytes needs { bfazai.sys.Sys, std.sys.Fs } f
 /// Why what was checked, and maybe approved, may not open any more, or "".
 fn still(t: Target) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
     try {
-        let real: str = resolved(t.path)?
+        let real: str = bfazai.sys.slashes(resolved(t.path)?)
         if real != t.path { fail no_file("${t.path} now leads to $real; nothing was opened") }
         if check_target(real)? != t { fail no_file("${t.path} was replaced; nothing was opened") }
         ""
@@ -168,7 +171,7 @@ fn open_file(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Fs, 
         work: .Run {
             kind: .Opener,
             name: "open_file",
-            argv: ["xdg-open", t.path.clone()],
+            argv: opener(if std.os.windows() && t.folder && !t.path.ends_with("/") { "${t.path}/" } else { t.path }, "xdg-open"),
             input: "",
             secs: OPENER_TIME,
             hint: "; check that an app is set for this kind of file",

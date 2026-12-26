@@ -317,6 +317,13 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_unlock(h: u64) -> i32 = "GlobalUnlock";
     @target(os: "windows") fn u_free(h: u64) -> u64 = "GlobalFree";
     @target(os: "windows") fn u_open_clip(win: u64) -> i32 = "OpenClipboard";
+    @target(os: "windows") fn u_has_clip(kind: u32) -> i32 = "IsClipboardFormatAvailable";
+    @target(os: "windows") fn u_get_clip(kind: u32) -> u64 = "GetClipboardData";
+    @target(os: "windows") fn u_size(h: u64) -> u64 = "GlobalSize";
+    @target(os: "windows") fn u_peek(@ptr mut dst: [u16], src: u64, n: u64) -> u64 = "memcpy";
+    @target(os: "windows") fn s_open(win: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, @ptr dir: [u16], show: i32) -> u64 = "ShellExecuteW";
+    @target(os: "windows") fn s_dangerous(@ptr kind: [u16]) -> i32 = "AssocIsDangerous";
+    @target(os: "windows") fn o_begin(none: u64, how: u32) -> i32 = "CoInitializeEx";
     @target(os: "windows") fn u_close_clip() -> i32 = "CloseClipboard";
     @target(os: "windows") fn u_empty_clip() -> i32 = "EmptyClipboard";
     @target(os: "windows") fn u_set_clip(what: u32, h: u64) -> u64 = "SetClipboardData";

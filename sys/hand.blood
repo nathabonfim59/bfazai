@@ -1,0 +1,142 @@
+/// `bfazai hand`: what opens things and reads the clipboard on Windows. Either can take as long as another
+/// program likes, so it is a process of its own that the tools start, wait for and can end.
+namespace bfazai.sys
+
+const CLIP_WAIT: i32 = 100
+
+/// Whether one part of a path means just what it says: nothing Windows would rewrite or take for a device.
+pub fn plain_name(part: str) -> bool {
+    if part == "" || part.ends_with(".") || part.ends_with(" ") { return false }
+    for c in part.chars() { if c < 32 || c == 127 { return false } }
+    for c in ["<", ">", ":", "\"", "/", "\\", "|", "?", "*"] { if part.contains(c) { return false } }
+    let first: str = part.split(".")[0].trim().clone()
+    let base: str = std.text.ascii_lower_str(first)
+    if ["con", "prn", "aux", "nul", "conin$$", "conout$$", "clock$$"].any({ d => d == base }) { return false }
+    !((base.starts_with("com") || base.starts_with("lpt")) && std.text.char_count(base) == 4)
+}
+
+/// Whether `p` names one file on a drive of this computer: no share, no device, nothing relative.
+pub fn local_path(p: str) -> bool {
+    if p.len() < 3 || !std.text.is_ascii_alpha(p.byte(0)) || p.byte(1) != ':' || (p.byte(2) != '/' && p.byte(2) != '\\') { return false }
+    let all: str = p.replace("\\", "/")
+    let rest: str = all[3..all.len()].clone()
+    if rest.ends_with("/") { rest = rest[0..rest.len() - 1].clone() }
+    if rest == "" { return p.len() == 3 }
+    for part in rest.split("/") { if !plain_name(part) { return false } }
+    true
+}
+
+/// A text of the registry, with the variables in it filled in, or "".
+pub fn registry_text(user: bool, key: str, name: str) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u32> = std.Vec.filled(2048, 0u32)
+        let n: Vec<u32> = [8192]
+        let root: u64 = if user { 0xffff_ffff_8000_0001 } else { 0xffff_ffff_8000_0002 }
+        if Sys.u_registry(root, wide(key), wide(name), 2, 0, mut b.items.slice_mut(0, 2048), mut n.items.slice_mut(0, 1)) != 0 { return "" }
+        let units: Vec<u16> = []
+        for w in b {
+            units.push((w & 0xffff).to_u16())
+            units.push((w >> 16).to_u16())
+        }
+        return narrow(units)
+    }
+    ""
+}
+
+/// The program that Windows starts for a name: one an installer registered, else one in Windows' own
+/// folders or in `PATH`. Never one in the current folder, on a share, or by a relative path.
+pub fn installed(name: str) -> str needs { Sys, std.sys.Env, std.sys.Fs } {
+    if std.os.target() is .Windows {
+        let exe: str = "$name.exe"
+        for user in [true, false] {
+            let p: str = slashes(registry_text(user, "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\$exe", "").trim().replace("\"", ""))
+            if local_path(p) && std.text.ascii_lower_str(p).ends_with(".exe") && is_file(p) { return p }
+        }
+        let root: str = std.sys.Env.var("SystemRoot") ?? ""
+        let all: Vec<str> = ["$root/System32", root]
+        for d in folders(std.sys.Env.var("PATH") ?? "") { all.push(d.replace("\"", "")) }
+        for d in all {
+            let p: str = "${slashes(d)}/$exe".replace("//", "/")
+            if local_path(p) && is_file(p) { return p }
+        }
+    }
+    ""
+}
+
+fn is_file(p: str) -> bool needs { std.sys.Fs } { try { std.sys.Fs.stat(p)?.kind != .Dir } catch { std.sys.IoError { .. } => false } }
+
+/// Whether Windows itself warns about files of this type, which starts with a dot.
+pub fn warned_about(kind: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows { return Sys.s_dangerous(wide(kind)) != 0 }
+    false
+}
+
+/// `hand open WHAT`, `hand paste`, `hand copy`.
+pub fn hand(args: Vec<str>) needs { Sys, std.sys.Host } fails { SysError, std.sys.IoError } {
+    if std.os.target() is .Windows {
+        let what: str = if args.is_empty() { "" } else { args[0].clone() }
+        if what == "open" && args.len() == 2 {
+            let _ = Sys.o_begin(0, 6)
+            // What opens may come to the front, as it would if the user had opened it.
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            mouse_event(mut b, 0, 0, 0, 1)
+            let _ = give(b)
+            let _ = Sys.u_allow_front(0xffff_ffff)
+            let to: str = if args[1].contains("://") { args[1].clone() } else { args[1].replace("/", "\\") }
+            let r: u64 = Sys.s_open(0, wide("open"), wide(to), 0, wide((std.sys.Env.var("USERPROFILE") ?? "").replace("/", "\\")), 1)
+            if r <= 32 { fail SysError { code: if r == 0 { 8 } else { r.to_i32() }, what: "open $to" } }
+            return
+        }
+        if what == "copy" {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut b)? > 0 { if b.len() > 1_048_576 { break } }
+            let text: str = std.text.from_utf8_lossy(b.view_of())
+            if !(if text == "" { empty_clipboard() } else { copy_text(text) }) { fail SysError { code: 5, what: "the clipboard" } }
+            return
+        }
+        if what == "paste" {
+            std.sys.Stdio.write_out(pasted()?)?
+            return
+        }
+    }
+    fail SysError { code: 87, what: "hand" }
+}
+
+fn empty_clipboard() -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        for _ in 0..CLIP_WAIT {
+            if Sys.u_open_clip(0) != 0 {
+                let ok: bool = Sys.u_empty_clip() != 0
+                let _ = Sys.u_close_clip()
+                return ok
+            }
+            Sys.w_sleep(10)
+        }
+    }
+    false
+}
+
+/// The words on the clipboard, "" when it has none.
+fn pasted() -> str needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows {
+        for _ in 0..CLIP_WAIT {
+            if Sys.u_open_clip(0) == 0 {
+                Sys.w_sleep(10)
+                continue
+            }
+            let h: u64 = if Sys.u_has_clip(13) != 0 { Sys.u_get_clip(13) } else { 0 }
+            let units: Vec<u16> = []
+            if h != 0 {
+                let n: u64 = std.num.min(Sys.u_size(h) / 2, 4_194_304)
+                units = std.Vec.filled(n + 1, 0u16)
+                let at: u64 = Sys.u_lock(h)
+                if at != 0 && n > 0 { let _ = Sys.u_peek(mut units.items.slice_mut(0, n), at, n * 2) }
+                let _ = Sys.u_unlock(h)
+            }
+            let _ = Sys.u_close_clip()
+            return if units.is_empty() { "" } else { narrow(units).replace("\r\n", "\n") }
+        }
+        fail SysError { code: 5, what: "the clipboard" }
+    }
+    ""
+}

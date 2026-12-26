@@ -8,9 +8,20 @@ pub struct Tool {
     schema: std.json.Value
 }
 
+/// The tools as this system has them.
+pub fn schemas() -> str { if std.os.windows() { for_windows(SCHEMAS) } else { SCHEMAS.clone() } }
+
+fn for_windows(all: str) -> str {
+    all.replace("Launch an installed application by its desktop entry ID (the .desktop file name without the suffix, e.g. \\\"firefox\\\", \\\"org.gnome.Nautilus\\\", \\\"kitty\\\"). It starts the app; use windows afterwards to find its window. Fails if no such entry is installed.",
+        "Launch an installed application by program name (e.g. \\\"notepad\\\", \\\"msedge\\\", \\\"code\\\"; found through App Paths, the Windows folder or PATH) or by Store app ID (e.g. \\\"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App\\\"). No paths, arguments or other file types. It starts the app; use windows afterwards to find its window. Fails if Windows cannot find it.")
+        .replace("Desktop entry ID, e.g. \\\"firefox\\\" or \\\"org.gnome.Nautilus.desktop\\\"", "Program name or Store app ID, e.g. \\\"notepad\\\" or \\\"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App\\\"")
+        .replace("Run a shell command with /bin/sh -c", "Run one line with cmd.exe /d /s /c")
+        .replace("also with &, nohup or setsid", "also with start /b")
+}
+
 fn load() -> Vec<Tool> {
     let out: Vec<Tool> = []
-    for line in SCHEMAS.lines() {
+    for line in schemas().lines() {
         let v: std.json.Value = std.json.Value.parse(line) catch { std.json.Bad { .. } => continue }
         let .Some(schema) = v.get_view("inputSchema") else { continue }
         out.push(Tool { name: str_arg(v, "name"), raw: line.clone(), schema: schema.to_owned() })

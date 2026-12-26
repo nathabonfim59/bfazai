@@ -68,6 +68,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         "plugin-room" => bfazai.plugin.serve(""),
         "touch-room" => bfazai.sys.touches(std.sys.Env.var("BFAZAI_PRETENDED_TOUCHES") == .Some("1")),
         "tray-room" => bfazai.tray.serve((std.num.parse_u64(if rest.is_empty() { "" } else { rest[0] }) ?? 0).to_u32()),
+        "hand" => bfazai.sys.hand(rest) catch { bfazai.sys.SysError { code, what } => fail Fail { msg: bfazai.sys.SysError { code, what }.text() }, e => fail e },
         "bfazai-keeper" => bfazai.keeper.keep(rest),
         "voice" => bfazai.speech.command(rest)?,
         "doctor" => {

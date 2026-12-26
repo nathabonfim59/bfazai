@@ -56,8 +56,15 @@ Browser
 """
 
 /// What the agent is told before the conversation.
+/// What is different about a Windows desktop.
+fn for_windows(all: str) -> str {
+    all.replace("the user's Linux desktop (Wayland)", "the user's Windows desktop")
+        .replace("The one way to run a command is the run_command tool.", "The one way to run a command is the run_command tool. It runs as a single line through cmd.exe /d /s /c, so write cmd.exe syntax, not POSIX shell syntax; for PowerShell, give the powershell -NoProfile -Command invocation explicitly.")
+        .replace("- Some apps expose no elements (Chromium-based ones need --force-renderer-accessibility); use", "- The elements come from UI Automation. Some apps expose few or no elements (games, canvas-drawn and some custom-drawn windows); use")
+}
+
 fn Config.prompt(c: Config) -> str {
-    let out: Vec<str> = [PROMPT.trim().clone()]
+    let out: Vec<str> = [(if std.os.windows() { for_windows(PROMPT) } else { PROMPT.clone() }).trim().clone()]
     if !c.no_browser { out.push((if c.browser { WITH_BROWSER } else { WITHOUT_BROWSER }).trim().clone()) }
     if c.guidance.trim() != "" { out.push(c.guidance.trim().clone()) }
     std.text.join(out, "\n\n")

@@ -1,0 +1,6 @@
+namespace bfazai.sys
+
+test "only plain paths on a drive are taken" {
+    for p in ["C:/", "C:/Users/me/a b.txt", "d:\\x\\y.pdf", "C:/Users/me/"] { assert local_path(p) }
+    for p in ["", "C:", "C:x", "/x", "\\\\server\\share\\x", "//server/x", "\\\\?\\C:\\x", "C:/a/../b", "C:/a//b", "C:/a.txt:stream", "C:/nul", "C:/x/COM1.txt", "C:/x./y", "C:/x /y", "C:/a?b", "C:/a\"b"] { assert !local_path(p) }
+}

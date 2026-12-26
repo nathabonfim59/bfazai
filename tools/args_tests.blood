@@ -1,0 +1,15 @@
+namespace bfazai.tools
+
+test "what the tools say of themselves on Windows names nothing of Linux" {
+    let all: str = for_windows(SCHEMAS)
+    for w in ["/bin/sh", "desktop entry", "Desktop entry", "setsid"] { assert SCHEMAS.contains(w) && !all.contains(w) }
+    assert all.contains("cmd.exe") && all.contains("program name")
+    for line in all.lines() { if line != "" { assert try { std.json.Value.parse(line)? } is .Ok(_) } }
+}
+
+test "an app on Windows is a program's name or a Store app's" {
+    for ok in ["notepad", "msedge.exe", "Code", "python3.12", "a"] { assert (try program_name(ok)) is .Ok(_) }
+    for bad in ["", "x.bat", "a b", "C:/x", "..", "-x", "nul", "com1.x", "a.", "x.lnk", "%X%", "a/b"] { assert (try program_name(bad)) is .Err(_) }
+    assert store_app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
+    for bad in ["x!App", "Microsoft.X_8wekyb3d8bbwe!", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!A pp", "..\\x_8wekyb3d8bbwe!App", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App!x"] { assert !store_app(bad) }
+}
