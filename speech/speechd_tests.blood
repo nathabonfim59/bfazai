@@ -83,21 +83,23 @@ struct Client {
     data: bool = false
     text: str = ""
     messages: u64 = 0
+    /// It hangs up once everything is sent.
+    closing: bool = false
 }
 
 /// Answers as speech-dispatcher 0.12.1 does, from a recording of the real one, and goes wrong in the
 /// ways a test asks for. It makes no sound. It lives in the test's own loop.
-struct Fake {
+pub struct Fake {
     listener: i32
-    path: str
+    pub path: str
     clients: Vec<Client> = []
     modules: Vec<Listing> = []
     /// Speaks with the first module's voices.
     crashed: str = ""
     /// How long a message lasts, in ms.
-    length: u64 = 5
+    pub length: u64 = 5
     /// A command that gets no answer.
-    silent: str = ""
+    pub silent: str = ""
     /// A command, and the last thing the server says.
     odd: str = ""
     says: str = ""
@@ -108,17 +110,17 @@ struct Fake {
     /// The message never begins.
     mute: bool = false
     /// The client whose message plays, its number, and when it begins and ends; 0 is not at all.
-    playing: i32 = -1
+    pub playing: i32 = -1
     number: u64 = 0
     begins: u64 = 0
     ends: u64 = 0
     conns: u64 = 0
     left: u64 = 0
     commands: Vec<str> = []
-    texts: Vec<str> = []
+    pub texts: Vec<str> = []
 }
 
-fn fake(dir: str) -> Fake needs { bfazai.sys.Sys } fails { bfazai.sys.SysError } {
+pub fn fake(dir: str) -> Fake needs { bfazai.sys.Sys } fails { bfazai.sys.SysError } {
     // As every part of bfazai that speaks does.
     bfazai.sys.ignore_sigpipe()
     let path: str = "$dir/s"
@@ -175,9 +177,7 @@ fn Fake.command(mut f: Fake, i: u64, line: str, now: u64) needs { bfazai.sys.Sys
     if f.silent != "" && line.starts_with(f.silent) { return }
     if f.odd != "" && line.starts_with(f.odd) {
         f.clients[i].io.put(f.says)
-        let _ = f.clients[i].io.flush(f.clients[i].fd)
-        bfazai.sys.close(f.clients[i].fd)
-        f.clients[i].fd = -1
+        f.clients[i].closing = true
         return
     }
     if line == "GET OUTPUT_MODULE" { f.say(i, "251-espeak-ng\n251 OK GET RETURNED") } else if line == "LIST OUTPUT_MODULES" {
@@ -225,7 +225,7 @@ fn Fake.speak(mut f: Fake, i: u64, now: u64) needs { bfazai.sys.Sys } {
 }
 
 /// Does what is due and answers what came.
-fn Fake.serve(mut f: Fake, now: u64) needs { bfazai.sys.Sys } {
+pub fn Fake.serve(mut f: Fake, now: u64) needs { bfazai.sys.Sys } {
     if f.listener >= 0 {
         while bfazai.sys.accept(f.listener) is .Some(fd) {
             f.conns += 1
@@ -242,7 +242,8 @@ fn Fake.serve(mut f: Fake, now: u64) needs { bfazai.sys.Sys } {
                 f.speak(i, now)
             } else { f.clients[i].text.push("$line|") }
         }
-        if f.clients[i].fd >= 0 && f.clients[i].io.ended {
+        if f.clients[i].closing && !f.clients[i].io.flush(f.clients[i].fd) { f.clients[i].io.ended = true }
+        if f.clients[i].fd >= 0 && (f.clients[i].io.ended || f.clients[i].closing && !f.clients[i].io.pending()) {
             bfazai.sys.close(f.clients[i].fd)
             f.clients[i].fd = -1
         }
@@ -256,7 +257,7 @@ fn Fake.serve(mut f: Fake, now: u64) needs { bfazai.sys.Sys } {
     if f.playing >= 0 && f.ends != 0 && now >= f.ends { f.finish(702) }
 }
 
-fn Fake.close(mut f: Fake) needs { bfazai.sys.Sys } {
+pub fn Fake.close(mut f: Fake) needs { bfazai.sys.Sys } {
     bfazai.sys.close(f.listener)
     for c in f.clients { bfazai.sys.close(c.fd) }
     f.clients.clear()
@@ -458,6 +459,7 @@ test "a server that goes wrong is a failure in words" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let long: str = std.text.join(Vec.filled<str>(70_000, "2"), "")
         let events: str = std.text.join(Vec.filled<str>(5000, "701-9\r\n701 BEGIN\r\n"), "")
+        let rows: str = std.text.join(Vec.filled<str>(20_001, "249-x\ten\tnone\r\n"), "")
         for (what, odd, answer, want) in [
             ("silent", "", "", "speech-dispatcher isn't answering"),
             ("silent text", "", "", "speech-dispatcher didn't play the line"),
@@ -466,6 +468,7 @@ test "a server that goes wrong is a failure in words" {
             ("garbage", "SET SELF RATE", "\u{1}\u{2}hello\r", UNREADABLE),
             ("mixed codes", "LIST OUTPUT", "250-a\r\n249 OK\r", UNREADABLE),
             ("long line", "SET SELF RATE", long, UNREADABLE),
+            ("endless list", "LIST SYNTHESIS", rows, UNREADABLE),
             ("endless events", "SPEAK", "230 OK\r\n$events", UNREADABLE),
             ("refusal", "SET SELF RATE", "303 ERR COULDNT SET RATE\r", "speech-dispatcher refused SET SELF RATE 0: 303 ERR COULDNT SET RATE"),
             ("no modules", "", "", NO_VOICES),

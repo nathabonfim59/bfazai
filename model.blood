@@ -81,6 +81,8 @@ pub struct Health {
     pub takeover: str = ""
     pub input: str = ""
     pub capture: str = ""
+    /// Why nothing is read aloud although it should be.
+    pub speech: str = ""
 }
 
 /// What the capsule and `--headless` are told. Only the live ones may be skipped.
@@ -172,6 +174,7 @@ pub fn Health.json(h: Health) -> str {
     o.text("takeover", h.takeover)
     o.text("input", h.input)
     o.text("capture", h.capture)
+    o.text("speech", h.speech)
     o.end()
 }
 

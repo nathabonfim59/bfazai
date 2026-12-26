@@ -1,0 +1,103 @@
+namespace bfazai.speech
+
+/// The environment of a test: a pretended speech-dispatcher in `dir`, and nothing of the user's.
+pub fn alone(dir: str) -> std.sys.EnvPatch fails { std.Malformed } {
+    let p: std.sys.EnvPatch = std.sys.EnvPatch.new().set("SPEECHD_ADDRESS", "unix_socket:$dir/s")?.set("SPEECHD_CMD", "/nonexistent")?.set("HOME", dir)?
+    for k in ["XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"] { p = p.set(k, dir)? }
+    p
+}
+
+fn turn(mut a: Aloud, mut f: Fake) needs { bfazai.sys.Sys, std.sys.Host } {
+    let now: u64 = std.sys.Clock.now()
+    a.tick(now)
+    f.serve(now)
+    let fds: Vec<bfazai.sys.PollFd> = []
+    a.watch(mut fds)
+    let _ = bfazai.sys.wait(mut fds, 1)
+}
+
+/// Goes on until the server has `n` texts, for five seconds at most.
+fn hears(mut a: Aloud, mut f: Fake, n: u64) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5000 * MS
+    while f.texts.len() < n && std.sys.Clock.now() < end { turn(mut a, mut f) }
+    for _ in 0..3 { turn(mut a, mut f) }
+    f.texts.len() == n
+}
+
+/// Goes on until nothing is left, for five seconds at most.
+fn quits(mut a: Aloud, mut f: Fake) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    a.close(std.sys.Clock.now())
+    let end: u64 = std.sys.Clock.now() + 5000 * MS
+    while !a.idle() && std.sys.Clock.now() < end { turn(mut a, mut f) }
+    a.idle()
+}
+
+fn acting(mut a: Aloud, title: str) needs { std.sys.Host } {
+    let now: u64 = std.sys.Clock.now()
+    a.news(.State { state: .Acting, reason: "" }, 1, now)
+    a.news(.Started(bfazai.Step { id: "1", tool: "click", title: title.clone() }), 1, now)
+}
+
+test "the daemon's voice speaks, falls silent and leaves nothing behind" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Env.Overlay(alone(dir)?) } {
+            let f: Fake = fake(dir)?
+            f.length = 60_000
+            let a: Aloud = aloud(spoken_settings())
+            acting(mut a, "Clicking “Send”")
+            assert hears(mut a, mut f, 1) && f.texts == ["Clicking “Send”|"] && !a.silent()
+            a.news(.State { state: .Listening, reason: "" }, 1, std.sys.Clock.now())
+            let end: u64 = std.sys.Clock.now() + 5000 * MS
+            while !a.silent() && std.sys.Clock.now() < end { turn(mut a, mut f) }
+            assert f.playing < 0 && a.silent() && a.problem() == ""
+            assert quits(mut a, mut f)
+            f.close()
+        }
+    }
+}
+
+test "a voice is tried in Settings, one at a time and never into the microphone" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = scratch()?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        provide { std.sys.Env.Overlay(alone(dir)?) } {
+            let f: Fake = fake(dir)?
+            f.length = 60_000
+            let set: bfazai.config.Settings = spoken_settings()
+            let a: Aloud = aloud(set)
+            acting(mut a, "Clicking “Send”")
+            assert hears(mut a, mut f, 1)
+            // It cuts what is being said, and holds back the rest.
+            a.attempt(set, "pt", std.sys.Clock.now())?
+            acting(mut a, "Clicking “Save”")
+            assert hears(mut a, mut f, 2) && f.texts[1] == "É assim que o bfazai lê as respostas para você.|"
+            assert a.trying(std.sys.Clock.now()) == "playing"
+            let twice: str = try { a.attempt(set, "en", std.sys.Clock.now())?; "" } catch { bfazai.Fail { msg } => msg }
+            assert twice == "a voice is being tried already"
+            a.news(.State { state: .Listening, reason: "" }, 1, std.sys.Clock.now())
+            let end: u64 = std.sys.Clock.now() + 5000 * MS
+            while !a.silent() && std.sys.Clock.now() < end { turn(mut a, mut f) }
+            assert f.playing < 0 && a.trying(std.sys.Clock.now()) == LISTENING
+            let deaf: str = try { a.attempt(set, "en", std.sys.Clock.now())?; "" } catch { bfazai.Fail { msg } => msg }
+            assert deaf == LISTENING
+            // A window that is gone doesn't leave it talking.
+            a.news(.State { state: .Idle, reason: "" }, 1, std.sys.Clock.now())
+            a.attempt(set, "en", std.sys.Clock.now())?
+            assert hears(mut a, mut f, 3) && !a.silent()
+            a.trial[0].lease = 1
+            while !a.silent() && std.sys.Clock.now() < end { turn(mut a, mut f) }
+            assert a.silent() && f.playing < 0 && a.trying(std.sys.Clock.now()) == ""
+            // What goes wrong is said.
+            set.speak_voice_en = "rhvoice/Nobody"
+            a.attempt(set, "en", std.sys.Clock.now())?
+            while a.trying(std.sys.Clock.now()) == "playing" && std.sys.Clock.now() < end { turn(mut a, mut f) }
+            assert a.trying(std.sys.Clock.now()) == "the voice “Nobody” isn't installed"
+            assert quits(mut a, mut f)
+            f.close()
+        }
+    }
+}
