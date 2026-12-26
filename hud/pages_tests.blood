@@ -223,9 +223,9 @@ test "a chosen theme beats the desktop's" {
         p.light = desktop
         p.settings.theme = ""
         assert p.is_light() == desktop
-        assert p.act(.Set(8, 1)) is .Save && p.settings.theme == "light" && p.is_light()
-        assert p.act(.Set(8, 2)) is .Save && p.settings.theme == "dark" && !p.is_light()
-        assert p.act(.Set(8, 0)) is .Save && p.settings.theme == "" && p.is_light() == desktop
+        assert p.act(.Set(THEME, 1)) is .Save && p.settings.theme == "light" && p.is_light()
+        assert p.act(.Set(THEME, 2)) is .Save && p.settings.theme == "dark" && !p.is_light()
+        assert p.act(.Set(THEME, 0)) is .Save && p.settings.theme == "" && p.is_light() == desktop
     }
 }
 
@@ -345,4 +345,14 @@ test "the arrows do nothing where there are no conversations" {
     let p: Pages = Pages {}
     drawn(mut p)
     assert p.key(.Down) is .Nothing && p.key(.Up) is .Nothing && p.picked == 0 && p.list_at == 0.0
+}
+
+test "HTML pages are off until they are turned on, and say why they can't be shown" {
+    let p: Pages = Pages { tab: 1 }
+    assert !p.settings.allow_html && fields(p)[HTML].title == "Custom HTML screens" && fields(p)[HTML].at == 1
+    p.pages_missing = "WebKitGTK 6 isn't installed"
+    assert !fields(p)[HTML].odd
+    assert p.act(.Set(HTML, 0)) is .Save && p.settings.allow_html
+    assert fields(p)[HTML].odd && fields(p)[HTML].hint.contains("isn't installed")
+    assert p.act(.Set(HTML, 1)) is .Save && !p.settings.allow_html
 }

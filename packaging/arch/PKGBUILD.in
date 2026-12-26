@@ -16,6 +16,8 @@ optdepends=(
   'gtk3: starting applications (gtk-launch)'
   'at-spi2-core: accessibility tools'
   'curl: the list of OpenCode models that can see'
+  'webkitgtk-6.0: HTML pages of plugins'
+  'gtk4-layer-shell: HTML pages of plugins'
 )
 source=("bfazai-$pkgver.tar.gz")
 sha256sums=('SKIP')

@@ -403,7 +403,7 @@ To build your own screen, put items inside `row`, `column` and `card`, at most 6
 - A picture that is missing or can't be read becomes a line of text that says so; the rest is shown. `fazai.show` returns a list of these problems, empty when there are none.
 - `preload = { "b.png" }` names up to 4 pictures likely to come next, so they appear at once.
 - `key`, `select` and `press` events have `columns`, how many columns a grid has now, to move up and down in it.
-- At most 500 items, counting nested ones, and 256 KB of text. Images are PNG, JPEG, WebP, GIF or SVG from a folder the plugin may read. A GIF shows its first frame, and on Windows and macOS so does an animated WebP. An SVG runs no scripts and loads nothing from outside its file.
+- At most 500 items, counting nested ones, and 256 KB of text. Images are PNG, JPEG, WebP, GIF or SVG from a folder the plugin may read. A GIF shows its first frame, and on Windows and macOS so does an animated WebP. An SVG runs no scripts and loads nothing from outside its file, and its text, radial gradients, `<style>`, filters, masks and clip paths are left out, so give shapes their colours as attributes.
 - `key` events: `key` is `left`, `right`, `up`, `down`, `space`, `enter`, or one printable character as typed, such as `k`, `K` or `7`. Nothing else arrives: not Tab, Home, Page Up or function keys, and nothing with Ctrl, Alt or Super. Holding a key repeats only the arrows. Space and enter press a button that has the focus instead. A `stack` or `grid` without an `index` also scrolls with up and down.
 - A `panel` never gets keys. In an HTML page they go to the page.
 - Esc always closes a view.

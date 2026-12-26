@@ -41,29 +41,27 @@ What doesn't exist there, from the unresolved symbols:
 | Settings changed from outside are asked about | yes, at the next start | no | no | S | |
 | A command can't stand in for the browser | yes | no | no | S | |
 | **Windows** | | | | | |
-| Conversations, Settings, Setup, light and dark | yes | no | no | M | |
-| Plugins | no | no | no | M | ui/plugins 3,116 |
+| Conversations, Settings, Plugins, Setup, light and dark | yes | no | no | M | |
 | Answers by keyboard | yes | no | no | S | |
 | Read the whole reply, select, copy | yes | no | no | S | |
 | Screen readers | yes, read only as in fazai | no | no | M | |
 | **Plugins** | | | | | |
-| Lua subset | no | no | no | L | lua 8,766 |
-| Permissions, folders, secrets, settings, zip, `plugin` commands | no | no | no | L | plugin 11,252 |
-| Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | no | no | no | L | stage 3,578, canvas 1,478 |
-| Browser, ttb, gallery, canvas, automations, notes | no | no | no | S once the rest is there: they are Lua | plugins 3,808 |
-| HTML pages (off by default) | no | no | no | L | webview 3,598 |
+| Lua | yes, 5.1 with parts of newer ones | no | no | L | lua 8,766 |
+| Permissions, folders, secrets, settings, zip, `plugin` commands | yes | no | no | L | plugin 11,252 |
+| Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | yes | no | no | L | stage 3,578, canvas 1,478 |
+| Browser, ttb, gallery, canvas, automations, notes | yes | no | no | S once the rest is there: they are Lua | plugins 3,808 |
+| HTML pages (off by default) | yes, with `webkitgtk-6.0` and `gtk4-layer-shell` | no | no | L | webview 3,598 |
 | **Speech** (off by default) | | | | | |
 | What is said, and when | yes | no | no | S | speech 1,330 |
 | The system's voice | yes | no | no | M | system 1,980 |
 | The local voice | yes, with `fazai-voice` installed | no | no | S | local 1,064, and `fazai-voice` in Rust |
 
-`allow_html` is read from the settings and does nothing yet.
+HTML pages are in `stage/`: `pages.blood` has the rules, the same for every engine, and `web.blood` with `gtk.blood` is the process that shows one, which opens GTK 4 and WebKitGTK 6 while it runs. bfazai itself still needs only libc. A test page couldn't reach the network, this computer's own ports, files, the clipboard, other windows or another address.
 
 Speech is in `speech/`. Only `ssip.blood` and `speechd.blood` know Linux's system voice; another system brings its own `System` with the same functions (SAPI on Windows, AVSpeechSynthesizer on macOS). Both engines were tested against stand-ins only: no real voice was heard from bfazai yet. bfazai's package doesn't install `fazai-voice` yet.
 
 Smaller differences that are left on Linux:
 
-- Every `bfazai window` opens a window of its own; fazai has one and brings it forward.
 - Settings apply at once; fazai has a Save button.
 
 
@@ -72,7 +70,8 @@ Smaller differences that are left on Linux:
 - **Lua.** Blood's `pkg/lua` is 5.1 and fazai's plugins are written for a subset of 5.5. `plugin/source.blood` and `plugin/prelude.lua` make up for most of it: fazai's own tests of its plugins pass, with four lines changed. `//`, `goto`, `global` and `<const>` still don't work.
 - **Pictures, zip.** From `pkg/image`, `pkg/svg` and `pkg/zip`.
 - **https for plugins.** `pkg/tls` says it isn't for production. `curl` is used for OpenCode's model list already.
-- **HTML pages on Linux** need WebKitGTK, a C library with GTK. It would have to stay in a process of its own, loaded only when pages are on. Windows has WebView2 and macOS WebKit. Not tried yet on any of them.
+- **HTML pages on Linux** are drawn by WebKitGTK in a process of their own, found by name at run time. Windows has WebView2 and macOS WebKit, not tried yet.
+- **SVG** comes from `pkg/svg`, which has no text, radial gradients, `<style>`, filters, masks, clip paths, dashes or images inside. fazai draws those.
 - **The local voice** is a Rust program that fazai starts. bfazai starts the same one.
 
 ## Order

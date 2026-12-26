@@ -24,7 +24,7 @@ bin/bfazai autostart on  # start at login, through systemd
 bin/bfazai               # the daemon
 bin/bfazai ctl talk      # start listening, again to send (bind this to a key)
 bin/bfazai ctl ask "open my inbox"
-bin/bfazai window        # conversations, settings and setup
+bin/bfazai window        # conversations, settings, plugins and setup
 bin/bfazai browser install   # connect the browser extension
 bin/bfazai voice list    # the voices that can read aloud
 bin/bfazai help
@@ -52,7 +52,7 @@ taller, select words with the mouse, and copy them with Ctrl+C or the button.
 ## The window
 
 `bfazai window` shows past conversations, the settings, and what is missing from the setup;
-`bfazai window settings` opens one page. What the daemon does shows there while it happens. Words can
+`bfazai window settings` opens one page. There is one window: opening it again brings it to the front. What the daemon does shows there while it happens. Words can
 be selected and copied, and every step opened in full. These pictures use made-up conversations.
 
 ![The Conversations page: past requests on the left, the steps and answers of one on the right](docs/images/conversations.webp)
@@ -79,6 +79,17 @@ bfazai's tools, in a private home that is deleted afterwards.
 
 OpenCode gets a copy of one login without the token that renews it, so a login that has expired, or
 expires within the hour, is refused: use `opencode` once to renew it.
+
+## Plugins
+
+A plugin adds tools for the agent, phrases that run right away without it, and screens of its own. Six come with
+bfazai: the browser, [ttb](https://github.com/nathabonfim59/ttb), a gallery to review files by voice, screens the
+agent makes, automations and notes for apps. Others are installed from a zip, or made by saying *"make a plugin out
+of this"*. They are written in Lua, run in a process of their own, and can do only what you agreed to.
+[docs/plugins.md](docs/plugins.md) is the guide and [docs/plugins-api.md](docs/plugins-api.md) the reference.
+
+Plugins can show HTML pages too, once you turn on **Custom HTML screens**. They need `webkitgtk-6.0` and
+`gtk4-layer-shell`, which are loaded only by the process that shows a page.
 
 ## Settings and history
 
