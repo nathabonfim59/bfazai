@@ -30,6 +30,8 @@ fn id_of(d: Do) -> u64 {
         .New => 211,
         .Binds => 212,
         .Group => 213,
+        .Keys(k) => 214 + k,
+        .NoKeys(k) => 216 + k,
         .Voice(a) => match a {
             .Look => 220,
             .UseSystem => 221,
@@ -95,6 +97,11 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
             t.kind = .Link
             t.name = if p.opened.all { "Show less of the steps" } else { "Show every step in full" }
         },
+        .Keys(k) => {
+            t.name = "New keys for ${if k == 0 { "talking" } else { "typing a request" }}"
+            t.more = if p.keys_of(k) is .Some(c) { std.text.join(c.caps(), " ") } else { "No shortcut" }
+        },
+        .NoKeys(k) => t.name = "Remove the shortcut for ${if k == 0 { "talking" } else { "typing a request" }}",
         .Back => t.name = "Back to the list",
         .Delete => t.name = "Delete this conversation",
         .Sure => t.name = "Delete it, which can't be undone",

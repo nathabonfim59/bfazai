@@ -183,6 +183,8 @@ pub struct Brain {
     next_outside: u64 = 0
     /// What the user copies from the capsule.
     clip: bfazai.clip.Clip
+    /// The system-wide shortcuts rest until then, 0 for not.
+    pub keys_rest: u64 = 0
 }
 
 pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bfazai.hud.Hud) -> Brain needs { bfazai.sys.Sys, std.sys.Host } {

@@ -1,0 +1,18 @@
+namespace bfazai.chord
+
+test "a shortcut is read, written and shown" {
+    let c: Chord = parse("Ctrl+Alt+Shift+V") ?? Chord { mods: 0, vk: 0 }
+    assert c.mods == 7 && c.vk == 0x56
+    assert c.text() == "ctrl+alt+shift+v"
+    assert std.text.join(c.caps(), " ") == "Ctrl Alt Shift V"
+    assert parse(TYPE) is .Some(d) && d.vk == 0x20 && d.text() == TYPE
+    assert parse("win+f12") is .Some(d) && d.text() == "win+f12" && d.wrong() == ""
+}
+
+test "what isn't a shortcut is refused" {
+    for s in ["ctrl+alt", "ctrl+v+b", "ctrl+ç", "f25", "ctrl++", "+"] { assert parse(s) is .None }
+    assert fits("") && fits("off") && fits(TALK)
+    assert !fits("v") && !fits("ctrl+v") && !fits("nonsense")
+    assert meant("off", TALK) is .None
+    assert meant("", TALK) == parse(TALK)
+}

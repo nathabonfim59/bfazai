@@ -9,9 +9,8 @@ const KEPT_CLOSED: i32 = 16
 const USERDATA: i32 = -21
 /// Only wakes the loop, which then looks at everything.
 const WAKE: u32 = 0x8010
-/// The tray's own message, and the same once more in the queue.
+/// What the taskbar tells of our icon.
 const TRAY: u32 = 0x8001
-pub const TOLD_TRAY: u32 = 0x8002
 
 /// One message from the queue.
 @derive(Copy)
@@ -36,10 +35,6 @@ pub fn window_told(win: u64, what: u32, w: u64, l: u64) -> u64 { provide { Sys }
             },
             // A new size, the keyboard coming or going, other settings or monitors.
             5 | 7 | 8 | 26 | 0x7e => { let _ = Sys.u_post(win, WAKE, what.to_u64(), 0) },
-            0x8001 => {
-                let _ = Sys.u_post(win, TOLD_TRAY, w, l)
-                return 0
-            },
             // WM_ERASEBKGND: everything is painted anyway.
             20 => return 1,
             // WM_MOUSEACTIVATE: a click on what lies over the desktop takes the keyboard from nobody.

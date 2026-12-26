@@ -1,0 +1,202 @@
+/// The tray on Windows, in a process of its own: an open menu holds up whoever opened it. It also has the
+/// shortcuts. The daemon writes it what to show, a line of JSON for each change, and it writes back what
+/// the user did, a word a line.
+namespace bfazai.tray
+
+pub const ROOM: str = "tray-room"
+const LINE_MOST: u64 = 65536
+/// Holding the shortcut to talk this long, letting go sends.
+const HOLD: u64 = 500_000_000
+const AGAIN: u64 = 2_000_000_000
+
+/// What the room is to show.
+fn wanted(state: bfazai.State, yolo: bool, keys: (str, str)) -> str {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("tip", "bfazai: ${state.name()}")
+    o.flag("warn", wants_you(state))
+    o.text("talk", keys.0)
+    o.text("type", keys.1)
+    let rows: Vec<str> = []
+    for e in entries(state, yolo) {
+        let r: bfazai.Obj = bfazai.obj()
+        r.raw("id", "${e.id}")
+        r.text("label", e.label)
+        r.flag("on", e.on)
+        r.flag("check", e.check == .Some(true))
+        rows.push(r.end())
+    }
+    o.raw("menu", bfazai.list(rows))
+    o.end()
+}
+
+/// Starts the room when there is none, tells it what is new and hears what the user did.
+fn Tray.pump_room(mut t: Tray, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if t.room is .Some(r) {
+        let c: bfazai.sys.Child = r
+        let end: bfazai.sys.Got = bfazai.sys.read_some(c.stdout, mut t.heard, 4096)
+        for l in t.take_lines() { t.told(l, now) }
+        if end == .Closed || c.try_wait() != .Running { t.drop_room(now) }
+    }
+    if t.room is .None {
+        if now < t.next { return }
+        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [bfazai.sys.own_program(), ROOM, "${bfazai.sys.my_pid()}"], env: bfazai.sys.needed_env(), cwd: "/", stdin: true }) catch {
+            bfazai.sys.SysError { .. } => {
+                t.next = now + AGAIN
+                return
+            }
+        }
+        t.room = .Some(move child)
+        t.said = ""
+    }
+    let line: str = wanted(t.state, t.yolo, t.keys)
+    if line == t.said { return }
+    if t.room is .Some(c) { let _ = bfazai.sys.write_some(c.stdin, std.bytes.of_str("$line\n").view_of()) }
+    t.said = line
+}
+
+fn Tray.take_lines(mut t: Tray) -> Vec<str> {
+    let all: Vec<str> = []
+    loop {
+        let end: u64 = 0
+        while end < t.heard.len() && t.heard.byte(end) != '\n' { end += 1 }
+        if end == t.heard.len() { return all }
+        all.push(std.text.from_utf8_lossy(t.heard.view_range(0, end)))
+        t.heard.consume(end + 1)
+    }
+}
+
+fn Tray.told(mut t: Tray, l: str, now: u64) {
+    let w: Vec<str> = l.split(" ")
+    match w[0] {
+        "pick" => if w.len() == 2 { let _ = t.pick((std.num.parse_u64(w[1]) ?? 99).to_i64(), "clicked") },
+        "click" => t.chosen.push(.Show),
+        "down" => {
+            // A press while it listens sends; the first one may be held.
+            t.down = if t.state == .Listening { 0 } else { now }
+            t.chosen.push(.Talk)
+        },
+        "up" => {
+            if t.down != 0 && now >= t.down + HOLD && t.state == .Listening { t.chosen.push(.Talk) }
+            t.down = 0
+        },
+        "type" => t.chosen.push(.Type),
+        // Another program has the shortcut.
+        "taken" => if w.len() == 2 { t.taken.push(w[1].clone()) },
+        _ => {},
+    }
+}
+
+fn Tray.drop_room(mut t: Tray, now: u64) needs { bfazai.sys.Sys } {
+    if std.mem.replace(mut t.room, .None) is .Some(old) {
+        let c: bfazai.sys.Child = old
+        c.close_pipes()
+        let _ = c.kill_group()
+        let _ = c.try_wait()
+    }
+    t.heard.clear()
+    t.next = now + AGAIN
+}
+
+// ---- the room itself ----
+
+struct Hold {
+    win: u64
+    icon: u64 = 0
+    warn: bool = false
+    up: bool = false
+    tip: str = ""
+    menu: Vec<bfazai.sys.Offer> = []
+    keys: Vec<str> = ["", ""]
+    chords: Vec<Option<bfazai.chord.Chord>> = [.None, .None]
+}
+
+fn pixels(n: u64, warn: bool) -> Vec<u8> {
+    let px: Vec<u8> = []
+    let v: Vec<bfazai.bus.Value> = (if warn { picture(n, 0xf5, 0xa5, 0x24) } else { picture(n, 0xe5, 0x14, 0x2b) }).as_list() ?? []
+    if v.len() == 3 { for x in v[2].as_list() ?? [] { px.push((x.as_int() ?? 0).to_u8()) } }
+    px
+}
+
+fn say_out(s: str) needs { bfazai.sys.Sys } { let _ = bfazai.sys.write_some(1, std.bytes.of_str("$s\n").view_of()) }
+
+/// Runs until the daemon is gone.
+pub fn serve(daemon: u32) needs { bfazai.sys.Sys, std.sys.Host } {
+    let win: u64 = bfazai.sys.tray_window()
+    if win == 0 { return }
+    let h: Hold = Hold { win }
+    let link: bfazai.sys.Lines = bfazai.sys.lines(LINE_MOST)
+    let talking: bool = false
+    loop {
+        let fds: Vec<bfazai.sys.PollFd> = [
+            bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
+            bfazai.sys.PollFd { fd: bfazai.sys.MESSAGES, events: bfazai.sys.POLLIN, revents: 0 },
+        ]
+        let _ = bfazai.sys.wait(mut fds, if talking { 20 } else if h.up { 60000 } else { 2000 })
+        link.fill(0)
+        while link.next() is .Some(l) { h.told(std.json.Value.parse_bytes(l) catch { std.json.Bad { .. } => continue }) }
+        if link.ended || link.too_long { break }
+        let told: u64 = bfazai.sys.tray_heard(win)
+        if told & bfazai.sys.TRAY_AGAIN != 0 { h.up = false }
+        if !h.up { h.show() }
+        if talking && h.chords[0] is .Some(c) && !bfazai.sys.key_held(c.vk) {
+            talking = false
+            say_out("up")
+        }
+        // Whatever the daemon opens now is what the user asked for.
+        if told != 0 { bfazai.sys.let_front(daemon) }
+        if told & bfazai.sys.TRAY_KEYS != 0 {
+            talking = true
+            say_out("down")
+        }
+        if told & (bfazai.sys.TRAY_KEYS << 1) != 0 { say_out("type") }
+        if told & bfazai.sys.TRAY_MENU != 0 {
+            let id: u64 = bfazai.sys.choose_from(win, h.menu)
+            bfazai.sys.let_front(daemon)
+            if id != 0 { say_out("pick $id") }
+        } else if told & bfazai.sys.TRAY_CLICK != 0 { say_out("click") }
+    }
+    let _ = bfazai.sys.tray_icon(win, 2, 0, "")
+    bfazai.sys.drop_icon(h.icon)
+}
+
+fn Hold.told(mut h: Hold, v: std.json.Value) needs { bfazai.sys.Sys } {
+    let warn: bool = v.get_view("warn") is .Some(w) && w.as_bool() == .Some(true)
+    if h.icon == 0 || warn != h.warn {
+        let old: u64 = h.icon
+        let n: u64 = bfazai.sys.icon_side()
+        h.icon = bfazai.sys.new_icon(pixels(n, warn), n)
+        h.warn = warn
+        if h.up { let _ = bfazai.sys.tray_icon(h.win, 1, h.icon, h.tip) }
+        bfazai.sys.drop_icon(old)
+    }
+    let tip: str = bfazai.plugin.text_of(v, "tip")
+    if tip != h.tip {
+        h.tip = tip
+        if h.up { let _ = bfazai.sys.tray_icon(h.win, 1, h.icon, h.tip) }
+    }
+    h.menu.clear()
+    if v.get_view("menu") is .Some(all) && all is .List { items } { for k in 0..items.len() {
+        let e: view std.json.Value = items[k]
+        h.menu.push(bfazai.sys.Offer {
+            id: if e.get_view("id") is .Some(n) { n.as_u64() ?? 0 } else { 0 }, label: bfazai.plugin.text_of(e, "label"),
+            on: e.get_view("on") is .Some(x) && x.as_bool() == .Some(true), marked: e.get_view("check") is .Some(x) && x.as_bool() == .Some(true),
+        })
+    } }
+    let keys: Vec<str> = [bfazai.plugin.text_of(v, "talk"), bfazai.plugin.text_of(v, "type")]
+    // All go before any comes, so that two can change places.
+    for i in 0..2u64 { if keys[i] != h.keys[i] && h.chords[i] is .Some(_) {
+        bfazai.sys.give_keys(h.win, i.to_i32())
+        h.chords[i] = .None
+    } }
+    for i in 0..2u64 {
+        if keys[i] == h.keys[i] { continue }
+        h.keys[i] = keys[i].clone()
+        let .Some(c) = bfazai.chord.parse(keys[i]) else { continue }
+        if bfazai.sys.take_keys(h.win, i.to_i32(), c.mods, c.vk) { h.chords[i] = .Some(c) } else { say_out("taken ${["talk", "type"][i]}") }
+    }
+}
+
+fn Hold.show(mut h: Hold) needs { bfazai.sys.Sys } {
+    if h.icon == 0 { return }
+    h.up = bfazai.sys.tray_icon(h.win, 0, h.icon, h.tip)
+}

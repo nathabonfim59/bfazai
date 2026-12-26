@@ -677,7 +677,7 @@ fn Conn.key(mut c: Conn, code: u32, down: bool) {
 }
 
 /// Keys that mean the same in every layout.
-fn fixed_key(vk: u32) -> bool { vk == 8 || vk == 9 || vk == 13 || vk == 27 || vk >= 0x21 && vk <= 0x28 || vk == 0x2e }
+fn fixed_key(vk: u32) -> bool { vk == 8 || vk == 9 || vk == 13 || vk == 27 || vk >= 0x21 && vk <= 0x28 || vk == 0x2e || vk >= 0x70 && vk < 0x88 }
 
 fn Conn.key_went_down(mut c: Conn, t: bfazai.sys.Told) needs { bfazai.sys.Sys } {
     let vk: u32 = t.w.to_u32()

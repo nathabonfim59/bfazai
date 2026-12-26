@@ -751,11 +751,30 @@ fn Pages.options(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
         }
         y = p.card(mut b, mut t, x, y, w, rows) + bfazai.theme.SECTION_GAP
     }
+    if p.own_keys {
+        y = b.section(mut t, "Shortcuts", x, y)
+        y = p.card(mut b, mut t, x, y, w, [p.keys_row(b.k, 0), p.keys_row(b.k, 1)]) + bfazai.theme.SECTION_GAP
+    }
     y = b.section(mut t, "Voice", x, y)
     y = p.card(mut b, mut t, x, y, w, p.voice_rows(t, b.k, w)) + bfazai.theme.SECTION_GAP
     p.body_end = (y + p.body_at - view.y - view.h).max(0.0)
     b.more(view, p.body_at, p.body_end)
     b.everywhere()
+}
+
+/// A shortcut that works in every program: its keys, and buttons to change it.
+fn Pages.keys_row(p: Pages, k: bfazai.theme.Theme, i: u64) -> Line {
+    let l: Line = Line { icon: if i == 0 { bfazai.icons.MIC } else { bfazai.icons.KEYBOARD }, tone: k.icon, title: if i == 0 { "Talk" } else { "Type a request" }, hint: "No shortcut", hint_tone: k.muted, control: .Push("Set…", .Keys(i)) }
+    if p.keys_of(i) is .Some(c) {
+        l.hint = "${std.text.join(c.caps(), " + ")}${if i == 0 { ". Press it again to send, or hold it while you talk" } else { "" }}"
+        l.control = .Pair("Change…", .Keys(i), "Remove", .NoKeys(i))
+    }
+    if p.keys_for == .Some(i) {
+        l.hint = if p.keys_bad == "" { "Press the new keys. Esc keeps what it was" } else { "${p.keys_bad}. Press others, or Esc" }
+        if p.keys_bad != "" { l.hint_tone = k.warn }
+        l.control = .Push("Waiting for keys…", .Keys(i))
+    }
+    l
 }
 
 // ---- setup ----
@@ -840,11 +859,21 @@ fn Pages.setup(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
         y = p.card(mut b, mut t, x, y, w, [row]) + bfazai.theme.SECTION_GAP
     }
     y = b.section(mut t, "Shortcuts", x, y)
-    y = p.card(mut b, mut t, x, y, w, [
+    if p.own_keys {
+        let rows: Vec<Line> = []
+        for i in 0..2u64 {
+            let l: Line = p.keys_row(b.k, i)
+            l.hint = if p.keys_of(i) is .None { "No shortcut. Settings has them" } else if i == 0 { "Press it again to send, or hold it while you talk" } else { "" }
+            l.control = if p.keys_of(i) is .Some(c) { .Keys(c.caps()) } else { .Nothing }
+            rows.push(l)
+        }
+        y = p.card(mut b, mut t, x, y, w, rows)
+    } else { y = p.card(mut b, mut t, x, y, w, [
         Line { icon: bfazai.icons.MIC, tone: b.k.icon, title: "Listen, and send", hint: "", hint_tone: b.k.muted, control: .Keys(["Mod", "Alt", "Space"]) },
         Line { icon: bfazai.icons.KEYBOARD, tone: b.k.icon, title: "Type a request", hint: "", hint_tone: b.k.muted, control: .Keys(["Mod", "Alt", "Return"]) },
         Line { icon: bfazai.icons.INFO, tone: b.k.icon, title: if p.sway { "Add them to sway" } else { "Add them to niri" }, hint: if p.sway { "Paste them into ~/.config/sway/config, then reload it." } else { "Paste them inside the binds {} section of ~/.config/niri/config.kdl." }, hint_tone: b.k.muted, control: .Push(if p.copied == .Some(.Binds) { "Copied" } else { "Copy" }, .Binds) },
-    ]) + bfazai.theme.SECTION_GAP
+    ]) }
+    y += bfazai.theme.SECTION_GAP
     p.body_end = (y + p.body_at - view.y - view.h).max(0.0)
     b.more(view, p.body_at, p.body_end)
     b.everywhere()

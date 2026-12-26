@@ -1,0 +1,155 @@
+/// The icon by the clock, its menu, and shortcuts that work in every program, on Windows. Everywhere else
+/// these do nothing. The icon and the menu are from ttb.
+namespace bfazai.sys
+
+/// What the icon's window was told since the last look, as bits.
+pub const TRAY_MENU: u64 = 1
+pub const TRAY_CLICK: u64 = 2
+/// The taskbar is a new one, and has no icon yet.
+pub const TRAY_AGAIN: u64 = 4
+/// The shortcuts by number from here on.
+pub const TRAY_KEYS: u64 = 256
+const KEPT_TOLD: i32 = 0
+const KEPT_BAR: i32 = 8
+
+/// Notes something for whoever looks next.
+fn note_told(win: u64, bit: u64) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_set_long(win, KEPT_TOLD, Sys.u_get_long(win, KEPT_TOLD) | bit) } }
+
+/// What Windows tells the icon's window; `.None` for what is of no concern here.
+@c_fn("bfazai_tray")
+pub fn tray_told(win: u64, what: u32, w: u64, l: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .Windows {
+        match what {
+            // The icon: a click with the left button, and one with the right or the menu key.
+            0x8001 => {
+                if l & 0xffff == 0x202 { note_told(win, TRAY_CLICK) }
+                if l & 0xffff == 0x205 || l & 0xffff == 0x7b { note_told(win, TRAY_MENU) }
+                // The loop sleeps until something is in the queue, and this isn't.
+                let _ = Sys.u_post(win, 0, 0, 0)
+                return 0
+            },
+            0x312 => {
+                if w < 8 { note_told(win, TRAY_KEYS << w) }
+                return 0
+            },
+            _ => {},
+        }
+        if what != 0 && what.to_u64() == Sys.u_get_long(win, KEPT_BAR) { note_told(win, TRAY_AGAIN) }
+        return Sys.u_default(win, what, w, l)
+    }
+    0
+} }
+
+/// The window that stands for the icon; nobody sees it.
+pub fn tray_window() -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        let me: u64 = Sys.u_module(0)
+        let name: Vec<u16> = wide("bfazai.tray")
+        let n: u64 = name.len()
+        let where: u64 = Sys.w_address16(mut name.items.slice_mut(0, n), NUL, 0)
+        let _ = Sys.u_class([80, Sys.tray_cb().raw(), 16u64 << 32, me, 0, 0, 0, 0, where, 0])
+        let win: u64 = Sys.u_create(0x80, name, wide("bfazai"), 0x8000_0000u32, 0, 0, 0, 0, 0, 0, me, 0)
+        if win != 0 { let _ = Sys.u_set_long(win, KEPT_BAR, Sys.u_message(wide("TaskbarCreated")).to_u64()) }
+        return win
+    }
+    0
+}
+
+/// Hands on the messages there are and answers what the window was told.
+pub fn tray_heard(win: u64) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        while next_told() is .Some(t) { hand_on(t) }
+        return Sys.u_set_long(win, KEPT_TOLD, 0)
+    }
+    0
+}
+
+/// An icon from pixels, opacity first and `side` in each direction.
+pub fn new_icon(px: Vec<u8>, side: u64) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        let color: Vec<u8> = []
+        for i in 0..side * side { for k in 0..4u64 { color.push(px[i * 4 + 3 - k]) } }
+        let mask: u64 = Sys.u_bitmap(side.to_i32(), side.to_i32(), 1, 1, std.Vec.filled(side * side, 0u8))
+        let paint: u64 = Sys.u_bitmap(side.to_i32(), side.to_i32(), 1, 32, color)
+        let icon: u64 = Sys.u_new_icon([1, 0, mask, paint])
+        let _ = Sys.u_delete(mask)
+        let _ = Sys.u_delete(paint)
+        return icon
+    }
+    0
+}
+
+pub fn drop_icon(icon: u64) needs { Sys } { if std.os.target() is .Windows { if icon != 0 { let _ = Sys.u_drop_icon(icon) } } }
+
+/// How large such an icon is, in pixels.
+pub fn icon_side() -> u64 needs { Sys } {
+    if std.os.target() is .Windows { return std.num.clamp(Sys.u_metric(49), 16, 64).to_u64() }
+    16
+}
+
+/// Puts the icon up (0), changes it (1) or takes it away (2); false when there is no taskbar to do it.
+pub fn tray_icon(win: u64, what: u32, icon: u64, tip: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        b.push_u64_le(976)
+        b.push_u64_le(win)
+        b.push_u32_le(1)
+        // A message, an icon and a tip.
+        b.push_u32_le(7)
+        b.push_u64_le(TRAY.to_u64())
+        b.push_u64_le(icon)
+        put_wide(mut b, tip, 128)
+        b.resize(976, 0)
+        return Sys.u_tray(what, b.view_of()) != 0
+    }
+    false
+}
+
+/// Text in a field of `n` units with an end.
+fn put_wide(mut b: std.bytes.Bytes, s: str, n: u64) {
+    let all: Vec<u16> = wide(s)
+    for i in 0..n { b.push_u16_le(if i + 1 < n && i < all.len() { all[i] } else { 0 }) }
+}
+
+/// An entry of a menu.
+pub struct Offer {
+    pub id: u64
+    pub label: str
+    pub on: bool
+    pub marked: bool
+}
+
+/// Shows a menu at the pointer and answers what was chosen, 0 for nothing. It waits for that.
+pub fn choose_from(win: u64, all: Vec<Offer>) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        let menu: u64 = Sys.u_popup()
+        for o in all { let _ = Sys.u_append(menu, (if o.on { 0u32 } else { 1 }) | (if o.marked { 8u32 } else { 0 }), o.id, wide(o.label.replace("&", "&&"))) }
+        let p: Vec<u32> = [0, 0]
+        let _ = Sys.u_pointer_at(mut p.items.slice_mut(0, 2))
+        // Without this it stays open when one clicks elsewhere.
+        let _ = Sys.u_to_front(win)
+        let id: i32 = Sys.u_popup_at(menu, 0x182, near(p[0]), near(p[1]), 0, win, 0)
+        let _ = Sys.u_post(win, 0, 0, 0)
+        let _ = Sys.u_drop_menu(menu)
+        return id.to_u64()
+    }
+    0
+}
+
+/// Takes a shortcut from every program, for a window or with 0 for this thread; false when somebody has it.
+pub fn take_keys(win: u64, id: i32, mods: u32, vk: u32) -> bool needs { Sys } {
+    // Held down, it comes once.
+    if std.os.target() is .Windows { return Sys.u_hotkey(win, id, mods | 0x4000, vk) != 0 }
+    false
+}
+
+pub fn give_keys(win: u64, id: i32) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_no_hotkey(win, id) } }
+
+/// Whether a key is down right now, whoever has the keyboard.
+pub fn key_held(vk: u32) -> bool needs { Sys } {
+    if std.os.target() is .Windows { return Sys.u_async_key(vk.to_i32()) < 0 }
+    false
+}
+
+/// Lets another program come to the front, which the one the user just used may allow.
+pub fn let_front(pid: u32) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_allow_front(pid) } }

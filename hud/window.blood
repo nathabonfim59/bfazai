@@ -284,7 +284,17 @@ fn Window.typed(mut w: Window, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sy
 }
 
 /// A key went down, or is `held` and counts again.
-fn Window.press(mut w: Window, code: u32, held: bool) {
+fn Window.press(mut w: Window, code: u32, held: bool) needs { bfazai.sys.Sys } {
+    if w.pages.keys_for is .Some(_) {
+        if held { return }
+        let c: bfazai.chord.Chord = w.keys.chord(code)
+        // The daemon's own rest while this waits, so whoever has the keys is another program.
+        let free: bool = c.wrong() == "" && bfazai.sys.take_keys(0, 9, c.mods, c.vk)
+        if free { bfazai.sys.give_keys(0, 9) }
+        w.do(w.pages.new_keys(c, free))
+        w.dirty = true
+        return
+    }
     let k: bfazai.typing.Key = w.keys.press(code)
     w.do(if held { w.pages.again(k) } else { w.pages.key(k) })
 }
@@ -363,6 +373,7 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
     match j {
         .Nothing => {},
         .Save => {
+            if w.pages.own_keys { let _ = bfazai.ipc.call("ctl.keys", "{\"Op\":\"go\"}", 1000) catch { bfazai.Fail { .. } => .Null } }
             let why: str = save(w.pages.settings)
             w.pages.bad = why != ""
             w.pages.note = if why == "" { "Saved" } else { why.clone() }
@@ -405,6 +416,7 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             _ => w.voice(exe, a.words()),
         },
         .Plugins => {},
+        .Keys(on) => { let _ = bfazai.ipc.call("ctl.keys", "{\"Op\":\"${if on { "pause" } else { "go" }}\"}", 1000) catch { bfazai.Fail { .. } => .Null } },
         .Choose { files, title } => w.plugin(exe, .Chooser, "{\"what\":\"choose\",\"files\":$files,\"title\":${std.json.encode(title)}}"),
     }
     w.next_order(exe)
@@ -615,6 +627,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
     if w.compositor == 0 || w.shm == 0 || w.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
     w.pages.settings = bfazai.config.current()?
     w.read_history()
+    w.pages.own_keys = std.os.windows()
     w.pages.sway = bfazai.windows.find().kind == .Sway
     w.do(w.pages.go(tab))
     w.show()

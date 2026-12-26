@@ -2,6 +2,8 @@
 namespace bfazai.daemon
 
 const CLOSE_TIME: u64 = 5_000_000_000
+/// The longest that the shortcuts wait for the window.
+const KEYS_REST: u64 = 60_000_000_000
 
 pub struct Options {
     pub demo: bool = false
@@ -53,6 +55,8 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
             }
         },
         "ctl.status" => result = b.status(),
+        // The window is about to be told a new shortcut; the ones there are must not answer meanwhile.
+        "ctl.keys" => b.keys_rest = if text(r.params, "Op") == "pause" { std.sys.Clock.now() + KEYS_REST } else { 0 },
         "ctl.voice" => match try { try_voice(mut b, text(r.params, "Op"), text(r.params, "Lang"))? } {
             .Ok(s) => result = "{\"trial\":${std.json.encode(s)}}",
             .Err(e) => error = e.msg.clone(),
@@ -148,6 +152,19 @@ fn window(exe: str) -> Option<bfazai.sys.Child> needs { bfazai.sys.Sys, std.sys.
     try { .Some(bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe.clone(), "window"], env, cwd: "/", capture: false })?) } catch { bfazai.sys.SysError { .. } => .None }
 }
 
+/// The shortcuts to talk and to type, as settings write them, "" for none.
+fn shortcuts(s: bfazai.config.Settings) -> (str, str) {
+    (keys_of(s.talk_shortcut, bfazai.chord.TALK), keys_of(s.type_shortcut, bfazai.chord.TYPE))
+}
+
+fn keys_of(set: str, usual: str) -> str { if bfazai.chord.meant(set, usual) is .Some(c) { c.text() } else { "" } }
+
+fn taken(which: str, s: bfazai.config.Settings) -> str {
+    let keys: (str, str) = shortcuts(s)
+    let c: Option<bfazai.chord.Chord> = bfazai.chord.parse(if which == "talk" { keys.0 } else { keys.1 })
+    "Another program has ${if c is .Some(x) { std.text.join(x.caps(), "+") } else { "the shortcut" }}. Choose other keys in Settings"
+}
+
 /// Milliseconds until `due`, at most a second.
 fn pause_for(due: u64, now: u64) -> i32 {
     if due == 0 { return 1000 }
@@ -204,9 +221,11 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         b.watch(mut fds)
         let picked: Vec<bfazai.tray.Action> = []
         for i in 0..icons.len() {
+            icons[i].keys = if now < b.keys_rest { ("", "") } else { shortcuts(b.settings) }
             icons[i].pump(b.state(), b.settings.approvals == .Yolo)
             icons[i].watch(mut fds)
             picked = std.mem.take(mut icons[i].chosen)
+            for k in std.mem.take(mut icons[i].taken) { b.notice(taken(k, b.settings)) }
         }
         if picked.contains(.Quit) { break }
         if !picked.is_empty() {

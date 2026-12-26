@@ -1,0 +1,99 @@
+/// A keyboard shortcut that works in every program, as settings keep it: "ctrl+alt+shift+v". "" stands
+/// for the usual one and "off" for none, as in fazai.
+namespace bfazai.chord
+
+pub const TALK: str = "ctrl+alt+shift+v"
+pub const TYPE: str = "ctrl+alt+shift+space"
+pub const OFF: str = "off"
+
+/// The numbers are those of Windows' `RegisterHotKey`.
+const NAMES: [(str, u32); 4] = [("ctrl", 2), ("alt", 1), ("shift", 4), ("win", 8)]
+const KEYS: [(str, u32); 16] = [
+    ("space", 0x20), ("enter", 0x0d), ("tab", 9), ("backspace", 8), ("delete", 0x2e), ("insert", 0x2d), ("home", 0x24), ("end", 0x23),
+    ("pageup", 0x21), ("pagedown", 0x22), ("left", 0x25), ("up", 0x26), ("right", 0x27), ("down", 0x28), ("escape", 0x1b), ("pause", 0x13),
+]
+
+@derive(Copy, Eq)
+pub struct Chord {
+    pub mods: u32
+    pub vk: u32
+}
+
+pub fn parse(s: str) -> Option<Chord> {
+    let c: Chord = Chord { mods: 0, vk: 0 }
+    for w in std.text.ascii_lower_str(s).split("+") {
+        if NAMES.find_index({ n => n.0 == w }) is .Some(i) {
+            c.mods |= NAMES[i].1
+            continue
+        }
+        if c.vk != 0 { return .None }
+        c.vk = key(w)
+        if c.vk == 0 { return .None }
+    }
+    if c.vk == 0 { .None } else { .Some(c) }
+}
+
+fn key(w: str) -> u32 {
+    if KEYS.find_index({ k => k.0 == w }) is .Some(i) { return KEYS[i].1 }
+    if w.len() == 1 {
+        let b: u8 = w.byte(0)
+        if b >= '0' && b <= '9' { return b.to_u32() }
+        if b >= 'a' && b <= 'z' { return b.to_u32() - 32 }
+        return 0
+    }
+    if !w.starts_with("f") { return 0 }
+    let n: u64 = std.num.parse_u64(w[1..w.len()]) ?? 0
+    if n >= 1 && n <= 24 { 0x6f + n.to_u32() } else { 0 }
+}
+
+fn name(vk: u32) -> str {
+    if KEYS.find_index({ k => k.1 == vk }) is .Some(i) { return KEYS[i].0.clone() }
+    if vk >= 0x70 && vk < 0x88 { return "f${vk - 0x6f}" }
+    if vk >= '0' && vk <= '9' || vk >= 'A' && vk <= 'Z' { return std.text.ascii_lower_str(std.text.from_scalar(vk)) }
+    ""
+}
+
+/// As settings keep it, "" when it has a key without a name here.
+pub fn Chord.text(c: Chord) -> str {
+    let all: Vec<str> = []
+    for n in NAMES { if c.mods & n.1 != 0 { all.push(n.0.clone()) } }
+    if name(c.vk) == "" { return "" }
+    all.push(name(c.vk))
+    std.text.join(all, "+")
+}
+
+fn capital(w: str) -> str {
+    let head: str = w[0..1].clone()
+    let first: str = std.text.ascii_upper_str(head)
+    let rest: str = w[1..w.len()].clone()
+    "$first$rest"
+}
+
+/// Its keys as they are written on the keyboard.
+pub fn Chord.caps(c: Chord) -> Vec<str> {
+    let all: Vec<str> = []
+    for part in c.text().split("+") {
+        let w: str = part.clone()
+        all.push(match w {
+            "pageup" => "Page Up",
+            "pagedown" => "Page Down",
+            "escape" => "Esc",
+            _ => if w == "" { continue } else { capital(w) },
+        })
+    }
+    all
+}
+
+/// Why this can't be a shortcut, or "".
+pub fn Chord.wrong(c: Chord) -> str {
+    let n: u64 = 0
+    for m in NAMES { if c.mods & m.1 != 0 { n += 1 } }
+    if c.text() == "" { return "That key can't be used" }
+    if n >= 2 || n == 1 && c.vk >= 0x70 && c.vk < 0x88 { "" } else { "Use at least two of Ctrl, Alt, Shift and Win, or one with a function key" }
+}
+
+/// What a setting means, `.None` for no shortcut.
+pub fn meant(setting: str, usual: str) -> Option<Chord> { if setting == OFF { .None } else { parse(if setting == "" { usual } else { setting }) } }
+
+/// Whether settings may say this.
+pub fn fits(setting: str) -> bool { setting == "" || setting == OFF || parse(setting) is .Some(c) && c.wrong() == "" }

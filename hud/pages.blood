@@ -31,12 +31,15 @@ pub enum Do {
     Binds
     /// Adds the user to the input group.
     Group
+    /// Asks for new keys for the shortcut to talk (0) or to type (1), and leaves it without any.
+    Keys(u64)
+    NoKeys(u64)
     /// Something that only covers what is under it.
     Still
 }
 
 /// What the window has to carry out.
-pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group, Voice(Voicing), Plugins, Choose { files: bool, title: str } }
+pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group, Voice(Voicing), Plugins, Choose { files: bool, title: str }, Keys(bool) }
 
 /// Something the keyboard can reach. Tab goes from group to group, the arrows within one.
 @derive(Copy)
@@ -64,6 +67,9 @@ pub struct Pages {
     /// The daemon answers, and works on the current conversation.
     pub up: bool = false
     pub busy: bool = false
+    /// The shortcut whose new keys are waited for, and what is wrong with those that came.
+    pub keys_for: Option<u64> = .None
+    pub keys_bad: str = ""
     /// The conversation that is read, laid out, and what it was laid out for.
     paper: bfazai.paper.Paper = bfazai.paper.Paper {}
     paper_of: str = ""
@@ -86,6 +92,8 @@ pub struct Pages {
     pub startup: Option<bfazai.autostart.State> = .None
     pub startup_bad: str = ""
     pub starting: bool = false
+    /// bfazai has the shortcuts itself, as the system lets it, and the compositor has none.
+    pub own_keys: bool = false
     /// The window runs under sway, whose shortcuts are written another way than niri's.
     pub sway: bool = false
     /// Where the user stands with the input group, the command that adds them, and how that went.
@@ -379,6 +387,12 @@ pub fn Pages.point(mut p: Pages, at: Option<bfazai.Point>) -> Vec<bfazai.Rect> {
 }
 
 fn Pages.act(mut p: Pages, what: Do) -> Job {
+    let old: Job = p.keep_keys()
+    let next: Job = p.act_on(what)
+    if next is .Nothing { old } else { next }
+}
+
+fn Pages.act_on(mut p: Pages, what: Do) -> Job {
     let menu: Option<u64> = p.menu
     p.menu = .None
     match what {
@@ -467,11 +481,48 @@ fn Pages.act(mut p: Pages, what: Do) -> Job {
             return .Group
         },
         .Check => return .Check,
+        .Keys(k) => {
+            p.keys_for = .Some(k)
+            p.keys_bad = ""
+            return .Keys(true)
+        },
+        .NoKeys(k) => {
+            p.set_keys(k, bfazai.chord.OFF)
+            return .Save
+        },
         .Voice(a) => return p.voicing(a),
         .Plug(a) => return p.plug(a),
         _ => {},
     }
     .Nothing
+}
+
+fn Pages.keys_of(p: Pages, k: u64) -> Option<bfazai.chord.Chord> {
+    if k == 0 { bfazai.chord.meant(p.settings.talk_shortcut, bfazai.chord.TALK) } else { bfazai.chord.meant(p.settings.type_shortcut, bfazai.chord.TYPE) }
+}
+
+fn Pages.set_keys(mut p: Pages, k: u64, keys: str) { if k == 0 { p.settings.talk_shortcut = keys.clone() } else { p.settings.type_shortcut = keys.clone() } }
+
+/// Keys went down while a new shortcut is waited for; `free` says that no other program has them.
+pub fn Pages.new_keys(mut p: Pages, c: bfazai.chord.Chord, free: bool) -> Job {
+    let .Some(k) = p.keys_for else { return .Nothing }
+    if c.mods == 0 && c.vk == 0x1b { return p.keep_keys() }
+    let why: str = c.wrong()
+    if why == "" && p.keys_of(1 - k) == .Some(c) { why = "bfazai has these keys for the other shortcut" }
+    if why == "" && !free { why = "Another program has these keys" }
+    p.keys_bad = why.clone()
+    if why != "" { return .Nothing }
+    p.set_keys(k, c.text())
+    p.keys_for = .None
+    .Save
+}
+
+/// Nothing new came: the old keys stay.
+pub fn Pages.keep_keys(mut p: Pages) -> Job {
+    if p.keys_for is .None { return .Nothing }
+    p.keys_for = .None
+    p.keys_bad = ""
+    .Keys(false)
 }
 
 fn Pages.turn(mut p: Pages) {

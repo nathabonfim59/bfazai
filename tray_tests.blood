@@ -1,6 +1,6 @@
 namespace bfazai.tray
 
-fn idle() -> Tray { Tray { c: bfazai.bus.Conn { fd: -1, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() } } }
+fn idle() -> Tray { over(bfazai.bus.Conn { fd: -1, inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }, .Idle, false) }
 
 fn ask(mut t: Tray, path: str, iface: str, member: str, move body: Vec<bfazai.bus.Value>) -> Said {
     let a: Said = t.answer(bfazai.bus.Msg { path: path.clone(), iface: iface.clone(), member: member.clone(), body })

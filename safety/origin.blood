@@ -84,6 +84,7 @@ pub fn refusal(method: str) -> Option<str> {
         "ctl.new" => "end your conversation",
         "ctl.approve" => "answer for you",
         "ctl.deny" => "answer for you",
+        "ctl.keys" => "stop your shortcuts",
         _ => if method.starts_with("tools.") { "use its tools" } else { return .None },
     }
     .Some("only you can do this: a command that bfazai runs can't $what")

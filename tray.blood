@@ -28,6 +28,16 @@ pub struct Tray {
     yolo: bool = false
     /// What was chosen since the caller last looked.
     pub chosen: Vec<Action> = []
+    /// The shortcuts to talk and to type, and which of them another program has, for Windows.
+    pub keys: (str, str)
+    pub taken: Vec<str> = []
+    /// The process with the icon there, see `tray_win.blood`: what it says, what it was told, when to
+    /// start another, and since when the shortcut to talk is down.
+    room: Option<bfazai.sys.Child> = .None
+    heard: std.bytes.Bytes
+    said: str = ""
+    next: u64 = 0
+    down: u64 = 0
 }
 
 fn entries(state: bfazai.State, yolo: bool) -> Vec<Entry> {
@@ -251,10 +261,13 @@ fn Tray.register(mut t: Tray) {
     t.send(bfazai.bus.Msg { flags: 3, dest: WATCHER.clone(), path: "/StatusNotifierWatcher", iface: WATCHER.clone(), member: "RegisterStatusNotifierItem", sig: "s", body: [text(me)] })
 }
 
+fn over(move c: bfazai.bus.Conn, state: bfazai.State, yolo: bool) -> Tray { Tray { c, state, yolo, keys: ("", ""), heard: std.bytes.Bytes.new() } }
+
 /// Puts the icon up, now or whenever a tray appears. `.None` without a session bus.
 pub fn open(state: bfazai.State, yolo: bool) -> Option<Tray> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } {
+    if std.os.windows() { return .Some(over(bfazai.bus.Conn { fd: -1, dead: "none", inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }, state, yolo)) }
     let c: bfazai.bus.Conn = bfazai.bus.session() catch { bfazai.Fail { .. } => return .None }
-    let t: Tray = Tray { c, state, yolo }
+    let t: Tray = over(move c, state, yolo)
     let rule: str = "type='signal',sender='$BUS',interface='$BUS',member='NameOwnerChanged',arg0='$WATCHER'"
     t.send(bfazai.bus.Msg { flags: 1, dest: BUS.clone(), path: "/org/freedesktop/DBus", iface: BUS.clone(), member: "AddMatch", sig: "s", body: [text(rule)] })
     t.register()
@@ -263,11 +276,18 @@ pub fn open(state: bfazai.State, yolo: bool) -> Option<Tray> needs { bfazai.sys.
 }
 
 pub fn Tray.watch(t: Tray, mut fds: Vec<bfazai.sys.PollFd>) {
+    if t.room is .Some(c) { fds.push(bfazai.sys.PollFd { fd: c.stdout, events: bfazai.sys.POLLIN, revents: 0 }) }
     if t.c.fd >= 0 && t.c.dead == "" { fds.push(bfazai.sys.PollFd { fd: t.c.fd, events: if t.c.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
 }
 
 /// Answers the tray and tells it what changed.
-pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sys.Sys } {
+pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sys.Sys, std.sys.Host } {
+    if std.os.windows() {
+        t.state = state
+        t.yolo = yolo
+        t.pump_room(std.sys.Clock.now())
+        return
+    }
     if t.c.dead != "" { return }
     t.c.fill()
     while t.c.next() is .Some(m) {
@@ -296,4 +316,7 @@ pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sy
     t.c.fill()
 }
 
-pub fn Tray.close(mut t: Tray) needs { bfazai.sys.Sys } { t.c.close() }
+pub fn Tray.close(mut t: Tray) needs { bfazai.sys.Sys } {
+    t.drop_room(0)
+    t.c.close()
+}

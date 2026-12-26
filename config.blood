@@ -47,6 +47,10 @@ pub struct Settings {
     pub theme: str = ""
     /// Whether plugins and the agent may show pages of their own.
     pub allow_html: bool = false
+    /// Shortcuts to talk and to type a request that work in every program, see `chord.blood`. Windows and
+    /// macOS only: on Linux they belong to the compositor.
+    pub talk_shortcut: str = ""
+    pub type_shortcut: str = ""
 }
 
 pub fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
@@ -86,6 +90,8 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.show_overlay = flag(v, "show_overlay", s.show_overlay)?
     s.speak_replies = flag(v, "speak_replies", s.speak_replies)?
     s.allow_html = flag(v, "allow_html", s.allow_html)?
+    s.talk_shortcut = text(v, "talk_shortcut", s.talk_shortcut)?
+    s.type_shortcut = text(v, "type_shortcut", s.type_shortcut)?
     s.speak_steps = flag(v, "speak_steps", s.speak_steps)?
     s.speak_engine = text(v, "speak_engine", s.speak_engine)?
     s.speak_voice_en = text(v, "speak_voice_en", s.speak_voice_en)?
@@ -127,6 +133,8 @@ fn validate(s: Settings) fails { bfazai.Fail } {
     if s.speak_voice_pt.len() > 512 || junk(s.speak_voice_pt, false) { fail wrong("speak_voice_pt is not a voice") }
     if s.speak_speed != 0 && (s.speak_speed < 50 || s.speak_speed > 200) { fail wrong("speak_speed ${s.speak_speed} is not between 50 and 200") }
     if s.speak_volume > 100 { fail wrong("speak_volume ${s.speak_volume} is not between 0 and 100") }
+    if !bfazai.chord.fits(s.talk_shortcut) { fail wrong("talk_shortcut ${bfazai.quote(s.talk_shortcut)} is not a shortcut like ctrl+alt+shift+v, off or empty") }
+    if !bfazai.chord.fits(s.type_shortcut) { fail wrong("type_shortcut ${bfazai.quote(s.type_shortcut)} is not a shortcut like ctrl+alt+shift+space, off or empty") }
     if junk(s.language, false) { fail wrong("language ${bfazai.quote(s.language)} contains control characters") }
 }
 
@@ -158,6 +166,8 @@ pub fn show(s: Settings) -> str {
     o.raw("speak_volume", "${s.speak_volume}")
     o.text("theme", s.theme)
     o.flag("allow_html", s.allow_html)
+    o.text("talk_shortcut", s.talk_shortcut)
+    o.text("type_shortcut", s.type_shortcut)
     o.end()
 }
 
