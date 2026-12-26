@@ -13,6 +13,13 @@ const GRACE: u64 = 1_000_000_000
 const MAX_IN: u64 = 8388608
 const MAX_OUT: u64 = 1048576
 const MAX_ERROR: u64 = 1024
+const MAX_ID: u64 = 64
+const MAX_QUEUED: u64 = 16
+
+/// What the page can be asked for.
+const METHODS: [str; 14] = [
+    "tabs", "activate", "open", "close", "navigate", "snapshot", "click", "fill", "select", "press", "scroll", "text", "screenshot", "wait",
+]
 
 pub const GONE: str = "Browser extension is not connected"
 pub const UNKNOWN: str = "Browser action outcome unknown; check the page before retrying"
@@ -111,14 +118,33 @@ pub fn Bridge.handle(mut b: Bridge, conn: u64, id: u64, method: str, p: std.json
 
 fn Bridge.take_reply(mut b: Bridge, p: std.json.Value) -> str {
     let id: str = text(p, "id")
+    let why: str = bad_reply(p)
+    if why != "" { return why }
     let error: str = text(p, "error")
     let .Some(at) = b.calls.find_index({ c => c.id == id && c.delivered && c.reply is .None }) else { return STALE.clone() }
     if b.calls[at].left {
         b.calls.retain { c => c.id != id }
         return ""
     }
-    b.calls[at].reply = .Some(if error != "" { .Err(clean(error)) } else if p.get_view("result") is .Some(r) && r.is_object() { .Ok(std.json.encode(r.to_owned())) } else { .Err("malformed browser result") })
+    b.calls[at].reply = .Some(if error != "" { .Err(clean(error)) } else if p.get_view("result") is .Some(r) { .Ok(std.json.encode(r.to_owned())) } else { .Err("malformed browser result") })
     ""
+}
+
+/// What is wrong with the form of a reply, or "".
+fn bad_reply(p: std.json.Value) -> str {
+    let id: str = text(p, "id")
+    if id == "" || id.len() > MAX_ID || !one_line(id) { return "invalid browser command id" }
+    let result: Option<view std.json.Value> = p.get_view("result")
+    let error: Option<view std.json.Value> = p.get_view("error")
+    if result.is_some() == error.is_some() { return "a browser reply needs exactly one of result or error" }
+    if result is .Some(r) { return if r.is_object() { "" } else { "a browser reply's result must be a JSON object" } }
+    let said: str = text(p, "error")
+    if said == "" || said.len() > MAX_ERROR || !one_line(said) { "invalid browser error text" } else { "" }
+}
+
+fn one_line(s: str) -> bool {
+    for c in s.chars() { if c < 32 || c == 127 { return false } }
+    true
 }
 
 const STALE: str = "unknown or stale browser command reply"
@@ -134,6 +160,7 @@ pub fn Bridge.start(mut b: Bridge, token: str, method: str, args: str, acts: boo
     if b.token == "" { fail bfazai.Fail { msg: GONE.clone() } }
     if b.token != token { fail bfazai.Fail { msg: "browser connection changed since this call was prepared; prepare again" } }
     if args.len() > MAX_OUT - 4096 { fail bfazai.Fail { msg: "browser command arguments are too large" } }
+    if b.calls.filter({ c => !c.delivered && c.reply is .None }).len() >= MAX_QUEUED { fail bfazai.Fail { msg: "too many browser commands are pending" } }
     b.seq += 1
     let id: str = "call-${b.seq}"
     b.calls.push(Call { id: id.clone(), method: method.clone(), args: args.clone(), acts, due: now + CALL_TIME, wall: (wall_ns + CALL_TIME.to_i64()) / 1_000_000 })
@@ -228,6 +255,9 @@ struct Host {
     token: str = ""
     poll: u64 = 0
     replies: Vec<u64> = []
+    /// When the running poll was asked, and when something first waited for the browser to take it.
+    asked: u64 = 0
+    since: u64 = 0
     greeted: bool = false
 }
 
@@ -237,11 +267,15 @@ fn Host.ask(mut h: Host, method: str, params: str) -> u64 {
     h.seq
 }
 
-fn Host.frame(mut h: Host, json: str) fails { bfazai.Fail } {
+fn Host.frame(mut h: Host, json: str, now: u64) fails { bfazai.Fail } {
     if json.len() > MAX_OUT { fail bfazai.Fail { msg: "browser host: message is too large" } }
+    if h.out.is_empty() { h.since = now }
     h.out.push_u32_le(json.len().to_u32())
     h.out.push_str(json)
 }
+
+/// Whether the browser has left a message lying for so long that the page may no longer act on it.
+fn Host.stuck(h: Host, now: u64) -> bool { !h.out.is_empty() && now >= h.since + LEASE }
 
 /// The next whole message from the browser.
 fn Host.next(mut h: Host) -> Option<std.json.Value> fails { bfazai.Fail } {
@@ -262,18 +296,33 @@ fn Host.from_browser(mut h: Host, v: std.json.Value) fails { bfazai.Fail } {
         let _ = h.ask("browser.attach", "{\"version\":$PROTOCOL}")
         return
     }
-    if h.token == "" || text(v, "type") != "reply" || text(v, "id") == "" { fail bfazai.Fail { msg: "browser host: unexpected message" } }
+    if h.token == "" || text(v, "type") != "reply" { fail bfazai.Fail { msg: "browser host: unexpected message" } }
+    let why: str = bad_reply(v)
+    if why != "" { fail bfazai.Fail { msg: "browser host: $why" } }
     let o: bfazai.Obj = bfazai.obj()
     o.text("token", h.token)
     o.text("id", text(v, "id"))
-    let result: Option<std.json.Value> = if v.get_view("result") is .Some(r) { .Some(r.to_owned()) } else { .None }
-    let error: str = text(v, "error")
-    if (result is .Some(_)) == (error != "") || error.len() > MAX_ERROR { fail bfazai.Fail { msg: "browser host: a reply needs one of result or error" } }
-    if result is .Some(r) { o.raw("result", std.json.encode(r)) } else { o.text("error", error) }
+    if v.get_view("result") is .Some(r) { o.raw("result", std.json.encode(r.to_owned())) } else { o.text("error", text(v, "error")) }
     h.replies.push(h.ask("browser.reply", o.end()))
 }
 
-fn Host.from_daemon(mut h: Host, line: [u8]) fails { bfazai.Fail } {
+/// Checks a message for the page: this program is the last to see it.
+fn bad_message(m: std.json.Value) -> str {
+    let id: str = text(m, "id")
+    let kind: str = text(m, "type")
+    if id == "" || id.len() > MAX_ID || !one_line(id) { return "invalid command id" }
+    if kind == "cancel" {
+        for k in ["method", "args", "deadline_ms", "version"] { if m.get_view(k) is .Some(_) { return "cancel message carries unexpected fields" } }
+        return ""
+    }
+    if kind != "call" { return "unexpected message type ${bfazai.quote(kind)}" }
+    let method: str = text(m, "method")
+    if !METHODS.any({ x => x == method }) { return "unsupported browser method ${bfazai.quote(method)}" }
+    if number(m, "deadline_ms") <= 0 { return "call message is missing a deadline" }
+    if m.get_view("args") is .Some(a) && a.is_object() { "" } else { "call arguments must be a JSON object" }
+}
+
+fn Host.from_daemon(mut h: Host, line: [u8], now: u64, wall_ms: i64) fails { bfazai.Fail } {
     let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "browser host: unreadable answer from bfazai" } }
     let id: u64 = number(v, "id").to_u64()
     let error: str = text(v, "error")
@@ -288,8 +337,22 @@ fn Host.from_daemon(mut h: Host, line: [u8]) fails { bfazai.Fail } {
     if h.token == "" {
         h.token = text(r.to_owned(), "token")
         if h.token == "" { fail bfazai.Fail { msg: "browser host: no session" } }
-        h.frame("{\"type\":\"ready\",\"version\":$PROTOCOL}")?
-    } else if r.get_view("message") is .Some(m) { h.frame(std.json.encode(m.to_owned()))? }
+        h.frame("{\"type\":\"ready\",\"version\":$PROTOCOL}", now)?
+    } else if r.get_view("message") is .Some(m) {
+        if h.asked != 0 && now >= h.asked + LEASE { fail bfazai.Fail { msg: "browser host: a command arrived after the session lease expired" } }
+        let msg: std.json.Value = m.to_owned()
+        let why: str = bad_message(msg)
+        if why != "" { fail bfazai.Fail { msg: "browser host: $why" } }
+        if text(msg, "type") == "call" && number(msg, "deadline_ms") <= wall_ms {
+            // An action must not happen after it was given up: answer in the page's place.
+            let o: bfazai.Obj = bfazai.obj()
+            o.text("token", h.token)
+            o.text("id", text(msg, "id"))
+            o.text("error", "browser command deadline expired before delivery")
+            h.replies.push(h.ask("browser.reply", o.end()))
+        } else { h.frame(std.json.encode(msg), now)? }
+    }
+    h.asked = now
     h.poll = h.ask("browser.poll", "{\"token\":${std.json.encode(h.token)}}")
 }
 
@@ -313,12 +376,13 @@ pub fn host(origin: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.F
         }
         while h.next()? is .Some(v) { h.from_browser(v)? }
         h.io.fill(fd)
-        while h.io.next() is .Some(line) { h.from_daemon(line)? }
+        while h.io.next() is .Some(line) { h.from_daemon(line, std.sys.Clock.now(), std.sys.Clock.wall().ns / 1_000_000)? }
         if h.io.ended || h.io.too_long || !h.io.flush(fd) { fail bfazai.Fail { msg: "browser host: bfazai closed the connection" } }
         if !h.out.is_empty() {
             let .Some(n) = bfazai.sys.write_some(1, h.out.view_of()) else { return }
             h.out.consume(n)
         }
+        if h.stuck(std.sys.Clock.now()) { fail bfazai.Fail { msg: "browser host: the browser does not take messages" } }
         if !h.greeted && std.sys.Clock.now() > hello_by { fail bfazai.Fail { msg: "browser host: no hello from the extension" } }
         let fds: Vec<bfazai.sys.PollFd> = [
             bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
@@ -331,7 +395,14 @@ pub fn host(origin: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.F
 
 // ---- setting it up ----
 
-const BROWSERS: [(str, str); 4] = [("chrome", "google-chrome"), ("chromium", "chromium"), ("helium", "net.imput.helium"), ("brave", "BraveSoftware/Brave-Browser")]
+/// Their names and their folders below the folder for settings.
+const BROWSERS: [(str, str); 5] = [("chrome", "google-chrome"), ("chromium", "chromium"), ("edge", "microsoft-edge"), ("helium", "net.imput.helium"), ("brave", "BraveSoftware/Brave-Browser")]
+
+pub fn browser_names() -> str {
+    let out: Vec<str> = []
+    for b in BROWSERS { out.push(b.0.clone()) }
+    std.text.join(out, ", ")
+}
 
 fn put(path: str, data: str) needs { std.sys.Host } fails { bfazai.Fail } {
     let ok: bool = try {
@@ -346,7 +417,7 @@ fn put(path: str, data: str) needs { std.sys.Host } fails { bfazai.Fail } {
 pub fn install(which: str) -> Vec<str> needs { std.sys.Host } fails { bfazai.Fail } {
     let some: Vec<(str, str)> = []
     for b in BROWSERS { if which == "all" || which == b.0 { some.push(b.clone()) } }
-    if some.is_empty() { fail bfazai.Fail { msg: "browser install: ${bfazai.quote(which)} is not one of chrome, chromium, helium, brave, all" } }
+    if some.is_empty() { fail bfazai.Fail { msg: "browser install: ${bfazai.quote(which)} is not one of ${browser_names()}, all" } }
     let root: str = bfazai.config.base("XDG_CONFIG_HOME", ".config")
     let exe: str = std.sys.Process.self_path() catch { _ => fail bfazai.Fail { msg: "browser install: can't find my own program file" } }
     // The browser starts this very program, with the extension's address as its argument.

@@ -94,3 +94,72 @@ test "a given-up command is cancelled in the page before the next one starts" {
     assert said(mut b, 4).contains("call-2")
     assert state(b.result(second)) == "waiting"
 }
+
+test "no more than sixteen commands wait for the page" {
+    let b: Bridge = joined()
+    for _ in 0..16 { assert begin(mut b, true, S).starts_with("call-") }
+    assert begin(mut b, true, S) == "!too many browser commands are pending"
+}
+
+test "a reply must be one result or one short line of error" {
+    let b: Bridge = joined()
+    let id: str = begin(mut b, true, S)
+    send(mut b, 2, "browser.poll", "{\"token\":\"tok\"}", S)
+    b.tick(S)
+    let long: str = std.text.repeat("x", 1025)
+    let bad: [str; 6] = ["", ",\"result\":{},\"error\":\"both\"", ",\"result\":[]", ",\"error\":\"two\\nlines\"", ",\"error\":\"$long\"", ",\"error\":7"]
+    for i in 0..bad.len() {
+        let n: u64 = 10 + i
+        send(mut b, n, "browser.reply", "{\"token\":\"tok\",\"id\":\"$id\"${bad[i]}}", S)
+        assert said(mut b, n).starts_with("!")
+        assert state(b.result(id)) == "waiting"
+    }
+}
+
+fn hosting() -> Host {
+    Host { out: std.bytes.Bytes.new(), input: std.bytes.Bytes.new(), io: bfazai.sys.lines(MAX_IN), greeted: true, token: "tok" }
+}
+
+fn from_daemon(mut h: Host, message: str, now: u64, wall_ms: i64) -> str {
+    try {
+        h.from_daemon(std.bytes.of_str("{\"id\":1,\"result\":{\"message\":$message}}"), now, wall_ms)?
+        ""
+    } catch { bfazai.Fail { msg } => msg }
+}
+
+const CALL: str = "{\"type\":\"call\",\"id\":\"call-1\",\"method\":\"click\",\"args\":{},\"deadline_ms\":5000}"
+
+test "the host never hands the page a command whose time is up" {
+    let h: Host = hosting()
+    assert from_daemon(mut h, CALL, S, 4999) == ""
+    assert !h.out.is_empty()
+    let late: Host = hosting()
+    assert from_daemon(mut late, CALL, S, 5000) == ""
+    assert late.out.is_empty()
+    assert late.replies.len() == 1
+}
+
+test "the host passes on only the commands it knows" {
+    let h: Host = hosting()
+    assert from_daemon(mut h, CALL.replace("click", "evaluate"), S, 1).contains("unsupported browser method")
+    assert from_daemon(mut h, CALL.replace("\"args\":{}", "\"args\":[]"), S, 1).contains("must be a JSON object")
+    assert from_daemon(mut h, CALL.replace("5000", "0"), S, 1).contains("missing a deadline")
+    assert from_daemon(mut h, "{\"type\":\"cancel\",\"id\":\"call-1\",\"method\":\"click\"}", S, 1).contains("unexpected fields")
+    assert from_daemon(mut h, "{\"type\":\"hello\",\"id\":\"call-1\"}", S, 1).contains("unexpected message type")
+    assert h.out.is_empty()
+}
+
+test "the host gives up when an answer or the browser takes longer than the lease" {
+    let h: Host = hosting()
+    h.asked = S
+    assert from_daemon(mut h, CALL, S + LEASE, 1).contains("after the session lease expired")
+    assert !h.stuck(S + LEASE)
+    h.frame("{}", S)?
+    assert !h.stuck(S + LEASE - 1)
+    assert h.stuck(S + LEASE)
+}
+
+test "the extension can be connected in every supported browser" {
+    assert BROWSERS.any({ b => b.0 == "edge" && b.1 == "microsoft-edge" })
+    assert browser_names() == "chrome, chromium, edge, helium, brave"
+}

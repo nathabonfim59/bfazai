@@ -18,7 +18,7 @@ usage: bfazai [command]
   ctl yolo on|off|toggle  toggle approvals between yolo (ask for nothing) and the default
   ctl status        print the current state as JSON
   mcp               MCP stdio server for the agent (bfazai starts it)
-  browser install [chrome|chromium|helium|brave|all]  connect the browser extension
+  browser install [chrome|chromium|edge|helium|brave|all]  connect the browser extension
   doctor            check the setup and print fixes
   version
 BFAZAI_TRACE_DIR=<dir> makes the daemon write the times of its steps there
@@ -74,7 +74,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
 }
 
 fn browser(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.sys.IoError } {
-    if args.is_empty() || args.len() > 2 || args[0] != "install" { fail Fail { msg: "usage: bfazai browser install [chrome|chromium|helium|brave|all]" } }
+    if args.is_empty() || args.len() > 2 || args[0] != "install" { fail Fail { msg: "usage: bfazai browser install [chrome|chromium|edge|helium|brave|all]" } }
     for p in bfazai.browser.install(if args.len() == 2 { args[1] } else { "all" })? { std.sys.Stdio.write_out("wrote $p\n")? }
     let dir: str = bfazai.browser.extension_dir()
     std.sys.Stdio.write_out("Now open chrome://extensions, turn on Developer mode, choose \"Load unpacked\" and pick ${if dir == "" { "the extension folder" } else { dir }}\n")?
