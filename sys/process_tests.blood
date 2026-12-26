@@ -1,5 +1,12 @@
 namespace bfazai.sys
 
+/// A shell line of a test with the programs where this system has them. macOS has no `setsid`; the machine
+/// that tests there gets one, see `.github/workflows/mac.yml`.
+pub fn line_here(s: str) -> str {
+    if !std.os.macos() { return s.clone() }
+    s.replace("/usr/bin/setsid", "setsid").replace("setsid", "/usr/local/bin/setsid").replace("/usr/bin/sleep", "/bin/sleep")
+}
+
 /// The name this process was started with, its `argv[0]`.
 pub fn own_name() -> str needs { Sys } {
     if std.os.target() is .Linux {

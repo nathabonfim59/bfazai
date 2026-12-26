@@ -417,12 +417,13 @@ fn answer_reader(win: u64, w: u64, l: u64) -> u64 needs { Sys } {
 
 /// Whether anybody asks a window what is in it, or waits for news.
 pub fn reader_there(win: u64) -> bool needs { Sys } {
+    if std.os.macos() { return mac_reader_there(win) }
     if std.os.target() is .Windows { return win != 0 && (Sys.a_get_prop(win, wide(P_TABLES)) != 0 || Sys.a_listening() != 0) }
     false
 }
 
 /// What a window shows now; says what is different.
-pub fn tell_parts(win: u64, title: str, all: Vec<Part>) needs { Sys } { if std.os.target() is .Windows {
+pub fn tell_parts(win: u64, title: str, all: Vec<Part>) needs { Sys } { if std.os.macos() { mac_tell_parts(win, title, all) } else if std.os.target() is .Windows {
     if win == 0 { return }
     let was: Vec<Part> = told_in(win).1
     let b: Vec<u8> = std.bytes.of_str(parts_text(title, all))
@@ -467,7 +468,7 @@ fn changed(win: u64, id: u64, what: i32, kind: u64, v: u64) needs { Sys } { if s
 } }
 
 /// Has it said now, wherever the reader is; `now` when it can't wait.
-pub fn say_aloud(win: u64, s: str, now: bool) needs { Sys } { if std.os.target() is .Windows {
+pub fn say_aloud(win: u64, s: str, now: bool) needs { Sys } { if std.os.macos() { mac_say(win, s, now) } else if std.os.target() is .Windows {
     if win == 0 || Sys.a_listening() == 0 { return }
     let _ = Sys.o_begin(0, 6)
     let root: u64 = provider(win, 0)

@@ -1,0 +1,499 @@
+/// Our own windows on macOS: what `glass.blood` does on Windows, with the same messages. There every
+/// place is in pixels, but macOS counts in points, of which each screen makes one or two pixels. So all
+/// pixels here are those of the finest screen there is, whichever screen a thing is on: `fineness` of
+/// them are a point, and a coarser screen shows a window scaled down.
+namespace bfazai.sys
+
+/// How many pixels a point has.
+pub fn fineness() -> f64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let most: f64 = 1.0
+        let all: u64 = msg(ns("NSScreen"), "screens")
+        for i in 0..msg(all, "count") { most = most.max(real_of(msg1(all, "objectAtIndex:", i), "backingScaleFactor")) }
+        return most.min(4.0)
+    }
+    1.0
+}
+
+fn dots(v: f64) -> i32 needs { Sys } { (v * fineness()).round().to_i32() }
+
+/// How high the main screen is, from whose lower edge windows count upwards; everything else counts down
+/// from its upper one.
+fn main_height() -> f64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.cg_bounds(Sys.cg_main()).h }
+    0.0
+}
+
+/// A part of the screen as windows count it.
+fn upward(b: Box) -> Area needs { Sys } {
+    let s: f64 = fineness()
+    Area { x: b.x.to_f64() / s, y: main_height() - (b.y + b.h).to_f64() / s, w: b.w.to_f64() / s, h: b.h.to_f64() / s }
+}
+
+fn downward(r: Area) -> Box needs { Sys } { Box { x: dots(r.x), y: dots(main_height() - r.y - r.h), w: dots(r.w), h: dots(r.h) } }
+
+fn box_at(r: Area) -> Box needs { Sys } { Box { x: dots(r.x), y: dots(r.y), w: dots(r.w), h: dots(r.h) } }
+
+/// Our windows are objects, whose addresses are above all numbers that windows of others have.
+fn is_object(win: u64) -> bool { win > 0xffff_ffff }
+
+fn mac_new_window(framed: bool, title: str, at: Box, host: bool) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let _ = mac_app()
+        let r: Area = upward(at)
+        // With a title and all its buttons; or a panel that never brings its program to the front.
+        let win: u64 = msg_area(msg(if framed { ns("NSWindow") } else { panel_class() }, "alloc"), "initWithContentRect:styleMask:backing:defer:", r, if framed { 15 } else { 128 }, 2, 0)
+        if win == 0 { return 0 }
+        number_on(win, N_OURS, if framed { 1 } else { 2 })
+        number_on(win, N_MAY, if framed { 1 } else { 0 })
+        let _ = msg1(win, "setReleasedWhenClosed:", 0)
+        let _ = msg1(win, "setTitle:", words(title))
+        let _ = msg1(win, "setAcceptsMouseMovedEvents:", 1)
+        let _ = msg1(win, "setAnimationBehavior:", 2)
+        let view: u64 = msg_area(msg(view_class(), "alloc"), "initWithFrame:", Area { w: r.w, h: r.h }, 0, 0, 0)
+        let layer: u64 = msg(ns("CALayer"), "layer")
+        let _ = msg1(layer, "setContentsGravity:", words("topLeft"))
+        let _ = msg_real(layer, "setContentsScale:", fineness())
+        let _ = msg1(view, "setLayer:", layer)
+        let _ = msg1(view, "setWantsLayer:", 1)
+        let _ = msg1(view, "setAccessibilityRole:", words("AXGroup"))
+        // Its movements, and when it leaves, also while another program is in front.
+        let track: u64 = msg_area(msg(ns("NSTrackingArea"), "alloc"), "initWithRect:options:owner:userInfo:", Area {}, 0x283, view, 0)
+        let _ = msg1(view, "addTrackingArea:", track)
+        let _ = msg(track, "release")
+        let _ = msg1(win, "setContentView:", view)
+        let _ = msg1(win, "makeFirstResponder:", view)
+        let _ = msg(view, "release")
+        let _ = msg1(win, "setDelegate:", msg(the_app(), "delegate"))
+        // Left out of pictures of the screen. Only tests ask to be in them.
+        if !mac_env("BFAZAI_SEEN_IN_CAPTURES") { let _ = msg1(win, "setSharingType:", 0) }
+        if framed { return win }
+        let _ = msg1(win, "setOpaque:", 0)
+        let _ = msg1(win, "setBackgroundColor:", msg(ns("NSColor"), "clearColor"))
+        let _ = msg1(win, "setHasShadow:", 0)
+        let _ = msg1(win, "setHidesOnDeactivate:", 0)
+        // Over every program's windows, the views under the capsule; on every space, also over a full screen.
+        let _ = msg1(win, "setLevel:", if title == "bfazai" { 25 } else { 24 })
+        let _ = msg1(win, "setCollectionBehavior:", 1 | 16 | 64 | 256)
+        if host { let _ = msg1(layer, "setMasksToBounds:", 1) }
+        return win
+    }
+    0
+}
+
+/// Whether a variable of the environment is set.
+fn mac_env(name: str) -> bool needs { Sys } { in_dict(msg(msg(ns("NSProcessInfo"), "processInfo"), "environment"), name) != 0 }
+
+fn mac_destroy(win: u64) needs { Sys } {
+    if !is_object(win) { return }
+    let p: u64 = pool()
+    defer drained(p)
+    let _ = msg1(win, "setDelegate:", 0)
+    let _ = msg1(win, "orderOut:", 0)
+    note_on(win, N_OURS, 0)
+    let _ = msg(win, "close")
+    let _ = msg(win, "release")
+}
+
+fn mac_closed(win: u64) -> bool needs { Sys } {
+    let was: bool = noted(win, N_CLOSED) != 0
+    note_on(win, N_CLOSED, 0)
+    was
+}
+
+fn mac_show_framed(win: u64, w: i32, h: i32, within: Box) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let s: f64 = fineness()
+        let _ = msg_two(win, "setContentSize:", w.to_f64() / s, h.to_f64() / s)
+        let r: Area = frame(win)
+        let room: Area = upward(within)
+        let (fw, fh): (f64, f64) = (r.w.min(room.w), r.h.min(room.h))
+        let _ = msg_area(win, "setFrame:display:", Area { x: room.x + (room.w - fw) / 2.0, y: room.y + (room.h - fh) / 2.0, w: fw, h: fh }, 1, 0, 0)
+        mac_take_front(win)
+    }
+}
+
+fn mac_take_front(win: u64) needs { Sys } {
+    if !is_object(win) { return }
+    let p: u64 = pool()
+    defer drained(p)
+    if number_at(win, N_OURS) == 1 {
+        if is_so(win, "isMiniaturized") { let _ = msg1(win, "deminiaturize:", 0) }
+        let _ = msg1(the_app(), "activateIgnoringOtherApps:", 1)
+    }
+    let _ = msg1(win, "makeKeyAndOrderFront:", 0)
+    let _ = msg(win, "orderFrontRegardless")
+}
+
+/// The keyboard goes back by itself when a panel gives it up, as its program was never in front. Only
+/// after a window with a frame the other program has to be asked for.
+fn mac_give_front(win: u64) needs { Sys } {
+    if win == 0 || is_object(win) || mac_front_pid() == mac_owner(win) { return }
+    let _ = mac_bring_front(win)
+}
+
+fn mac_glass_takes(win: u64, keys: bool, clicks: bool) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let had: bool = is_so(win, "isKeyWindow")
+    number_on(win, N_MAY, if keys { 1 } else { 0 })
+    // As long as nobody asks, clicks go through where a window is clear, which can't be had back later.
+    if !clicks || noted(win, N_TAKES) != 0 {
+        number_on(win, N_TAKES, 1)
+        let _ = msg1(win, "setIgnoresMouseEvents:", if clicks { 0 } else { 1 })
+    }
+    // Only a window that goes away gives up the keyboard.
+    if had && !keys {
+        let _ = msg1(win, "orderOut:", 0)
+        let _ = msg(win, "orderFrontRegardless")
+    }
+}
+
+fn mac_dress(win: u64, dark: bool) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let _ = msg1(win, "setAppearance:", msg1(ns("NSAppearance"), "appearanceNamed:", words(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" })))
+}
+
+fn mac_drag(win: u64) needs { Sys } {
+    let e: u64 = noted(the_app(), N_EVENT)
+    if e != 0 { let _ = msg1(win, "performWindowDragWithEvent:", e) }
+}
+
+fn mac_client_size(win: u64) -> (i32, i32) needs { Sys } {
+    if !is_object(win) || is_so(win, "isMiniaturized") { return (0, 0) }
+    let r: Area = frame(msg(win, "contentView"))
+    (dots(r.w), dots(r.h))
+}
+
+fn mac_least(win: u64, w: i32, h: i32) needs { Sys } {
+    let s: f64 = fineness()
+    let _ = msg_two(win, "setContentMinSize:", w.to_f64() / s, h.to_f64() / s)
+}
+
+// ---- pictures ----
+
+fn mac_new_sheet(w: i32, h: i32) -> Sheet needs { Sys } {
+    let s: Sheet = Sheet { w, h }
+    if std.os.target() is .MacOs { s.at = Sys.m_alloc(w.to_u64() * 4, h.to_u64()) }
+    s
+}
+
+fn mac_drop_sheet(s: Sheet) needs { Sys } { if std.os.target() is .MacOs { Sys.m_free(s.at) } }
+
+fn mac_fill_sheet(s: Sheet, from: u64, first: i32, end: i32) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let row: u64 = s.w.to_u64() * 4
+        let _ = Sys.m_copy(s.at + first.to_u64() * row, from + first.to_u64() * row, (end - first).to_u64() * row)
+    }
+}
+
+/// An image of pixels at an address, blue first and premultiplied; it copies them.
+fn mac_image(at: u64, w: u64, h: u64, line: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let space: u64 = Sys.cg_space(words("kCGColorSpaceSRGB"))
+        let data: u64 = Sys.cf_data(0, at, line * h)
+        let from: u64 = Sys.cg_provider(data)
+        let im: u64 = Sys.cg_image(w, h, 8, 32, line, space, 0x2002, from, 0, false, 0)
+        for o in [from, data, space] { let_go(o) }
+        return im
+    }
+    0
+}
+
+/// Puts `w` by `h` of a sheet into a window.
+fn mac_paint(win: u64, s: Sheet, w: i32, h: i32) needs { Sys } {
+    if s.at == 0 || w <= 0 || h <= 0 { return }
+    let im: u64 = mac_image(s.at, w.to_u64(), h.to_u64(), s.w.to_u64() * 4)
+    let layer: u64 = msg(msg(win, "contentView"), "layer")
+    let t: u64 = ns("CATransaction")
+    let _ = msg(t, "begin")
+    let _ = msg1(t, "setDisableActions:", 1)
+    let _ = msg_real(layer, "setContentsScale:", fineness())
+    let _ = msg1(layer, "setContents:", im)
+    let _ = msg(t, "commit")
+    let_go(im)
+}
+
+fn mac_show_sheet(win: u64, s: Sheet) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    mac_paint(win, s, s.w, s.h)
+}
+
+fn mac_show_glass(win: u64, s: Sheet, at: Box, round: i32) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let r: Area = upward(at)
+    let was: Area = frame(win)
+    if was.x != r.x || was.y != r.y || was.w != r.w || was.h != r.h { let _ = msg_area(win, "setFrame:display:", r, 0, 0, 0) }
+    if round >= 0 { let _ = msg_real(msg(msg(win, "contentView"), "layer"), "setCornerRadius:", round.to_f64() / fineness()) }
+    mac_paint(win, s, at.w, at.h)
+    if !is_so(win, "isVisible") { let _ = msg(win, "orderFrontRegardless") }
+}
+
+fn mac_cloak(win: u64, on: bool) needs { Sys } {
+    if !is_object(win) { return }
+    if on { let _ = msg1(win, "orderOut:", 0) } else { let _ = msg(win, "orderFrontRegardless") }
+}
+
+/// Sends what was changed to the screen.
+fn mac_settle() needs { Sys } { let _ = msg(ns("CATransaction"), "flush") }
+
+// ---- screens ----
+
+fn mac_room(screen: u64) -> Room needs { Sys } {
+    if screen == 0 { return Room { all: Box {}, free: Box {}, dpi: 96 } }
+    let all: Area = frame(screen)
+    let free: Area = all
+    if std.os.target() is .MacOs { free = Sys.oc_free(Thing { raw: screen }) }
+    Room { all: downward(all), free: downward(free), dpi: (fineness() * 96.0).round().to_u32() }
+}
+
+/// The screen a part of the desktop is on, or the main one.
+fn mac_room_at(at: Box) -> Room needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let all: u64 = msg(ns("NSScreen"), "screens")
+    let (x, y): (i32, i32) = (at.x + at.w / 2, at.y + at.h / 2)
+    for i in 0..msg(all, "count") {
+        let r: Room = mac_room(msg1(all, "objectAtIndex:", i))
+        if x >= r.all.x && y >= r.all.y && x < r.all.x + r.all.w && y < r.all.y + r.all.h { return r }
+    }
+    mac_room(if msg(all, "count") == 0 { 0 } else { msg1(all, "objectAtIndex:", 0) })
+}
+
+fn mac_room_with(win: u64) -> Room needs { Sys } { mac_room_at(if is_object(win) { downward(frame(win)) } else { mac_window_box(win) ?? Box {} }) }
+
+// ---- events ----
+
+/// Keys that mean the same in every layout, by macOS' number and Windows'.
+const MAC_KEYS: [(u32, u32); 40] = [
+    (36, 0x0d), (48, 9), (49, 0x20), (51, 8), (53, 0x1b), (117, 0x2e), (114, 0x2d), (115, 0x24), (119, 0x23), (116, 0x21), (121, 0x22), (123, 0x25), (126, 0x26), (124, 0x27), (125, 0x28),
+    (122, 0x70), (120, 0x71), (99, 0x72), (118, 0x73), (96, 0x74), (97, 0x75), (98, 0x76), (100, 0x77), (101, 0x78), (109, 0x79), (103, 0x7a), (111, 0x7b),
+    (56, 0xa0), (60, 0xa1), (59, 0xa2), (62, 0xa3), (58, 0xa4), (61, 0xa5), (55, 0x5b), (54, 0x5c), (57, 0x14), (76, 0x0d), (105, 0x7c), (107, 0x7d), (113, 0x7e),
+]
+
+const M_SHIFT: u64 = 0x20000
+const M_CONTROL: u64 = 0x40000
+const M_OPTION: u64 = 0x80000
+const M_COMMAND: u64 = 0x100000
+
+/// The key of an event as Windows would call it, never 0.
+fn mac_vk(e: u64, chord: bool) -> u32 needs { Sys } {
+    let code: u32 = (msg(e, "keyCode") & 0xffff).to_u32()
+    for k in MAC_KEYS { if k.0 == code { return k.1 } }
+    // Shortcuts are named in Latin letters, which some layouts have only with Command.
+    for flags in [0u64, M_COMMAND] {
+        let c: str = std.text.ascii_upper_str(said(msg1(e, "charactersByApplyingModifiers:", flags)))
+        if c.len() == 1 && (c.byte(0) >= 'A' && c.byte(0) <= 'Z' || c.byte(0) >= '0' && c.byte(0) <= '9') { return c.byte(0).to_u32() }
+        if !chord { break }
+    }
+    0x200 + code
+}
+
+/// Shift, Control and Alt (1, 2, 4) as Windows' programs mean them, and the key: Command does what Control
+/// does elsewhere, and Option with the arrows goes by words. Option alone types signs.
+pub fn meant_by(flags: u64, vk: u32) -> (u64, u32) {
+    let (option, command): (bool, bool) = (flags & M_OPTION != 0, flags & M_COMMAND != 0)
+    let control: bool = flags & M_CONTROL != 0
+    let shift: u64 = if flags & M_SHIFT != 0 { 1 } else { 0 }
+    let edits: bool = vk == 0x25 || vk == 0x27 || vk == 8 || vk == 0x2e
+    if option && !command && !control { return (shift | if edits { 2 } else { 0 }, vk) }
+    if command && !option && !control {
+        match vk {
+            0x25 => return (shift, 0x24),
+            0x27 => return (shift, 0x23),
+            0x26 => return (shift | 2, 0x24),
+            0x28 => return (shift | 2, 0x23),
+            _ => {},
+        }
+    }
+    (shift | (if control || command { 2 } else { 0 }) | if option { 4 } else { 0 }, vk)
+}
+
+fn mac_told(win: u64, what: u32, w: u64, l: u64) -> Option<Told> { .Some(Told { win, what, w, l, raw: [0, 0, 0, 0, 0, 0] }) }
+
+fn half16(v: f64) -> u64 { (std.num.clamp(v.round().to_i64(), -32000, 32000) + 0x10000).to_u64() & 0xffff }
+
+/// What bfazai itself sent. The agent must not use bfazai's own windows.
+fn own_input(event: u64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs { return event != 0 && Sys.cg_field(event, 42) == OWN_INPUT.to_i64() }
+    false
+}
+
+/// What an event means for our windows, or nothing when it was dealt with here.
+fn mac_heard(e: u64) -> Option<Told> needs { Sys } {
+    let app: u64 = the_app()
+    let kind: u64 = msg(e, "type")
+    let win: u64 = if kind == 15 { 0 } else { msg(e, "window") }
+    if win == 0 || noted(win, N_OURS) == 0 {
+        let _ = msg1(app, "sendEvent:", e)
+        return .None
+    }
+    let framed: bool = number_at(win, N_OURS) == 1
+    let device: bool = kind <= 7 || kind == 10 || kind == 11 || kind == 22 || kind >= 25 && kind <= 27
+    if device && kind != 5 && own_input(msg(e, "CGEvent")) { return .None }
+    note_on(app, N_EVENT, e)
+    if kind == 10 || kind == 11 || kind == 12 { return mac_key(app, win, e, kind, framed) }
+    if kind == 9 { return mac_told(win, 0x2a3, 0, 0) }
+    if kind == 22 { return mac_wheel(win, e) }
+    if kind == 0 || kind > 7 && !(kind >= 25 && kind <= 27) {
+        let _ = msg1(app, "sendEvent:", e)
+        return .None
+    }
+    let p: Spot = spot(e, "locationInWindow")
+    let r: Area = frame(msg(win, "contentView"))
+    let y: f64 = r.h - p.y
+    let inside: bool = p.x >= 0.0 && y >= 0.0 && p.x < r.w && y < r.h
+    let press: bool = kind == 1 || kind == 3 || kind == 25
+    // The frame is the system's, and a press brings the window to the front.
+    if framed && (press || !inside && number_at(win, N_POINTER) == 0) { let _ = msg1(app, "sendEvent:", e) }
+    if !inside && number_at(win, N_POINTER) == 0 { return .None }
+    if press && !framed && number_at(win, N_MAY) == 1 && !is_so(win, "isKeyWindow") { let _ = msg(win, "makeKeyWindow") }
+    let what: u32 = match kind { 1 => 0x201, 2 => 0x202, 3 => 0x204, 4 => 0x205, 25 => 0x207, 26 => 0x208, _ => 0x200 }
+    let s: f64 = fineness()
+    mac_told(win, what, 0, half16(p.x * s) | half16(y * s) << 16)
+}
+
+/// A wheel tells steps, a trackpad points: 15 of ours are a step of 120.
+fn mac_wheel(win: u64, e: u64) -> Option<Told> needs { Sys } {
+    let by: f64 = if is_so(e, "hasPreciseScrollingDeltas") { 8.0 } else { 120.0 }
+    let (dx, dy): (f64, f64) = (real_of(e, "scrollingDeltaX") * by, real_of(e, "scrollingDeltaY") * by)
+    if dx != 0.0 && dy != 0.0 { tell_later(win, 0x20e, half16(0.0 - dx) << 16, 0) }
+    if dy != 0.0 { mac_told(win, 0x20a, half16(dy) << 16, 0) } else if dx != 0.0 { mac_told(win, 0x20e, half16(0.0 - dx) << 16, 0) } else { .None }
+}
+
+/// A key went down (10) or up (11), or a modifier changed (12).
+fn mac_key(app: u64, win: u64, e: u64, kind: u64, framed: bool) -> Option<Told> needs { Sys } {
+    let flags: u64 = msg(e, "modifierFlags")
+    if kind == 12 {
+        number_on(app, N_MODS, meant_by(flags, 0).0)
+        return mac_told(win, 0x101, 0x10, 0)
+    }
+    let chord: bool = flags & (M_CONTROL | M_COMMAND) != 0
+    let (mods, vk): (u64, u32) = meant_by(flags, mac_vk(e, chord))
+    number_on(app, N_MODS, mods)
+    if kind == 11 { return mac_told(win, 0x101, vk.to_u64(), 0) }
+    if framed && flags & M_COMMAND != 0 {
+        if vk == 'W' || vk == 'Q' {
+            number_on(win, N_CLOSED, 1)
+            return mac_told(win, WAKE, 0, 0)
+        }
+        if vk == 'M' {
+            let _ = msg1(win, "miniaturize:", 0)
+            return .None
+        }
+    }
+    // macOS doesn't say when a key goes up that was pressed with Command.
+    if flags & M_COMMAND != 0 { tell_later(win, 0x101, vk.to_u64(), 0) }
+    // An input method that is at work has every key.
+    let held: bool = composing(msg(win, "contentView")) > 0
+    mac_told(win, 0x100, if held { 0xe5 } else { vk.to_u64() }, if is_so(e, "isARepeat") { 0x4000_0000 } else { 0 })
+}
+
+fn mac_next() -> Option<Told> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let app: u64 = mac_app()
+        loop {
+            let q: u64 = noted(app, N_QUEUE)
+            if msg(q, "count") > 0 {
+                let f: Vec<str> = said(msg1(q, "objectAtIndex:", 0)).split(" ")
+                let _ = msg1(q, "removeObjectAtIndex:", 0)
+                let win: u64 = std.num.parse_u64(f[0]) ?? 0
+                // It may be gone since.
+                if win != 0 && !our_windows().contains(win) { continue }
+                return mac_told(win, (std.num.parse_u64(f[1]) ?? 0).to_u32(), std.num.parse_u64(f[2]) ?? 0, std.num.parse_u64(f[3]) ?? 0)
+            }
+            let e: u64 = mac_event(0, true)
+            if e == 0 { return .None }
+            if mac_heard(e) is .Some(t) { return .Some(t) }
+        }
+    }
+    .None
+}
+
+/// Has the key that just went down come back as characters.
+fn mac_as_text(win: u64) needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let e: u64 = noted(the_app(), N_EVENT)
+    if e != 0 { let _ = msg1(msg(win, "contentView"), "interpretKeyEvents:", msg1(ns("NSArray"), "arrayWithObject:", e)) }
+}
+
+fn mac_key_down(vk: u32) -> bool needs { Sys } {
+    let bit: u64 = match vk { 0x10 => 1, 0x11 => 2, 0x12 => 4, _ => 0 }
+    bit != 0 && number_at(the_app(), N_MODS) & bit != 0
+}
+
+// ---- what the user prefers ----
+
+fn mac_wants_light() -> bool needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    // The application's own look is only up to date while it handles events; this always is.
+    said_if(msg1(msg(ns("NSUserDefaults"), "standardUserDefaults"), "stringForKey:", words("AppleInterfaceStyle"))) != "Dark"
+}
+
+/// With more contrast wanted: black and white, as macOS has no colors of its own for it.
+fn mac_contrast() -> Vec<u32> needs { Sys } {
+    if !is_so(msg(ns("NSWorkspace"), "sharedWorkspace"), "accessibilityDisplayShouldIncreaseContrast") { return [] }
+    if mac_wants_light() { [0xffffff, 0x000000, 0x0040c0, 0xffffff, 0x595959, 0x0040c0] } else { [0x000000, 0xffffff, 0x66b2ff, 0x000000, 0xa6a6a6, 0x66b2ff] }
+}
+
+fn mac_wants_motion() -> bool needs { Sys } { !is_so(msg(ns("NSWorkspace"), "sharedWorkspace"), "accessibilityDisplayShouldReduceMotion") }
+
+// ---- the clipboard ----
+
+fn mac_copy(s: str) -> bool needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let board: u64 = msg(ns("NSPasteboard"), "generalPasteboard")
+    let _ = msg(board, "clearContents")
+    msg2(board, "setString:forType:", words(s), words("public.utf8-plain-text")) & 255 != 0
+}
+
+fn mac_pasted() -> str needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    said_if(msg1(msg(ns("NSPasteboard"), "generalPasteboard"), "stringForType:", words("public.utf8-plain-text")))
+}
+
+// ---- memory that is handed around ----
+
+fn mac_map(fd: i32) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let st: MacStat = MacStat { words: [0; 18] }
+        let ok: i32 = Sys.m_stat(fd, mut st) catch { std.os.Errno { .. } => -1 }
+        if ok < 0 || st.words[12] == 0 { return 0 }
+        let at: u64 = Sys.m_map(0, st.words[12], 1, 1, fd, 0)
+        if at == std.u64.MAX { return 0 }
+        number_on(mac_app(), at, st.words[12])
+        return at
+    }
+    0
+}
+
+fn mac_unmap(at: u64) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let n: u64 = number_at(the_app(), at)
+        if at == 0 || n == 0 { return }
+        note_on(the_app(), at, 0)
+        let _ = Sys.m_unmap(at, n)
+    }
+}
+
+test "keys mean on macOS what they mean elsewhere" {
+    // Command does what Control does; with an arrow it goes to the end of a line.
+    assert meant_by(M_COMMAND, 'C') == (2u64, 'C') && meant_by(M_COMMAND | M_SHIFT, 0x25) == (1u64, 0x24)
+    // Option goes by words, and otherwise types signs.
+    assert meant_by(M_OPTION, 0x27) == (2u64, 0x27) && meant_by(M_OPTION, 'E') == (0u64, 'E')
+    // The answers to a question.
+    assert meant_by(M_CONTROL | M_OPTION, 0x0d) == (6u64, 0x0d)
+}

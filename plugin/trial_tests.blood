@@ -91,7 +91,7 @@ test "a plugin is tried with a script" {
 test "fazai's own sample plugin passes its script" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         if bfazai.plugin.stood_in() { return }
-        let here: str = std.sys.Fs.read_link("/proc/self/cwd")?
+        let here: str = bfazai.sys.here()?
         let b: Bundle = read_source("$here/plugin/testdata/study")?
         let script: str = ""
         for f in b.files { if f.name == TRIAL_SCRIPT { script = std.text.from_utf8_lossy(f.data) } }

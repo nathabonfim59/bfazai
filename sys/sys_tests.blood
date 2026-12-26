@@ -56,7 +56,7 @@ test "connecting where nothing listens is refused" {
 
 test "tmpfs is recognised" {
     provide { Sys } {
-        assert in_memory("/dev/shm")
+        assert in_memory("/dev/shm") == std.os.linux()
         assert !in_memory("/usr")
     }
 }
@@ -110,6 +110,7 @@ test "a missing program is an error that names it" {
 
 test "a descriptor travels over a socket" {
     provide { Sys } {
+        if !std.os.linux() { return }
         let (a, b) = socket_pair() catch { e => { assert e.text() == ""; return } }
         let into: std.bytes.Bytes = std.bytes.Bytes.new()
         let fds: Vec<i32> = []

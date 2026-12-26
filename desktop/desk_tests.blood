@@ -72,6 +72,8 @@ fn hold(mut d: Desk, fd: i32) needs { bfazai.sys.Sys, std.sys.Clock } fails { bf
 
 test "a drag cut short lets go of the button" {
     provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        // A Wayland session.
+        if !std.os.linux() { return }
         bfazai.sys.ignore_sigpipe()
         for global in [false, true] {
             let (ours, theirs) = bfazai.sys.socket_pair()?
@@ -91,6 +93,8 @@ test "a drag cut short lets go of the button" {
 
 test "a button held by a lost session is let go of on the next" {
     provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        // A Wayland session.
+        if !std.os.linux() { return }
         bfazai.sys.ignore_sigpipe()
         for global in [false, true] {
             let (ours, theirs) = bfazai.sys.socket_pair()?
@@ -122,6 +126,8 @@ test "a button held by a lost session is let go of on the next" {
 
 test "the next action first lets go of what is still held" {
     provide { bfazai.sys.Sys, std.sys.Host, std.tasks.PoolTasks } {
+        // A Wayland session.
+        if !std.os.linux() { return }
         bfazai.sys.ignore_sigpipe()
         let (ours, theirs) = bfazai.sys.socket_pair()?
         let told: str = ""

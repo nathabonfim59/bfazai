@@ -125,7 +125,7 @@ test "output past the limit is cut and counted" {
 test "what a command leaves running is ended and named, what opens stays" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         if bfazai.keeper.stood_in() { return }
-        let r: Reply = run("(setsid sleep 60 >/dev/null 2>&1 &); echo done; sleep 0.3", 5)
+        let r: Reply = run("(${bfazai.sys.line_here("setsid")} sleep 60 >/dev/null 2>&1 &); echo done; sleep 0.3", 5)
         assert !r.error
         assert r.text == "Exit code 0.\n--- stdout ---\ndone\n[still running when the command ended, and ended with it: sleep. Nothing a command starts stays open. To open something that stays, use launch_app or open_url.]\n"
     }
@@ -137,7 +137,7 @@ test "a stopped command ends behind the request" {
         let t: Tools = open()
         t.keeper = bfazai.keeper.pretend()
         let hud: bfazai.hud.Hud = bfazai.hud.none()
-        let j: Job = begin(run_command(std.json.Value.parse(r#"{"command":"(setsid sleep 60 &); sleep 60"}"#)?)?, std.sys.Clock.now())
+        let j: Job = begin(run_command(std.json.Value.parse(bfazai.sys.line_here(r#"{"command":"(setsid sleep 60 &); sleep 60"}"#))?)?, std.sys.Clock.now())
         assert t.advance(mut hud, mut j, std.sys.Clock.now()) is .None
         let pid: i32 = j.command_pid()
         assert pid > 0 && j.command_mark().len() == 32 && alive(pid)
@@ -180,13 +180,13 @@ test "a command's time stands still while the user is asked for it" {
     }
 }
 
-fn alive(pid: i32) -> bool needs { std.sys.Host } { std.sys.Fs.exists("/proc/$pid/stat") catch { std.sys.IoError { .. } => false } }
+fn alive(pid: i32) -> bool needs { bfazai.sys.Sys } { bfazai.sys.look(pid) is .Found(_) }
 
 // On niri and sway xdg-open is the browser's parent, or becomes the browser.
 test "opening an address never kills the browser" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let p: Prepared = open_url(std.json.Value.parse(r#"{"url":"https://example.com"}"#)?)?
-        assert p.work is .Run { kind, argv, secs, .. } && kind == .Opener && argv == ["xdg-open", "https://example.com"] && secs == 3
+        assert p.work is .Run { kind, argv, secs, .. } && kind == .Opener && argv == [if std.os.macos() { "/usr/bin/open" } else { "xdg-open" }, "https://example.com"] && secs == 3
         let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-open")?
         let script: str = "${dir.path()}/x"
         defer std.r#test.TempDir.close_quiet(move dir)

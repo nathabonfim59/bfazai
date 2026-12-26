@@ -59,7 +59,7 @@ fn calling(root: str, calls: str, lead: str) -> str needs { std.sys.Host } {
 /// Starts the agent's command and answers the usual question for it.
 fn Rig.command(mut r: Rig, line: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.json.Bad } {
     r.seq += 1
-    r.b.call(bfazai.brain.Caller { conn: AGENT, id: r.seq }, "run_command", std.json.Value.parse("{\"command\":${std.json.encode(line)}}")?, "cap", "r${r.seq}")
+    r.b.call(bfazai.brain.Caller { conn: AGENT, id: r.seq }, "run_command", std.json.Value.parse("{\"command\":${std.json.encode(bfazai.sys.line_here(line))}}")?, "cap", "r${r.seq}")
     r.beat()
     if r.b.pending() is .Some(_) { let _ = r.b.decide(true) }
 }

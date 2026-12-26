@@ -1,0 +1,520 @@
+/// Objective-C messages, for what macOS only offers that way. Objects are plain numbers, 0 for none;
+/// everywhere else these do nothing. The first of it is from ttb.
+///
+/// What has to be remembered is kept with the application object, as there is one of it in a process.
+namespace bfazai.sys
+
+@derive(Copy)
+@repr(C)
+pub struct Area {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+}
+
+/// An object, for the messages that Blood sends by their name.
+@derive(Copy)
+@repr(transparent)
+pub struct Thing { priv raw: u64 }
+
+@derive(Copy)
+@repr(C)
+pub struct Spot {
+    pub x: f64 = 0.0
+    pub y: f64 = 0.0
+}
+
+/// A part of a text, as NSRange.
+@derive(Copy)
+@repr(C)
+pub struct Span {
+    pub at: u64
+    pub len: u64
+}
+
+fn c_text(s: str) -> Vec<u8> {
+    let b: Vec<u8> = std.bytes.of_str(s.replace("\0", ""))
+    b.push(0)
+    b
+}
+
+pub fn ns(name: str) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_class(c_text(name)) }
+    0
+}
+
+pub fn sel(name: str) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_sel(c_text(name)) }
+    0
+}
+
+pub fn msg(o: u64, name: str) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send0(o, sel(name)) }
+    0
+}
+
+pub fn msg1(o: u64, name: str, a: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send1(o, sel(name), a) }
+    0
+}
+
+pub fn msg2(o: u64, name: str, a: u64, b: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send2(o, sel(name), a, b) }
+    0
+}
+
+pub fn msg3(o: u64, name: str, a: u64, b: u64, c: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send3(o, sel(name), a, b, c) }
+    0
+}
+
+pub fn msg4(o: u64, name: str, a: u64, b: u64, c: u64, d: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send4(o, sel(name), a, b, c, d) }
+    0
+}
+
+/// Answers of one byte have rubbish above it.
+pub fn is_so(o: u64, name: str) -> bool needs { Sys } { msg(o, name) & 255 != 0 }
+
+pub fn real_of(o: u64, name: str) -> f64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_real(o, sel(name)) }
+    0.0
+}
+
+pub fn msg_real(o: u64, name: str, v: f64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_with_real(o, sel(name), v) }
+    0
+}
+
+pub fn msg_two(o: u64, name: str, a: f64, b: f64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_with_two(o, sel(name), a, b) }
+    0
+}
+
+pub fn msg_area(o: u64, name: str, r: Area, a: u64, b: u64, c: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_with_area(o, sel(name), r, a, b, c) }
+    0
+}
+
+pub fn frame(o: u64) -> Area needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_frame(Thing { raw: o }) }
+    Area {}
+}
+
+pub fn spot(o: u64, name: str) -> Spot needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_spot(o, sel(name)) }
+    Spot {}
+}
+
+/// A string object, let go of with the pool.
+pub fn words(s: str) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_text(ns("NSString"), sel("stringWithUTF8String:"), c_text(s)) }
+    0
+}
+
+/// What a string object says.
+pub fn said(o: u64) -> str needs { Sys } {
+    if o == 0 { return "" }
+    std.text.from_utf8_lossy(memory_at(msg(o, "UTF8String"), msg1(o, "lengthOfBytesUsingEncoding:", 4)))
+}
+
+/// Only when it is a text at all: what comes from other programs may be anything.
+pub fn said_if(o: u64) -> str needs { Sys } { if o != 0 && msg1(o, "isKindOfClass:", ns("NSString")) & 255 != 0 { said(o) } else { "" } }
+
+pub fn memory_at(from: u64, n: u64) -> Vec<u8> needs { Sys } {
+    if from == 0 || n == 0 { return [] }
+    let out: Vec<u8> = std.Vec.filled(n, 0u8)
+    if std.os.target() is .MacOs { let _ = Sys.m_copy_out(mut out.items.slice_mut(0, n), from, n) }
+    out
+}
+
+pub fn data_of(b: [u8]) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_send_bytes(ns("NSData"), sel("dataWithBytes:length:"), b, b.len()) }
+    0
+}
+
+/// Starts a pool for what the calls make; `drained` empties it.
+pub fn pool() -> u64 needs { Sys } { msg(msg(ns("NSAutoreleasePool"), "alloc"), "init") }
+
+pub fn drained(p: u64) needs { Sys } { if p != 0 { let _ = msg(p, "drain") } }
+
+pub fn let_go(o: u64) needs { Sys } { if o != 0 { if std.os.target() is .MacOs { Sys.cf_release(o) } } }
+
+/// Something kept with an object under a number.
+pub fn note_on(o: u64, key: u64, what: u64) needs { Sys } { if std.os.target() is .MacOs { Sys.oc_set_kept(o, key, what, 0x301) } }
+
+pub fn noted(o: u64, key: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_get_kept(o, key) }
+    0
+}
+
+fn number_on(o: u64, key: u64, v: u64) needs { Sys } { note_on(o, key, msg1(ns("NSNumber"), "numberWithUnsignedLongLong:", v)) }
+
+fn number_at(o: u64, key: u64) -> u64 needs { Sys } {
+    let n: u64 = noted(o, key)
+    if n == 0 { 0 } else { msg(n, "unsignedLongLongValue") }
+}
+
+pub fn in_dict(d: u64, key: str) -> u64 needs { Sys } { if d == 0 { 0 } else { msg1(d, "objectForKey:", words(key)) } }
+
+/// A number in a dictionary, `missing` when there is none.
+fn number_in(d: u64, key: str, missing: f64) -> f64 needs { Sys } {
+    let v: u64 = in_dict(d, key)
+    if v == 0 || msg1(v, "isKindOfClass:", ns("NSNumber")) & 255 == 0 { missing } else { real_of(v, "doubleValue") }
+}
+
+// ---- the application ----
+
+/// What the application keeps: that it was begun, the messages not read yet, the event that is being
+/// handled, Shift, Control and Alt as of it, its status item and what was told of that, the last click,
+/// the button and the modifiers that bfazai holds down, and the source of its own input.
+const N_READY: u64 = 1
+const N_QUEUE: u64 = 2
+const N_EVENT: u64 = 3
+const N_MODS: u64 = 4
+const N_TRAY: u64 = 5
+const N_CHOSEN: u64 = 6
+const N_CLICK: u64 = 7
+const N_BUTTON: u64 = 8
+const N_HELD: u64 = 9
+const N_SOURCE: u64 = 10
+const N_KEYS: u64 = 11
+const N_AGAIN: u64 = 12
+/// What a window of ours keeps: that it is ours (1 with a frame, 2 without), that it was closed, whether
+/// it may have the keyboard, whether the pointer is held, and what screen readers were told.
+const N_OURS: u64 = 20
+const N_CLOSED: u64 = 21
+const N_MAY: u64 = 22
+const N_POINTER: u64 = 23
+const N_COMPOSED: u64 = 24
+const N_PARTS: u64 = 25
+const N_ASKED: u64 = 26
+const N_KEYED: u64 = 27
+const N_TOLD: u64 = 28
+const N_TAKES: u64 = 29
+
+/// The mark on input that bfazai makes itself, so that it is known when it comes back.
+const OWN_INPUT: u64 = 0x6266_617a
+
+fn the_app() -> u64 needs { Sys } { msg(ns("NSApplication"), "sharedApplication") }
+
+/// The application, begun when it wasn't yet: one with windows but no icon in the Dock.
+pub fn mac_app() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let app: u64 = the_app()
+        if app == 0 || noted(app, N_READY) != 0 { return app }
+        number_on(app, N_READY, 1)
+        let _ = msg1(app, "setActivationPolicy:", 1)
+        let _ = msg1(ns("NSWindow"), "setAllowsAutomaticWindowTabbing:", 0)
+        // Holding a key repeats it instead of offering accents.
+        let _ = msg1(msg(ns("NSUserDefaults"), "standardUserDefaults"), "registerDefaults:", msg2(ns("NSDictionary"), "dictionaryWithObject:forKey:", words("0"), words("ApplePressAndHoldEnabled")))
+        let mind: u64 = msg(msg(mind_class(), "alloc"), "init")
+        let _ = msg1(app, "setDelegate:", mind)
+        let tell: u64 = msg(ns("NSNotificationCenter"), "defaultCenter")
+        let _ = msg4(tell, "addObserver:selector:name:object:", mind, sel("screens:"), words("NSApplicationDidChangeScreenParametersNotification"), 0)
+        let _ = msg4(msg(ns("NSDistributedNotificationCenter"), "defaultCenter"), "addObserver:selector:name:object:", mind, sel("looks:"), words("AppleInterfaceThemeChangedNotification"), 0)
+        note_on(app, N_QUEUE, msg(ns("NSMutableArray"), "array"))
+        let _ = msg(app, "finishLaunching")
+        return app
+    }
+    0
+}
+
+/// Queues a message for `next_told` and ends a wait.
+fn tell_later(win: u64, what: u32, w: u64, l: u64) needs { Sys } { if std.os.target() is .MacOs {
+    let app: u64 = the_app()
+    let q: u64 = noted(app, N_QUEUE)
+    if q == 0 { return }
+    let _ = msg1(q, "addObject:", words("$win $what $w $l"))
+    mac_wake()
+} }
+
+/// An event that means nothing, to end a wait.
+fn mac_wake() needs { Sys } { if std.os.target() is .MacOs {
+    let e: u64 = Sys.oc_send_event(ns("NSEvent"), sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 15, 0.0, 0.0, 0, 0.0, 0, 0, 0, 0, 0)
+    let _ = msg2(the_app(), "postEvent:atStart:", e, 1)
+} }
+
+fn our_windows() -> Vec<u64> needs { Sys } {
+    let out: Vec<u64> = []
+    let all: u64 = msg(the_app(), "windows")
+    for i in 0..msg(all, "count") {
+        let w: u64 = msg1(all, "objectAtIndex:", i)
+        if noted(w, N_OURS) != 0 { out.push(w) }
+    }
+    out
+}
+
+/// The next event, or 0 after `ms`; it stays in the queue unless it is taken.
+fn mac_event(ms: i64, take: bool) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let until: u64 = if ms == 0 { msg(ns("NSDate"), "distantPast") } else if ms < 0 { msg(ns("NSDate"), "distantFuture") } else { msg_real(ns("NSDate"), "dateWithTimeIntervalSinceNow:", ms.to_f64() / 1000.0) }
+        return Sys.oc_send4(the_app(), sel("nextEventMatchingMask:untilDate:inMode:dequeue:"), std.u64.MAX, until, words("kCFRunLoopDefaultMode"), if take { 1 } else { 0 })
+    }
+    0
+}
+
+/// Whether a message is there already, for a window or for the icon.
+fn mac_noted() -> bool needs { Sys } { msg(noted(the_app(), N_QUEUE), "count") > 0 || number_at(the_app(), N_TOLD) != 0 }
+
+/// Whether there is something for `next_told`. Waits up to `ms` for it; what only woke it is taken.
+fn mac_waiting(ms: i64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if mac_noted() { return true }
+        let e: u64 = mac_event(ms, false)
+        if e == 0 { return mac_noted() }
+        if msg(e, "type") == 15 {
+            let _ = mac_event(0, true)
+            return mac_noted() || mac_event(0, false) != 0
+        }
+        return true
+    }
+    false
+}
+
+@c_fn("bfazai_m_ready")
+pub fn m_ready(_f: u64, _kinds: u64, _info: u64) { provide { Sys } { mac_wake() } }
+
+/// Waits for descriptors and messages together: the descriptors go into one queue of the kernel, and the
+/// loop that waits for messages watches that.
+fn mac_wait(mut fds: Vec<PollFd>, ms: i32) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let _ = mac_app()
+        let told: Vec<u64> = []
+        let real: Vec<PollFd> = []
+        let which: Vec<u64> = []
+        for i in 0..fds.len() {
+            fds[i].revents = 0
+            if fds[i].fd == MESSAGES { told.push(i) } else if fds[i].fd >= 0 {
+                real.push(fds[i])
+                which.push(i)
+            }
+        }
+        for turn in 0..2 {
+            let n: i32 = 0
+            let many: u64 = real.len()
+            if many > 0 { n = Sys.poll(mut real.items.slice_mut(0, many), 0) catch { std.os.Errno { .. } => 0 } }
+            for k in 0..many { fds[which[k]].revents = real[k].revents }
+            let there: bool = mac_waiting(0)
+            if there {
+                n += 1
+                for i in told { fds[i].revents = POLLIN }
+            }
+            if n > 0 || turn == 1 || ms == 0 { return n }
+            // Nothing yet.
+            let kq: i32 = Sys.m_kqueue() catch { std.os.Errno { .. } => -1 }
+            let watch: u64 = 0
+            if kq >= 0 && many > 0 {
+                let none: Vec<u64> = [0, 0, 0, 0]
+                for f in real { for (bit, filter) in [(POLLIN, 0xffffu64), (POLLOUT, 0xfffe)] {
+                    if f.events & bit == 0 { continue }
+                    let e: Vec<u64> = [f.fd.to_u64(), filter | (1u64 << 16), 0, 0]
+                    let _ = Sys.m_kevent(kq, e, 1, mut none.items.slice_mut(0, 4), 0, [0i64, 0]) catch { std.os.Errno { .. } => -1 }
+                } }
+                watch = Sys.cf_descriptor(0, kq, false, Sys.m_ready_cb().raw(), 0)
+                let source: u64 = Sys.cf_source(0, watch, 0)
+                Sys.cf_add_source(Sys.cf_loop(), source, words("kCFRunLoopDefaultMode"))
+                Sys.cf_release(source)
+                Sys.cf_enable(watch, 1)
+            }
+            let _ = mac_waiting(ms.to_i64())
+            if watch != 0 {
+                Sys.cf_invalidate(watch)
+                Sys.cf_release(watch)
+            }
+            close(kq)
+        }
+    }
+    0
+}
+
+// ---- what our windows and the application are told ----
+
+@c_fn("bfazai_m_may")
+pub fn m_may(win: u64, _cmd: u64) -> u64 { provide { Sys } { number_at(win, N_MAY) } }
+
+@c_fn("bfazai_m_yes")
+pub fn m_yes(_o: u64, _cmd: u64) -> u64 { 1 }
+
+@c_fn("bfazai_m_no")
+pub fn m_no(_o: u64, _cmd: u64) -> u64 { 0 }
+
+@c_fn("bfazai_m_close")
+pub fn m_close(_mind: u64, _cmd: u64, win: u64) -> u64 { provide { Sys } {
+    number_on(win, N_CLOSED, 1)
+    tell_later(win, WAKE, 0, 0)
+    0
+} }
+
+fn told_window(note: u64, what: u64) needs { Sys } {
+    let win: u64 = msg(note, "object")
+    if win != 0 && noted(win, N_OURS) != 0 { tell_later(win, WAKE, what, 0) }
+}
+
+@c_fn("bfazai_m_size")
+pub fn m_size(_mind: u64, _cmd: u64, note: u64) { provide { Sys } { told_window(note, 5) } }
+
+@c_fn("bfazai_m_focus")
+pub fn m_focus(_mind: u64, _cmd: u64, note: u64) { provide { Sys } { told_window(note, 7) } }
+
+@c_fn("bfazai_m_blur")
+pub fn m_blur(_mind: u64, _cmd: u64, note: u64) { provide { Sys } { told_window(note, 8) } }
+
+@c_fn("bfazai_m_screens")
+pub fn m_screens(_mind: u64, _cmd: u64, _note: u64) { provide { Sys } { for w in our_windows() { tell_later(w, WAKE, 0x7e, 0) } } }
+
+@c_fn("bfazai_m_looks")
+pub fn m_looks(_mind: u64, _cmd: u64, _note: u64) { provide { Sys } { for w in our_windows() { tell_later(w, WAKE, 26, 0) } } }
+
+/// An entry of a menu was chosen.
+@c_fn("bfazai_m_chose")
+pub fn m_chose(_mind: u64, _cmd: u64, item: u64) { provide { Sys } {
+    number_on(the_app(), N_CHOSEN, msg(item, "tag"))
+    mac_wake()
+} }
+
+/// The icon in the menu bar was clicked.
+@c_fn("bfazai_m_icon")
+pub fn m_icon(_mind: u64, _cmd: u64, _from: u64) { provide { Sys } { tray_note(TRAY_MENU) } }
+
+/// The application was opened again while it runs.
+@c_fn("bfazai_m_again")
+pub fn m_again(_mind: u64, _cmd: u64, app: u64, _seen: u64) -> u64 { provide { Sys } {
+    number_on(app, N_AGAIN, 1)
+    mac_wake()
+    0
+} }
+
+fn new_kind(parent: str, name: str) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.oc_new_class(ns(parent), c_text(name), 0) }
+    0
+}
+
+fn mind_class() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let c: u64 = new_kind("NSObject", "BfazaiMind")
+        if c == 0 { return ns("BfazaiMind") }
+        for (name, f, types) in [
+            ("windowShouldClose:", Sys.m_close_cb().raw(), "B@:@"),
+            ("windowDidResize:", Sys.m_size_cb().raw(), "v@:@"),
+            ("windowDidMiniaturize:", Sys.m_size_cb().raw(), "v@:@"),
+            ("windowDidDeminiaturize:", Sys.m_size_cb().raw(), "v@:@"),
+            ("windowDidBecomeKey:", Sys.m_focus_cb().raw(), "v@:@"),
+            ("windowDidResignKey:", Sys.m_blur_cb().raw(), "v@:@"),
+            ("screens:", Sys.m_screens_cb().raw(), "v@:@"),
+            ("looks:", Sys.m_looks_cb().raw(), "v@:@"),
+            ("chosen:", Sys.m_chose_cb().raw(), "v@:@"),
+            ("icon:", Sys.m_icon_cb().raw(), "v@:@"),
+            ("applicationShouldHandleReopen:hasVisibleWindows:", Sys.m_again_cb().raw(), "B@:@B"),
+        ] { let _ = Sys.oc_add_method(c, sel(name), f, c_text(types)) }
+        Sys.oc_end_class(c)
+        return c
+    }
+    0
+}
+
+/// A window without a frame that may have the keyboard when it is told so, which others can't.
+fn panel_class() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let c: u64 = new_kind("NSPanel", "BfazaiPanel")
+        if c == 0 { return ns("BfazaiPanel") }
+        let _ = Sys.oc_add_method(c, sel("canBecomeKeyWindow"), Sys.m_may_cb().raw(), c_text("B@:"))
+        let _ = Sys.oc_add_method(c, sel("canBecomeMainWindow"), Sys.m_no_cb().raw(), c_text("B@:"))
+        Sys.oc_end_class(c)
+        return c
+    }
+    0
+}
+
+// ---- what is typed, through input methods ----
+
+fn plain_words(s: u64) -> u64 needs { Sys } { if msg1(s, "isKindOfClass:", ns("NSAttributedString")) & 255 != 0 { msg(s, "string") } else { s } }
+
+fn typed_in(view: u64, s: u64) needs { Sys } {
+    let win: u64 = msg(view, "window")
+    for u in wide(said(s)) { if u != 0 { tell_later(win, 0x102, u.to_u64(), 0) } }
+}
+
+@c_fn("bfazai_m_insert")
+pub fn m_insert(view: u64, _cmd: u64, s: u64, _at: u64, _len: u64) { provide { Sys } {
+    note_on(view, N_COMPOSED, 0)
+    typed_in(view, plain_words(s))
+} }
+
+@c_fn("bfazai_m_mark")
+pub fn m_mark(view: u64, _cmd: u64, s: u64, _at: u64, _len: u64, _old: u64, _old_len: u64) { provide { Sys } {
+    let one: u64 = plain_words(s)
+    note_on(view, N_COMPOSED, if msg(one, "length") == 0 { 0 } else { msg(msg(one, "copy"), "autorelease") })
+} }
+
+@c_fn("bfazai_m_unmark")
+pub fn m_unmark(view: u64, _cmd: u64) { provide { Sys } {
+    let s: u64 = noted(view, N_COMPOSED)
+    if s != 0 { typed_in(view, s) }
+    note_on(view, N_COMPOSED, 0)
+} }
+
+fn composing(view: u64) -> u64 needs { Sys } {
+    let s: u64 = noted(view, N_COMPOSED)
+    if s == 0 { 0 } else { msg(s, "length") }
+}
+
+@c_fn("bfazai_m_marked")
+pub fn m_marked(view: u64, _cmd: u64) -> u64 { provide { Sys } { if composing(view) > 0 { 1 } else { 0 } } }
+
+@c_fn("bfazai_m_span")
+pub fn m_span(view: u64, _cmd: u64) -> Span { provide { Sys } { Span { at: if composing(view) > 0 { 0 } else { 0x7fff_ffff_ffff_ffff }, len: composing(view) } } }
+
+@c_fn("bfazai_m_no_span")
+pub fn m_no_span(_view: u64, _cmd: u64) -> Span { Span { at: 0, len: 0 } }
+
+@c_fn("bfazai_m_kinds")
+pub fn m_kinds(_view: u64, _cmd: u64) -> u64 { provide { Sys } { msg(ns("NSArray"), "array") } }
+
+@c_fn("bfazai_m_nothing")
+pub fn m_nothing(_view: u64, _cmd: u64, _a: u64, _b: u64, _c: u64) -> u64 { 0 }
+
+/// Where the list of an input method goes: under the window's lower left corner.
+@c_fn("bfazai_m_where")
+pub fn m_where(view: u64, _cmd: u64, _at: u64, _len: u64, _actual: u64) -> Area { provide { Sys } {
+    let r: Area = frame(msg(view, "window"))
+    Area { x: r.x + 24.0, y: r.y, w: 1.0, h: 20.0 }
+} }
+
+@c_fn("bfazai_m_command")
+pub fn m_command(_view: u64, _cmd: u64, _what: u64) {}
+
+fn view_class() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let c: u64 = new_kind("NSView", "BfazaiView")
+        if c == 0 { return ns("BfazaiView") }
+        for (name, f, types) in [
+            ("accessibilityChildren", Sys.m_shown_cb().raw(), "@@:"),
+            ("accessibilityFocusedUIElement", Sys.m_keyed_cb().raw(), "@@:"),
+            ("isAccessibilityElement", Sys.m_yes_cb().raw(), "B@:"),
+            ("insertText:replacementRange:", Sys.m_insert_cb().raw(), "v@:@{_NSRange=QQ}"),
+            ("setMarkedText:selectedRange:replacementRange:", Sys.m_mark_cb().raw(), "v@:@{_NSRange=QQ}{_NSRange=QQ}"),
+            ("unmarkText", Sys.m_unmark_cb().raw(), "v@:"),
+            ("hasMarkedText", Sys.m_marked_cb().raw(), "B@:"),
+            ("markedRange", Sys.m_span_cb().raw(), "{_NSRange=QQ}@:"),
+            ("selectedRange", Sys.m_no_span_cb().raw(), "{_NSRange=QQ}@:"),
+            ("validAttributesForMarkedText", Sys.m_kinds_cb().raw(), "@@:"),
+            ("attributedSubstringForProposedRange:actualRange:", Sys.m_nothing_cb().raw(), "@@:{_NSRange=QQ}^v"),
+            ("characterIndexForPoint:", Sys.m_nothing_cb().raw(), "Q@:{CGPoint=dd}"),
+            ("firstRectForCharacterRange:actualRange:", Sys.m_where_cb().raw(), "{CGRect={CGPoint=dd}{CGSize=dd}}@:{_NSRange=QQ}^v"),
+            ("doCommandBySelector:", Sys.m_command_cb().raw(), "v@::"),
+            ("acceptsFirstResponder", Sys.m_yes_cb().raw(), "B@:"),
+            // A click on what lies over the desktop counts at once.
+            ("acceptsFirstMouse:", Sys.m_yes_cb().raw(), "B@:@"),
+        ] { let _ = Sys.oc_add_method(c, sel(name), f, c_text(types)) }
+        let _ = Sys.oc_add_protocol(c, Sys.oc_protocol(c_text("NSTextInputClient")))
+        Sys.oc_end_class(c)
+        return c
+    }
+    0
+}

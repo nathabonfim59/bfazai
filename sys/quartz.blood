@@ -1,0 +1,791 @@
+/// The desktop on macOS: screens and pictures of them, the pointer, keys, other programs' windows and the
+/// user's own input, as `user32.blood` has them on Windows; places are in the pixels of `aqua.blood`.
+/// Then the icon in the menu bar, shortcuts, and what screen readers are told.
+namespace bfazai.sys
+
+fn mac_id_of(screen: u64) -> u32 needs { Sys } { number_in(msg(screen, "deviceDescription"), "NSScreenNumber", 0.0).to_u32() }
+
+fn mac_monitors() -> Vec<Monitor> needs { Sys } {
+    let out: Vec<Monitor> = []
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let ids: Vec<u32> = std.Vec.filled(32, 0u32)
+        let n: Vec<u32> = [0]
+        if Sys.cg_displays(32, mut ids.items.slice_mut(0, 32), mut n.items.slice_mut(0, 1)) != 0 { return out }
+        let all: u64 = msg(ns("NSScreen"), "screens")
+        for i in 0..std.num.min(n[0].to_u64(), 32) {
+            let at: Box = box_at(Sys.cg_bounds(ids[i]))
+            // Two that show the same count once.
+            if at.w <= 0 || at.h <= 0 || out.any({ o => o.at == at }) { continue }
+            let name: str = ""
+            for k in 0..msg(all, "count") {
+                let one: u64 = msg1(all, "objectAtIndex:", k)
+                if mac_id_of(one) == ids[i] { name = said(msg(one, "localizedName")) }
+            }
+            if name == "" { name = "Display ${ids[i]}" }
+            if out.any({ o => o.name == name }) { name = "$name (${ids[i]})" }
+            out.push(Monitor { name, at, main: Sys.cg_main() == ids[i] })
+        }
+    }
+    out
+}
+
+fn mac_monitor_at(b: Box) -> str needs { Sys } {
+    let (x, y): (i32, i32) = (b.x + b.w / 2, b.y + b.h / 2)
+    let all: Vec<Monitor> = mac_monitors()
+    for m in all { if x >= m.at.x && y >= m.at.y && x < m.at.x + m.at.w && y < m.at.y + m.at.h { return m.name.clone() } }
+    for m in all { if m.main { return m.name.clone() } }
+    ""
+}
+
+/// Whether the user is at this session: it is the one on the screen, and that isn't locked.
+fn mac_at_desk() -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let d: u64 = Sys.cg_whose()
+        // None without a desktop.
+        if d == 0 { return false }
+        defer let_go(d)
+        // Anything but a plain "no" about the lock counts as locked.
+        let lock: u64 = in_dict(d, "CGSSessionScreenIsLocked")
+        return (lock == 0 || number_in(d, "CGSSessionScreenIsLocked", 1.0) == 0.0) && number_in(d, "kCGSSessionOnConsoleKey", 0.0) != 0.0
+    }
+    false
+}
+
+/// What the user allowed bfazai in System Settings: to see the screen, to use other programs, and to see
+/// the user's own input. Asking for it with `ask` shows the system's question, once.
+pub fn mac_allows(what: str, ask: bool) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        if what == "screen" { return (if ask { Sys.cg_ask_screen() } else { Sys.cg_may_screen() }) & 1 != 0 }
+        if what == "listen" { return (if ask { Sys.cg_ask_listen() } else { Sys.cg_may_listen() }) & 1 != 0 }
+        if !ask { return Sys.ax_may() & 1 != 0 }
+        return Sys.ax_may_with(msg2(ns("NSDictionary"), "dictionaryWithObject:forKey:", msg1(ns("NSNumber"), "numberWithBool:", 1), words("AXTrustedCheckOptionPrompt"))) & 1 != 0
+    }
+    false
+}
+
+/// A program hides the keyboard, as password fields do. Nothing is typed then.
+pub fn mac_secret_input() -> bool needs { Sys } {
+    if std.os.target() is .MacOs { return Sys.hi_secret() & 1 != 0 }
+    false
+}
+
+fn mac_picture(at: Box) -> Option<std.bytes.Bytes> needs { Sys } {
+    if std.os.target() is .MacOs {
+        if at.w <= 0 || at.h <= 0 || at.w > 16384 || at.h > 16384 || !mac_allows("screen", false) { return .None }
+        let p: u64 = pool()
+        defer drained(p)
+        let s: f64 = fineness()
+        // Everything on the screen but what keeps itself out, in its best resolution.
+        let im: u64 = Sys.cg_window_image(Area { x: at.x.to_f64() / s, y: at.y.to_f64() / s, w: at.w.to_f64() / s, h: at.h.to_f64() / s }, 1, 0, 8)
+        if im == 0 { return .None }
+        defer let_go(im)
+        let space: u64 = Sys.cg_space(words("kCGColorSpaceSRGB"))
+        let to: u64 = Sys.cg_canvas(0, at.w.to_u64(), at.h.to_u64(), 8, at.w.to_u64() * 4, space, 0x2002)
+        let_go(space)
+        if to == 0 { return .None }
+        defer let_go(to)
+        Sys.cg_draw(to, Area { w: at.w.to_f64(), h: at.h.to_f64() }, im)
+        let n: u64 = at.w.to_u64() * at.h.to_u64() * 4
+        let px: std.bytes.Bytes = std.bytes.Bytes.zeroed(n)
+        let _ = Sys.m_copy_out(mut px.slice_mut(0, n), Sys.cg_pixels(to), n)
+        return .Some(move px)
+    }
+    .None
+}
+
+// ---- input ----
+
+/// The source of all input bfazai makes, with its mark. The user's hand always wins over it.
+fn mac_source() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let app: u64 = mac_app()
+        let had: u64 = noted(app, N_SOURCE)
+        if had != 0 { return had }
+        let src: u64 = Sys.cg_source(-1)
+        if src == 0 { return 0 }
+        Sys.cg_mark(src, OWN_INPUT.to_i64())
+        // macOS would hold back the user's own input for a moment after each event.
+        Sys.cg_hold_back(src, 0.0)
+        for state in [0u32, 1] { Sys.cg_let_by(src, 7, state) }
+        note_on(app, N_SOURCE, src)
+        let_go(src)
+        return src
+    }
+    0
+}
+
+/// Posts an event with only the modifiers that bfazai holds, and lets it go.
+fn mac_post(e: u64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if e == 0 { return false }
+        defer let_go(e)
+        if Sys.ax_may() & 1 == 0 || Sys.cg_field(e, 42) != OWN_INPUT.to_i64() { return false }
+        // What a key sets by itself stays, as arrows do.
+        Sys.cg_set_flags(e, Sys.cg_flags(e) & ~0x1f_207fu64 | number_at(the_app(), N_HELD))
+        Sys.cg_post(1, e)
+        return true
+    }
+    false
+}
+
+fn mac_pointer() -> Option<Spot> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let e: u64 = Sys.cg_event(0)
+        if e == 0 { return .None }
+        defer let_go(e)
+        return .Some(Sys.cg_where(e))
+    }
+    .None
+}
+
+fn mac_pointer_at() -> Option<(i32, i32)> needs { Sys } { if mac_pointer() is .Some(p) { .Some((dots(p.x), dots(p.y))) } else { .None } }
+
+fn mac_move(x: i32, y: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let s: f64 = fineness()
+        // With a button down it is another event.
+        let held: u64 = number_at(mac_app(), N_BUTTON)
+        let (kind, button): (u32, u32) = match held { 1 => (6, 0), 2 => (7, 1), 3 => (27, 2), _ => (5, 0) }
+        return mac_post(Sys.cg_mouse(mac_source(), kind, Spot { x: x.to_f64() / s, y: y.to_f64() / s }, button))
+    }
+    false
+}
+
+/// Whether the pointer is where it was put, which macOS does a moment later.
+fn mac_pointer_is_at(x: i32, y: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let s: f64 = fineness()
+        for _ in 0..40 {
+            if mac_pointer() is .Some(p) && (p.x - x.to_f64() / s).abs() <= 1.0 && (p.y - y.to_f64() / s).abs() <= 1.0 { return true }
+            let none: Vec<PollFd> = []
+            let _ = Sys.poll(mut none.items.slice_mut(0, 0), 5) catch { std.os.Errno { .. } => 0 }
+        }
+    }
+    false
+}
+
+fn mac_button(which: u32, down: bool) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let .Some(at) = mac_pointer() else { return false }
+        let app: u64 = mac_app()
+        // The second press at the same place within half a second is a double click, and has to say so.
+        let was: Vec<str> = said(noted(app, N_CLICK)).split(" ")
+        let now: u64 = m_now() / 1000
+        let (x, y): (i64, i64) = (at.x.to_i64(), at.y.to_i64())
+        let times: u64 = 1
+        if was.len() == 5 {
+            let n: Vec<i64> = was.map { w => std.num.parse_i64(w) ?? 0 }
+            let near: bool = (n[1] - x).abs() <= 3 && (n[2] - y).abs() <= 3 && n[3] == which.to_i64()
+            if !down { times = n[4].to_u64() } else if near && now < n[0].to_u64() + 500 { times = n[4].to_u64() + 1 }
+        }
+        if down { note_on(app, N_CLICK, words("$now $x $y $which $times")) }
+        let kind: u32 = match which { 0 => 1, 1 => 3, _ => 25 }
+        let e: u64 = Sys.cg_mouse(mac_source(), kind + (if down { 0 } else { 1 }), at, which)
+        if e != 0 { Sys.cg_set_field(e, 1, times.to_i64()) }
+        let ok: bool = mac_post(e)
+        if ok { number_on(app, N_BUTTON, if down { which.to_u64() + 1 } else { 0 }) }
+        return ok
+    }
+    false
+}
+
+fn mac_wheel_turn(dx: i32, dy: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs { return mac_post(Sys.cg_wheel(mac_source(), 1, 2, 0 - dy, 0 - dx, 0)) }
+    false
+}
+
+/// The key that types a character by itself in the layout the user has now, or with Command.
+fn mac_key_typing(c: u8) -> Option<u32> needs { Sys } {
+    if std.os.target() is .MacOs {
+        for flags in [0u64, M_COMMAND] { for code in 0u32..0x5f {
+            // Not those of the number pad.
+            if code >= 0x41 && code <= 0x5c { continue }
+            let e: u64 = Sys.cg_key(0, code.to_u16(), true)
+            if e == 0 { return .None }
+            Sys.cg_set_flags(e, flags)
+            let n: Vec<u64> = [0]
+            let u: Vec<u16> = [0, 0, 0, 0]
+            Sys.cg_typed(e, 4, mut n.items.slice_mut(0, 1), mut u.items.slice_mut(0, 4))
+            let_go(e)
+            if n[0] == 1 && u[0] == c.to_u16() { return .Some(code) }
+        } }
+    }
+    .None
+}
+
+/// The key of macOS for one of Windows.
+fn mac_code(vk: u32) -> Option<u32> needs { Sys } {
+    for k in MAC_KEYS { if k.1 == vk { return .Some(k.0) } }
+    if vk >= 'A' && vk <= 'Z' { return mac_key_typing((vk + 32).to_u8()) }
+    if vk >= '0' && vk <= '9' { return .Some(mac_key_typing(vk.to_u8()) ?? mac_digit(vk)) }
+    .None
+}
+
+/// Digits that need Shift, as on French keyboards, by their place.
+fn mac_digit(vk: u32) -> u32 { [29u32, 18, 19, 20, 21, 23, 22, 26, 28, 25][(vk - '0').to_u64()] }
+
+/// The key for one of Linux, which the plans are made of: also signs, which Windows has no fixed keys for.
+fn mac_key_of(code: u32) -> Option<u32> needs { Sys } {
+    let signs: str = "-=[];'`\\,./"
+    let keys: [u32; 11] = [12, 13, 26, 27, 39, 40, 41, 43, 51, 52, 53]
+    for i in 0..keys.len() { if keys[i] == code { return mac_key_typing(signs.byte(i)) } }
+    let vk: u32 = windows_key(code).to_u32()
+    if vk == 0 { .None } else { mac_code(vk) }
+}
+
+/// Whether macOS has a key for one of Linux.
+pub fn mac_has_key(code: u32) -> bool needs { Sys } { mac_key_of(code) is .Some(_) }
+
+/// Presses or lets go of a key, by its number on Linux.
+pub fn mac_press(code: u32, down: bool) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let .Some(key) = mac_key_of(code) else { return false }
+        // Letting go is always allowed.
+        if down && mac_secret_input() { return false }
+        let app: u64 = mac_app()
+        let bits: u64 = match key { 55 => 0x10_0008, 54 => 0x10_0010, 56 => 0x2_0002, 60 => 0x2_0004, 58 => 0x8_0020, 61 => 0x8_0040, 59 => 0x4_0001, 62 => 0x4_2000, _ => 0 }
+        if bits != 0 {
+            let held: u64 = number_at(app, N_HELD)
+            // One side stays held when the other is let go.
+            let left: u64 = held & ~(bits & 0xffff)
+            let any: u64 = bits & 0xff_0000
+            let other: u64 = match any { 0x10_0000 => left & 0x18, 0x2_0000 => left & 6, 0x8_0000 => left & 0x60, _ => left & 0x2001 }
+            number_on(app, N_HELD, if down { held | bits } else if other != 0 { left } else { left & ~any })
+        }
+        return mac_post(Sys.cg_key(mac_source(), key.to_u16(), down))
+    }
+    false
+}
+
+/// Types text whatever the layout, up to 20 units with an event, no character cut in two.
+fn mac_type(s: str) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if mac_secret_input() { return false }
+        let part: Vec<u16> = []
+        let all: Vec<u16> = wide(s)
+        for i in 0..all.len() {
+            if all[i] != 0 { part.push(all[i]) }
+            let half: bool = all[i] >= 0xd800 && all[i] < 0xdc00
+            if part.is_empty() || !(i + 1 >= all.len() || part.len() >= 19 && !half) { continue }
+            for down in [true, false] {
+                let e: u64 = Sys.cg_key(mac_source(), 0, down)
+                if e == 0 { return false }
+                Sys.cg_type(e, part.len(), part)
+                if !mac_post(e) { return false }
+            }
+            part = []
+        }
+        return true
+    }
+    false
+}
+
+// ---- windows ----
+
+struct Listed {
+    win: u64
+    pid: i32
+    layer: i32
+    title: str
+    owner: str
+    at: Box
+    seen: bool
+    clear: bool
+}
+
+/// The windows of all programs, the topmost first; those that aren't on the screen only with `all`.
+fn mac_windows(all: bool) -> Vec<Listed> needs { Sys } {
+    let out: Vec<Listed> = []
+    if std.os.target() is .MacOs {
+        let list: u64 = Sys.cg_windows(if all { 16 } else { 17 }, 0)
+        if list == 0 { return out }
+        defer let_go(list)
+        for i in 0..std.num.min(msg(list, "count"), 4096) {
+            let d: u64 = msg1(list, "objectAtIndex:", i)
+            let b: u64 = in_dict(d, "kCGWindowBounds")
+            out.push(Listed {
+                win: number_in(d, "kCGWindowNumber", 0.0).to_u64(), pid: number_in(d, "kCGWindowOwnerPID", 0.0).to_i32(), layer: number_in(d, "kCGWindowLayer", -1.0).to_i32(),
+                title: said_if(in_dict(d, "kCGWindowName")), owner: said_if(in_dict(d, "kCGWindowOwnerName")),
+                at: box_at(Area { x: number_in(b, "X", 0.0), y: number_in(b, "Y", 0.0), w: number_in(b, "Width", 0.0), h: number_in(b, "Height", 0.0) }),
+                seen: number_in(d, "kCGWindowIsOnscreen", 0.0) != 0.0, clear: number_in(d, "kCGWindowAlpha", 1.0) <= 0.0,
+            })
+        }
+    }
+    out
+}
+
+fn mac_running(pid: i32) -> u64 needs { Sys } { msg1(ns("NSRunningApplication"), "runningApplicationWithProcessIdentifier:", pid.to_u32().to_u64()) }
+
+/// Whether a process is a bfazai, whose windows the agent must not use.
+fn mac_ours(pid: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if pid == Sys.getpid() { return true }
+        let b: Vec<u8> = std.Vec.filled(4096, 0u8)
+        let n: i32 = Sys.m_pid_path(pid, mut b.items.slice_mut(0, 4096), 4096)
+        if n <= 0 { return false }
+        let path: str = std.text.from_utf8_lossy(b.slice(0, n.to_u64()))
+        return path == m_own_program() || std.text.ascii_lower_str(path).ends_with("/bfazai")
+    }
+    false
+}
+
+/// What a person would switch to: ordinary windows of others, on the screen or put away.
+fn switchable_there(w: Listed) -> bool needs { Sys } {
+    if w.win == 0 || w.pid <= 0 || w.layer != 0 || mac_ours(w.pid) { return false }
+    let run: u64 = mac_running(w.pid)
+    let kind: u64 = if run == 0 { 3 } else { msg(run, "activationPolicy") }
+    let least: i32 = dots(if w.seen { 32.0 } else { 64.0 })
+    if kind == 2 || w.at.w < least || w.at.h < least { return false }
+    if w.seen { !w.clear } else { kind == 0 && w.title.trim() != "" }
+}
+
+fn mac_front_pid() -> i32 needs { Sys } {
+    let a: u64 = msg(msg(ns("NSWorkspace"), "sharedWorkspace"), "frontmostApplication")
+    if a == 0 { 0 } else { (msg(a, "processIdentifier") & 0x7fff_ffff).to_i32() }
+}
+
+/// The window with the keyboard: one of our own, or the topmost of the program in front.
+fn mac_front() -> u64 needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let own: u64 = msg(mac_app(), "keyWindow")
+    if own != 0 && noted(own, N_OURS) != 0 { return own }
+    let pid: i32 = mac_front_pid()
+    if pid <= 0 { return 0 }
+    for w in mac_windows(false) { if w.pid == pid && w.layer == 0 && !w.clear && w.at.w >= dots(32.0) { return w.win } }
+    0
+}
+
+fn mac_find(win: u64) -> Option<Listed> needs { Sys } {
+    let all: Vec<Listed> = mac_windows(true)
+    all.find({ w => w.win == win })
+}
+
+fn mac_owner(win: u64) -> i32 needs { Sys } {
+    if is_object(win) { return my_pid() }
+    let p: u64 = pool()
+    defer drained(p)
+    if win != 0 && mac_find(win) is .Some(w) { w.pid } else { 0 }
+}
+
+fn mac_window_box(win: u64) -> Option<Box> needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    if win != 0 && mac_find(win) is .Some(w) { .Some(w.at) } else { .None }
+}
+
+fn mac_seen() -> Vec<Seen> needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let out: Vec<Seen> = []
+    let front: u64 = mac_front()
+    let there: Vec<Listed> = mac_windows(false)
+    let all: Vec<Listed> = there.clone()
+    for w in mac_windows(true) { if !w.seen && !there.any({ o => o.win == w.win }) { all.push(w.clone()) } }
+    for w in all {
+        if !switchable_there(w) { continue }
+        let run: u64 = mac_running(w.pid)
+        let id: str = if run == 0 { "" } else { said(msg(run, "bundleIdentifier")) }
+        out.push(Seen {
+            win: w.win, title: if w.title == "" { w.owner.clone() } else { w.title.clone() }, app: if id == "" { w.owner.clone() } else { id }, pid: w.pid.to_u32(),
+            monitor: if w.seen { mac_monitor_at(w.at) } else { "" }, front: w.win == front, at: if w.seen { .Some(w.at) } else { .None },
+        })
+    }
+    out
+}
+
+/// An attribute of an accessible element, to be let go of; 0 without one.
+fn ax_get(o: u64, name: str) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let out: Vec<u64> = [0]
+        if o == 0 || Sys.ax_copy(o, words(name), mut out.items.slice_mut(0, 1)) != 0 { return 0 }
+        return out[0]
+    }
+    0
+}
+
+/// The number that the window list has for an accessible window.
+fn ax_window_id(o: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let n: Vec<u32> = [0]
+        if Sys.ax_window(o, mut n.items.slice_mut(0, 1)) == 0 { return n[0].to_u64() }
+    }
+    0
+}
+
+fn mac_bring_front(win: u64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if is_object(win) {
+            mac_take_front(win)
+            return true
+        }
+        let p: u64 = pool()
+        defer drained(p)
+        let .Some(w) = mac_find(win) else { return false }
+        if !switchable_there(w) { return false }
+        let app: u64 = Sys.ax_app(w.pid)
+        defer let_go(app)
+        let _ = Sys.ax_patience(app, 1.0)
+        let yes: u64 = msg1(ns("NSNumber"), "numberWithBool:", 1)
+        let no: u64 = msg1(ns("NSNumber"), "numberWithBool:", 0)
+        let all: u64 = ax_get(app, "AXWindows")
+        defer let_go(all)
+        if all != 0 { for i in 0..msg(all, "count") {
+            let one: u64 = msg1(all, "objectAtIndex:", i)
+            if ax_window_id(one) != win { continue }
+            let _ = Sys.ax_set(one, words("AXMinimized"), no)
+            let _ = Sys.ax_set(one, words("AXMain"), yes)
+            let _ = Sys.ax_do(one, words("AXRaise"))
+        } }
+        let _ = Sys.ax_set(app, words("AXFrontmost"), yes)
+        let _ = msg1(mac_running(w.pid), "activateWithOptions:", 2)
+        return true
+    }
+    false
+}
+
+// ---- the user's own input ----
+
+/// macOS shows this every key and movement on its way to the programs. It writes a letter and no more:
+/// see `touches`. `state` has the times of the last movement and turn of the wheel.
+@c_fn("bfazai_m_touch")
+pub fn m_touch(_proxy: u64, kind: u32, e: u64, state: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .MacOs {
+        // macOS turned it off; `touches` turns it on again.
+        if kind > 64 { return e }
+        // Only what bfazai itself sends isn't the user's.
+        if Sys.cg_field(e, 42) == OWN_INPUT.to_i64() && Sys.cg_field(e, 41) == Sys.getppid().to_i64() { return e }
+        let what: str = match kind {
+            1 | 3 | 25 => "C",
+            5 | 6 | 7 | 27 | 23 | 24 | 29 => "M",
+            22 => "W",
+            10 => if Sys.cg_field(e, 8) != 0 { "" } else if Sys.cg_field(e, 9) == 53 { "E" } else { "K" },
+            12 => if key_pressed(Sys.cg_field(e, 9), Sys.cg_flags(e)) { "K" } else { "" },
+            // The keys for sound, light and power.
+            14 => if [1i64, 8, 10].any({ n => n == Sys.cg_field(e, 99) }) { "K" } else { "" },
+            _ => "",
+        }
+        if what == "" { return e }
+        if what == "M" || what == "W" {
+            let slot: u64 = state + if what == "M" { 0 } else { 8 }
+            let now: u64 = m_now()
+            if now < std.bytes.load_u64_le(memory_at(slot, 8), 0) + 25_000 { return e }
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            b.push_u64_le(now)
+            let _ = Sys.m_copy_in(slot, b.view_of(), 8)
+        }
+        let _ = Sys.write(1, std.bytes.of_str(what)) catch { std.os.Errno { .. } => 0 }
+    }
+    e
+} }
+
+/// Whether a modifier went down, by the bit of its own side; one that can't be told counts.
+fn key_pressed(key: i64, flags: u64) -> bool {
+    let (own, other, any): (u64, u64, u64) = match key {
+        0x37 => (8, 0x10, 0x10_0000), 0x36 => (0x10, 8, 0x10_0000), 0x38 => (2, 4, 0x2_0000), 0x3c => (4, 2, 0x2_0000),
+        0x3a => (0x20, 0x40, 0x8_0000), 0x3d => (0x40, 0x20, 0x8_0000), 0x3b => (1, 0x2000, 0x4_0000), 0x3e => (0x2000, 1, 0x4_0000),
+        0x3f => (0, 0, 0x80_0000), _ => return true,
+    }
+    flags & own != 0 || flags & any != 0 && flags & other == 0
+}
+
+fn mac_touches() needs { Sys } {
+    if std.os.target() is .MacOs {
+        set_nonblocking(1)
+        let state: u64 = Sys.m_alloc(16, 1)
+        // Presses, movements, keys, modifiers, the wheel, tablets, gestures and special keys.
+        let mask: u64 = 0
+        for k in [1u64, 3, 5, 6, 7, 10, 12, 14, 22, 23, 24, 25, 27, 29] { mask = mask | (1u64 << k) }
+        let tap: u64 = 0
+        loop {
+            let p: u64 = pool()
+            // It only listens: nothing is held up or changed.
+            if tap == 0 {
+                tap = Sys.cg_tap(1, 0, 1, mask, Sys.m_touch_cb().raw(), state)
+                if tap != 0 {
+                    let source: u64 = Sys.cf_port_source(0, tap, 0)
+                    Sys.cf_add_source(Sys.cf_loop(), source, words("kCFRunLoopDefaultMode"))
+                    Sys.cf_release(source)
+                }
+            }
+            // macOS quietly gives a tap without the permission nothing to see.
+            let on: bool = tap != 0 && Sys.cg_may_listen() & 1 != 0
+            if on && Sys.cg_tap_is_on(tap) & 1 == 0 { Sys.cg_tap_on(tap, 1) }
+            let ok: bool = on && Sys.cg_tap_is_on(tap) & 1 != 0
+            let sent: i64 = Sys.write(1, std.bytes.of_str(if ok { "." } else { "!" })) catch { std.os.Errno { code } => if code == EAGAIN { 0 } else { -1 } }
+            // Nobody reads it any more, or bfazai is gone.
+            if sent < 0 || Sys.getppid() == 1 {
+                drained(p)
+                return
+            }
+            if tap == 0 {
+                let none: Vec<PollFd> = []
+                let _ = Sys.poll(mut none.items.slice_mut(0, 0), 1000) catch { std.os.Errno { .. } => 0 }
+            } else { let _ = Sys.cf_run(words("kCFRunLoopDefaultMode"), 1.0, 0) }
+            drained(p)
+        }
+    }
+}
+
+// ---- the icon in the menu bar ----
+
+fn tray_note(bit: u64) needs { Sys } {
+    let app: u64 = the_app()
+    number_on(app, N_TOLD, number_at(app, N_TOLD) | bit)
+    mac_wake()
+}
+
+fn mac_tray_window() -> u64 needs { Sys } {
+    let app: u64 = mac_app()
+    if app == 0 || !mac_at_desk() { return 0 }
+    app
+}
+
+fn mac_tray_heard() -> u64 needs { Sys } {
+    let app: u64 = the_app()
+    while mac_next() is .Some(_) {}
+    let was: u64 = number_at(app, N_TOLD)
+    number_on(app, N_TOLD, 0)
+    was
+}
+
+/// An icon from pixels, opacity first.
+fn mac_new_icon(px: Vec<u8>, side: u64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let b: Vec<u8> = []
+        for i in 0..side * side {
+            let a: u64 = px[i * 4].to_u64()
+            for k in [3u64, 2, 1] { b.push((px[i * 4 + k].to_u64() * a / 255).to_u8()) }
+            b.push(px[i * 4])
+        }
+        let space: u64 = Sys.cg_space(words("kCGColorSpaceSRGB"))
+        let from: u64 = Sys.cg_provider(data_of(b))
+        let im: u64 = Sys.cg_image(side, side, 8, 32, side * 4, space, 0x2002, from, 0, false, 0)
+        let one: u64 = Sys.oc_send_image(msg(ns("NSImage"), "alloc"), sel("initWithCGImage:size:"), im, side.to_f64() / 2.0, side.to_f64() / 2.0)
+        for o in [im, from, space] { let_go(o) }
+        return one
+    }
+    0
+}
+
+fn mac_tray_icon(what: u32, icon: u64, tip: str) -> bool needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let app: u64 = mac_app()
+    let bar: u64 = msg(ns("NSStatusBar"), "systemStatusBar")
+    let item: u64 = noted(app, N_TRAY)
+    if what == 2 {
+        if item != 0 { let _ = msg1(bar, "removeStatusItem:", item) }
+        note_on(app, N_TRAY, 0)
+        return true
+    }
+    if item == 0 {
+        item = msg_real(bar, "statusItemWithLength:", -1.0)
+        if item == 0 { return false }
+        note_on(app, N_TRAY, item)
+        let b: u64 = msg(item, "button")
+        let _ = msg1(b, "setTarget:", msg(app, "delegate"))
+        let _ = msg1(b, "setAction:", sel("icon:"))
+        // Either button, when it goes down as for every menu there.
+        let _ = msg1(b, "sendActionOn:", 10)
+    }
+    let b: u64 = msg(item, "button")
+    let _ = msg1(b, "setImage:", icon)
+    let _ = msg1(b, "setToolTip:", words(tip))
+    let _ = msg1(b, "setAccessibilityLabel:", words(tip))
+    true
+}
+
+fn mac_choose(all: Vec<Offer>) -> u64 needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let app: u64 = the_app()
+    let item: u64 = noted(app, N_TRAY)
+    if item == 0 { return 0 }
+    let menu: u64 = msg1(msg(ns("NSMenu"), "alloc"), "initWithTitle:", words("bfazai"))
+    let _ = msg1(menu, "setAutoenablesItems:", 0)
+    for o in all {
+        let i: u64 = msg3(msg(ns("NSMenuItem"), "alloc"), "initWithTitle:action:keyEquivalent:", words(o.label), sel("chosen:"), words(""))
+        let _ = msg1(i, "setTarget:", msg(app, "delegate"))
+        let _ = msg1(i, "setTag:", o.id)
+        let _ = msg1(i, "setEnabled:", if o.on { 1 } else { 0 })
+        let _ = msg1(i, "setState:", if o.marked { 1 } else { 0 })
+        let _ = msg1(menu, "addItem:", i)
+        let _ = msg(i, "release")
+    }
+    number_on(app, N_CHOSEN, 0)
+    // With a menu a click opens it, and comes back when it is closed.
+    let _ = msg1(item, "setMenu:", menu)
+    let _ = msg1(msg(item, "button"), "performClick:", 0)
+    let _ = msg1(item, "setMenu:", 0)
+    let _ = msg(menu, "release")
+    number_at(app, N_CHOSEN)
+}
+
+// ---- shortcuts ----
+
+/// A shortcut was pressed, in whichever program.
+@c_fn("bfazai_m_shortcut")
+pub fn m_shortcut(_next: u64, event: u64, _info: u64) -> i32 { provide { Sys } {
+    if std.os.target() is .MacOs {
+        let id: Vec<u64> = [0]
+        if Sys.hi_about(event, 0x2d2d_2d2d, 0x686b_6964, 0, 8, 0, mut id.items.slice_mut(0, 1)) != 0 { return -9874 }
+        let from: u64 = Sys.hi_event(event)
+        let own: bool = own_input(from)
+        let_go(from)
+        // The agent can't press them.
+        if !own && id[0] >> 32 < 8 { tray_note(TRAY_KEYS << (id[0] >> 32)) }
+    }
+    0
+} }
+
+/// The number something has among `keys` for as long as it is there: a shortcut is taken once.
+fn mac_take_keys(id: i32, mods: u32, vk: u32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let app: u64 = mac_app()
+        let .Some(code) = mac_code(vk) else { return false }
+        let to: u64 = Sys.hi_target()
+        if noted(app, N_KEYS) == 0 {
+            // Shortcuts that go down.
+            if Sys.hi_handle(to, Sys.m_shortcut_cb().raw(), 1, [0x6b65_7962, 5], 0, 0) != 0 { return false }
+            number_on(app, N_KEYS, 1)
+        }
+        mac_give_keys(id)
+        // Windows' numbers for Alt, Control, Shift and the Windows key.
+        let how: u32 = (if mods & 1 != 0 { 0x800u32 } else { 0 }) | (if mods & 2 != 0 { 0x1000u32 } else { 0 }) | (if mods & 4 != 0 { 0x200u32 } else { 0 }) | (if mods & 8 != 0 { 0x100u32 } else { 0 })
+        let out: Vec<u64> = [0]
+        // Only when no other program has it.
+        if Sys.hi_shortcut(code, how, 0x6266_617a | (id.to_u64() << 32), to, 1, mut out.items.slice_mut(0, 1)) != 0 || out[0] == 0 { return false }
+        number_on(app, 100 + id.to_u64(), out[0])
+        return true
+    }
+    false
+}
+
+fn mac_give_keys(id: i32) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let had: u64 = number_at(the_app(), 100 + id.to_u64())
+        if had != 0 { let _ = Sys.hi_no_shortcut(had) }
+        note_on(the_app(), 100 + id.to_u64(), 0)
+    }
+}
+
+fn mac_held(vk: u32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs { if mac_code(vk) is .Some(code) { return Sys.cg_is_down(0, code.to_u16()) & 1 != 0 } }
+    false
+}
+
+// ---- what screen readers are told ----
+
+/// The things in a window, for whoever asks.
+@c_fn("bfazai_m_shown")
+pub fn m_shown(view: u64, _cmd: u64) -> u64 { provide { Sys } {
+    if noted(view, N_ASKED) == 0 {
+        number_on(view, N_ASKED, 1)
+        // Nothing was told so far.
+        tell_later(msg(view, "window"), WAKE, 5, 0)
+    }
+    let all: u64 = noted(view, N_PARTS)
+    if all == 0 { msg(ns("NSArray"), "array") } else { all }
+} }
+
+@c_fn("bfazai_m_keyed")
+pub fn m_keyed(view: u64, _cmd: u64) -> u64 { provide { Sys } {
+    let one: u64 = noted(view, N_KEYED)
+    if one == 0 { view } else { one }
+} }
+
+fn mac_reader_there(win: u64) -> bool needs { Sys } {
+    if !is_object(win) { return false }
+    noted(msg(win, "contentView"), N_ASKED) != 0 || is_so(msg(ns("NSWorkspace"), "sharedWorkspace"), "isVoiceOverEnabled")
+}
+
+/// What macOS calls a thing; `kind` is Windows' number for it.
+fn mac_role(p: Part) -> str {
+    if p.heading { return "AXHeading" }
+    if p.switch { return "AXCheckBox" }
+    if p.choice { return "AXRadioButton" }
+    match p.kind {
+        50000 => "AXButton", 50002 => "AXCheckBox", 50003 => "AXPopUpButton", 50004 => "AXTextField", 50005 => "AXLink", 50006 => "AXImage",
+        50008 => "AXList", 50012 => "AXProgressIndicator", 50013 => "AXRadioButton", 50015 => "AXSlider", 50019 => "AXRadioButton", 50030 => "AXTextArea",
+        50007 | 50026 | 50033 => "AXGroup", _ => "AXStaticText",
+    }
+}
+
+fn mac_tell_parts(win: u64, title: str, all: Vec<Part>) needs { Sys } {
+    if std.os.target() is .MacOs {
+        if !is_object(win) { return }
+        let p: u64 = pool()
+        defer drained(p)
+        let view: u64 = msg(win, "contentView")
+        let (tall, s): (f64, f64) = (frame(view).h, fineness())
+        let old: u64 = noted(view, N_PARTS)
+        let list: u64 = msg(ns("NSMutableArray"), "array")
+        let same: bool = msg(old, "count") == all.len()
+        let focus: u64 = 0
+        let news: Vec<u64> = []
+        for i in 0..all.len() {
+            let x: Part = all[i].clone()
+            let one: u64 = 0
+            for k in 0..msg(old, "count") {
+                let o: u64 = msg1(old, "objectAtIndex:", k)
+                if said(msg(o, "accessibilityIdentifier")) == "${x.id}" {
+                    one = o
+                    if k != i { same = false }
+                }
+            }
+            if one == 0 {
+                same = false
+                one = msg(msg(msg(ns("NSAccessibilityElement"), "alloc"), "init"), "autorelease")
+                let _ = msg1(one, "setAccessibilityIdentifier:", words("${x.id}"))
+                let _ = msg1(one, "setAccessibilityParent:", view)
+            }
+            let role: str = mac_role(x)
+            let _ = msg1(one, "setAccessibilityRole:", words(role))
+            let _ = msg1(one, "setAccessibilityLabel:", words(x.name))
+            let value: str = if x.switch || x.choice { if x.on { "1" } else { "0" } } else if x.holds { x.more.clone() } else if role == "AXStaticText" || role == "AXHeading" { x.name.clone() } else { "" }
+            let was: u64 = msg(one, "accessibilityValue")
+            let to: u64 = if x.switch || x.choice { msg1(ns("NSNumber"), "numberWithInt:", if x.on { 1 } else { 0 }) } else { words(value) }
+            if msg1(to, "isEqual:", was) & 255 == 0 {
+                let _ = msg1(one, "setAccessibilityValue:", to)
+                if was != 0 { news.push(one) }
+            }
+            let _ = msg1(one, "setAccessibilityHelp:", words(if x.holds { "" } else { x.more.clone() }))
+            let _ = msg1(one, "setAccessibilityEnabled:", if x.off { 0 } else { 1 })
+            let _ = msg1(one, "setAccessibilityFocused:", if x.focus { 1 } else { 0 })
+            let (w, h): (f64, f64) = (x.w.to_f64() / s, x.h.to_f64() / s)
+            Sys.oc_send_only_area(one, sel("setAccessibilityFrameInParentSpace:"), Area { x: x.x.to_f64() / s, y: tall - x.y.to_f64() / s - h, w, h })
+            if x.focus { focus = one }
+            let _ = msg1(list, "addObject:", one)
+        }
+        let moved: bool = focus != noted(view, N_KEYED)
+        let _ = msg1(view, "setAccessibilityLabel:", words(title))
+        note_on(view, N_PARTS, list)
+        note_on(view, N_KEYED, focus)
+        if !same { Sys.ax_tell(view, words("AXLayoutChanged")) }
+        for n in news { Sys.ax_tell(n, words("AXValueChanged")) }
+        if moved && focus != 0 { Sys.ax_tell(focus, words("AXFocusedUIElementChanged")) }
+    }
+}
+
+fn mac_say(win: u64, s: str, now: bool) needs { Sys } {
+    if std.os.target() is .MacOs {
+        if !is_object(win) || !mac_reader_there(win) { return }
+        let p: u64 = pool()
+        defer drained(p)
+        let d: u64 = msg(ns("NSMutableDictionary"), "dictionary")
+        let _ = msg2(d, "setObject:forKey:", words(s), words("AXAnnouncementKey"))
+        let _ = msg2(d, "setObject:forKey:", msg1(ns("NSNumber"), "numberWithInt:", if now { 90 } else { 50 }), words("AXPriorityKey"))
+        Sys.ax_tell_with(win, words("AXAnnouncementRequested"), d)
+    }
+}

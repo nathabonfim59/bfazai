@@ -29,6 +29,11 @@ jobs:
       - name: Tests
         if: always()
         run: |
+          # The program that macOS doesn't have, for the tests of what a command leaves behind.
+          printf '#include <unistd.h>\nint main(int c,char**v){if(getpgrp()==getpid()&&fork())return 0;setsid();execvp(v[1],v+1);return 127;}' > "$RUNNER_TEMP/s.c"
+          cc -o "$RUNNER_TEMP/setsid" "$RUNNER_TEMP/s.c" && sudo mkdir -p /usr/local/bin && sudo cp "$RUNNER_TEMP/setsid" /usr/local/bin/setsid
+          # Socket paths are short there, and the usual folder's is long.
+          mkdir -p /private/tmp/t; export TMPDIR=/private/tmp/t
           bad=0
           for part in "sys safety autostart" "agent desktop speech tools" "plugin stage hud" "$(ls *_tests.blood | tr '\n' ' ')"; do
             perl -e 'alarm shift; exec @ARGV' 600 blood test $part --all-reaching || bad=1

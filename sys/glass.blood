@@ -87,6 +87,7 @@ fn blit(win: u64, to: u64) needs { Sys } { if std.os.target() is .Windows {
 
 /// The size of what is inside the frame.
 pub fn client_size(win: u64) -> (i32, i32) needs { Sys } {
+    if std.os.macos() { return mac_client_size(win) }
     if std.os.target() is .Windows {
         let r: Vec<u32> = [0, 0, 0, 0]
         let _ = Sys.u_client_rect(win, mut r.items.slice_mut(0, 4))
@@ -101,6 +102,7 @@ const OUT_OF_CAPTURES: u32 = 0x11
 
 /// Whether pictures of the screen leave out all windows of bfazai, so that none has to hide for one.
 pub fn out_of_captures() -> bool needs { Sys } {
+    if std.os.macos() { return !mac_env("BFAZAI_SEEN_IN_CAPTURES") }
     if std.os.target() is .Windows {
         for n in ["bfazai.glass", "bfazai.window"] {
             let kind: Vec<u16> = wide(n)
@@ -123,6 +125,7 @@ pub fn out_of_captures() -> bool needs { Sys } {
 /// A window that isn't shown yet: with a frame, or one that lies over everything, takes no keyboard and
 /// is on no taskbar. With `host` another program's window can be put inside. 0 when this session has no desktop.
 pub fn new_window(framed: bool, title: str, at: Box, host: bool = false) -> u64 needs { Sys } {
+    if std.os.macos() { return mac_new_window(framed, title, at, host) }
     if std.os.target() is .Windows {
         let me: u64 = Sys.u_module(0)
         let name: Vec<u16> = wide(if framed { "bfazai.window" } else { "bfazai.glass" })
@@ -143,15 +146,16 @@ pub fn new_window(framed: bool, title: str, at: Box, host: bool = false) -> u64 
     0
 }
 
-pub fn destroy_window(win: u64) needs { Sys } { if std.os.target() is .Windows {
+pub fn destroy_window(win: u64) needs { Sys } { if std.os.macos() { mac_destroy(win) } else if std.os.target() is .Windows {
     forget_reader(win)
     let _ = Sys.u_destroy(win)
 } }
 
-pub fn title_window(win: u64, title: str) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_say_title(win, wide(title)) } }
+pub fn title_window(win: u64, title: str) needs { Sys } { if std.os.macos() { let _ = msg1(win, "setTitle:", words(title)) } else if std.os.target() is .Windows { let _ = Sys.u_say_title(win, wide(title)) } }
 
 /// Whether the user closed it since the last time this was asked.
 pub fn window_closed(win: u64) -> bool needs { Sys } {
+    if std.os.macos() { return mac_closed(win) }
     if std.os.target() is .Windows { return Sys.u_get_long(win, KEPT_CLOSED) != 0 && Sys.u_set_long(win, KEPT_CLOSED, 0) != 0 }
     false
 }
@@ -167,13 +171,13 @@ fn framed_size(w: i32, h: i32, dpi: u32) -> (i32, i32) needs { Sys } {
     (w, h)
 }
 
-pub fn least_size(win: u64, w: i32, h: i32, dpi: u32) needs { Sys } { if std.os.target() is .Windows {
+pub fn least_size(win: u64, w: i32, h: i32, dpi: u32) needs { Sys } { if std.os.macos() { mac_least(win, w, h) } else if std.os.target() is .Windows {
     let (ow, oh) = framed_size(w, h, dpi)
     let _ = Sys.u_set_long(win, KEPT_LEAST, ow.to_u64() | (oh.to_u64() << 32))
 } }
 
 /// Shows a framed window in the middle of a part of the screen, no larger than that, and in front.
-pub fn show_framed(win: u64, w: i32, h: i32, dpi: u32, within: Box) needs { Sys } { if std.os.target() is .Windows {
+pub fn show_framed(win: u64, w: i32, h: i32, dpi: u32, within: Box) needs { Sys } { if std.os.macos() { mac_show_framed(win, w, h, within) } else if std.os.target() is .Windows {
     let (ow, oh) = framed_size(w, h, dpi)
     ow = std.num.min(ow, within.w)
     oh = std.num.min(oh, within.h)
@@ -183,7 +187,7 @@ pub fn show_framed(win: u64, w: i32, h: i32, dpi: u32, within: Box) needs { Sys 
 } }
 
 /// Brings one of our windows to the front with the keyboard.
-pub fn take_front(win: u64) needs { Sys } { if std.os.target() is .Windows {
+pub fn take_front(win: u64) needs { Sys } { if std.os.macos() { mac_take_front(win) } else if std.os.target() is .Windows {
     if Sys.u_iconic(win) != 0 { let _ = Sys.u_show(win, 9) }
     if Sys.u_to_front(win) != 0 && Sys.u_front() == win { return }
     // Only the program that gave the last input may; a movement by nothing is one.
@@ -212,23 +216,23 @@ pub fn lift_glass() needs { Sys } { if std.os.target() is .Windows {
 } }
 
 /// Gives the keyboard back to another program's window, if that is still there.
-pub fn give_front(win: u64) needs { Sys } { if std.os.target() is .Windows { if win != 0 && Sys.u_is_window(win) != 0 { let _ = Sys.u_to_front(win) } } }
+pub fn give_front(win: u64) needs { Sys } { if std.os.macos() { mac_give_front(win) } else if std.os.target() is .Windows { if win != 0 && Sys.u_is_window(win) != 0 { let _ = Sys.u_to_front(win) } } }
 
 /// Whether a window over everything may have the keyboard, and whether clicks go through it.
-pub fn glass_takes(win: u64, keys: bool, clicks: bool) needs { Sys } { if std.os.target() is .Windows {
+pub fn glass_takes(win: u64, keys: bool, clicks: bool) needs { Sys } { if std.os.macos() { mac_glass_takes(win, keys, clicks) } else if std.os.target() is .Windows {
     let _ = Sys.u_set_long(win, -20, 0x0008_0088u64 | (if keys { 0 } else { 0x0800_0000u64 }) | (if clicks { 0 } else { 0x20u64 }))
 } }
 
 /// The dark or the light title bar.
-pub fn dress_window(win: u64, dark: bool) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dwm_set(win, 20, [if dark { 1 } else { 0 }], 4) } }
+pub fn dress_window(win: u64, dark: bool) needs { Sys } { if std.os.macos() { mac_dress(win, dark) } else if std.os.target() is .Windows { let _ = Sys.u_dwm_set(win, 20, [if dark { 1 } else { 0 }], 4) } }
 
 /// Lets the user drag a window by what is under the pointer.
-pub fn drag_window(win: u64) needs { Sys } { if std.os.target() is .Windows {
+pub fn drag_window(win: u64) needs { Sys } { if std.os.macos() { mac_drag(win) } else if std.os.target() is .Windows {
     let _ = Sys.u_release_capture()
     let _ = Sys.u_post(win, 0xa1, 2, 0)
 } }
 
-pub fn hold_pointer(win: u64, on: bool) needs { Sys } { if std.os.target() is .Windows { if on { let _ = Sys.u_capture(win) } else { let _ = Sys.u_release_capture() } } }
+pub fn hold_pointer(win: u64, on: bool) needs { Sys } { if std.os.macos() { number_on(win, N_POINTER, if on { 1 } else { 0 }) } else if std.os.target() is .Windows { if on { let _ = Sys.u_capture(win) } else { let _ = Sys.u_release_capture() } } }
 
 /// Has Windows say when the pointer leaves.
 pub fn watch_leaving(win: u64) needs { Sys } { if std.os.target() is .Windows {
@@ -249,6 +253,7 @@ pub struct Sheet {
 }
 
 pub fn new_sheet(w: i32, h: i32) -> Sheet needs { Sys } {
+    if std.os.macos() { return mac_new_sheet(w, h) }
     let s: Sheet = Sheet { w, h }
     if std.os.target() is .Windows {
         s.dc = Sys.u_new_dc(0)
@@ -261,20 +266,20 @@ pub fn new_sheet(w: i32, h: i32) -> Sheet needs { Sys } {
     s
 }
 
-pub fn drop_sheet(s: Sheet) needs { Sys } { if std.os.target() is .Windows { if s.dc != 0 {
+pub fn drop_sheet(s: Sheet) needs { Sys } { if std.os.macos() { mac_drop_sheet(s) } else if std.os.target() is .Windows { if s.dc != 0 {
     let _ = Sys.u_drop_dc(s.dc)
     if s.bitmap != 0 { let _ = Sys.u_delete(s.bitmap) }
 } } }
 
 /// Fills some rows of a sheet from memory that was mapped, rows packed.
-pub fn fill_sheet(s: Sheet, from: u64, first: i32, end: i32) needs { Sys } { if std.os.target() is .Windows { if s.at != 0 && from != 0 && end > first {
+pub fn fill_sheet(s: Sheet, from: u64, first: i32, end: i32) needs { Sys } { if std.os.macos() { if s.at != 0 && from != 0 && end > first { mac_fill_sheet(s, from, first, end) } } else if std.os.target() is .Windows { if s.at != 0 && from != 0 && end > first {
     let _ = Sys.u_gdi_flush()
     let row: u64 = s.w.to_u64() * 4
     let _ = Sys.u_copy(s.at + first.to_u64() * row, from + first.to_u64() * row, (end - first).to_u64() * row)
 } } }
 
 /// Shows a sheet inside a framed window, which keeps using it.
-pub fn show_sheet(win: u64, s: Sheet) needs { Sys } { if std.os.target() is .Windows {
+pub fn show_sheet(win: u64, s: Sheet) needs { Sys } { if std.os.macos() { mac_show_sheet(win, s) } else if std.os.target() is .Windows {
     let _ = Sys.u_set_long(win, USERDATA, s.dc)
     let _ = Sys.u_set_long(win, KEPT_SIZE, s.w.to_u64() | (s.h.to_u64() << 32))
     let dc: u64 = Sys.u_get_dc(win)
@@ -283,7 +288,7 @@ pub fn show_sheet(win: u64, s: Sheet) needs { Sys } { if std.os.target() is .Win
 } }
 
 /// Shows `w` by `h` of a sheet as a window over everything, each pixel as see-through as it is.
-pub fn show_glass(win: u64, s: Sheet, w: i32, h: i32, x: i32, y: i32) needs { Sys } { if std.os.target() is .Windows {
+pub fn show_glass(win: u64, s: Sheet, w: i32, h: i32, x: i32, y: i32) needs { Sys } { if std.os.macos() { mac_show_glass(win, s, Box { x, y, w, h }, -1) } else if std.os.target() is .Windows {
     // Drawn over what is there, with the pixels' own opacity.
     let _ = Sys.u_layered(win, 0, [signed32(x.to_i64()), signed32(y.to_i64())], [w.to_u32(), h.to_u32()], s.dc, [0, 0], 0, [0x01ff_0000], 2)
     // On top again, without taking the keyboard.
@@ -291,7 +296,7 @@ pub fn show_glass(win: u64, s: Sheet, w: i32, h: i32, x: i32, y: i32) needs { Sy
 } }
 
 /// The same for a window that hosts another one: it isn't see-through, but its corners can be cut.
-pub fn show_host(win: u64, s: Sheet, at: Box, round: i32) needs { Sys } { if std.os.target() is .Windows {
+pub fn show_host(win: u64, s: Sheet, at: Box, round: i32) needs { Sys } { if std.os.macos() { mac_show_glass(win, s, at, round) } else if std.os.target() is .Windows {
     if client_size(win) != (at.w, at.h) && round > 0 { let _ = Sys.u_set_region(win, Sys.u_round_region(0, 0, at.w + 1, at.h + 1, round * 2, round * 2), 0) }
     show_sheet(win, s)
     let _ = Sys.u_set_pos(win, 0xffff_ffff_ffff_ffff, at.x, at.y, at.w, at.h, 0x50)
@@ -299,13 +304,13 @@ pub fn show_host(win: u64, s: Sheet, at: Box, round: i32) needs { Sys } { if std
 } }
 
 /// Takes a window off the screen with all in it, or puts it back, without the keyboard.
-pub fn cloak_window(win: u64, on: bool) needs { Sys } { if std.os.target() is .Windows { if win != 0 {
+pub fn cloak_window(win: u64, on: bool) needs { Sys } { if std.os.macos() { mac_cloak(win, on) } else if std.os.target() is .Windows { if win != 0 {
     let _ = Sys.u_show(win, if on { 0 } else { 8 })
     let _ = Sys.u_dwm_flush()
 } } }
 
 /// Waits until what was changed is on the screen.
-pub fn settle_screen() needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dwm_flush() } }
+pub fn settle_screen() needs { Sys } { if std.os.macos() { mac_settle() } else if std.os.target() is .Windows { let _ = Sys.u_dwm_flush() } }
 
 // ---- monitors ----
 
@@ -334,11 +339,13 @@ fn room_of(m: u64) -> Room needs { Sys } {
 
 /// The monitor a part of the screen is on.
 pub fn room_at(at: Box) -> Room needs { Sys } {
+    if std.os.macos() { return mac_room_at(at) }
     if std.os.target() is .Windows { return room_of(Sys.u_monitor_at(signed32((at.x + at.w / 2).to_i64()).to_u64() | (signed32((at.y + at.h / 2).to_i64()).to_u64() << 32), 2)) }
     Room { all: Box {}, free: Box {}, dpi: 96 }
 }
 
 pub fn room_with(win: u64) -> Room needs { Sys } {
+    if std.os.macos() { return mac_room_with(win) }
     if std.os.target() is .Windows { return room_of(Sys.u_monitor(win, 1)) }
     Room { all: Box {}, free: Box {}, dpi: 96 }
 }
@@ -346,6 +353,7 @@ pub fn room_with(win: u64) -> Room needs { Sys } {
 // ---- messages and keys ----
 
 pub fn next_told() -> Option<Told> needs { Sys } {
+    if std.os.macos() { return mac_next() }
     if std.os.target() is .Windows {
         let m: Vec<u64> = std.Vec.filled(6, 0u64)
         if Sys.u_peek_message(mut m.items.slice_mut(0, 6), 0, 0, 0, 1) == 0 { return .None }
@@ -358,10 +366,11 @@ pub fn next_told() -> Option<Told> needs { Sys } {
 pub fn hand_on(t: Told) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dispatch([t.raw[0], t.raw[1], t.raw[2], t.raw[3], t.raw[4], t.raw[5]]) } }
 
 /// Has a key come back as characters, through accents and input methods.
-pub fn as_text(t: Told) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_translate([t.raw[0], t.raw[1], t.raw[2], t.raw[3], t.raw[4], t.raw[5]]) } }
+pub fn as_text(t: Told) needs { Sys } { if std.os.macos() { mac_as_text(t.win) } else if std.os.target() is .Windows { let _ = Sys.u_translate([t.raw[0], t.raw[1], t.raw[2], t.raw[3], t.raw[4], t.raw[5]]) } }
 
 /// Whether a key is down as of the last message.
 pub fn key_down(vk: u32) -> bool needs { Sys } {
+    if std.os.macos() { return mac_key_down(vk) }
     if std.os.target() is .Windows { return Sys.u_key_state(vk.to_i32()) < 0 }
     false
 }
@@ -386,11 +395,12 @@ fn preference(key: str, name: str, usual: u32) -> u32 needs { Sys } {
 }
 
 /// Whether programs are to be light, as Windows has it when nothing was chosen.
-pub fn wants_light() -> bool needs { Sys } { preference("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 1) != 0 }
+pub fn wants_light() -> bool needs { Sys } { if std.os.macos() { mac_wants_light() } else { preference("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 1) != 0 } }
 
 /// The colors of the high-contrast theme that is on, as 0xRRGGBB: windows, their words, what is selected, its
 /// words, what is off, and links. Empty without one.
 pub fn contrast_colors() -> Vec<u32> needs { Sys } {
+    if std.os.macos() { return mac_contrast() }
     let out: Vec<u32> = []
     if std.os.target() is .Windows {
         let about: Vec<u32> = [16, 0, 0, 0]
@@ -406,6 +416,7 @@ pub fn contrast_colors() -> Vec<u32> needs { Sys } {
 
 /// Whether windows may move and fade.
 pub fn wants_motion() -> bool needs { Sys } {
+    if std.os.macos() { return mac_wants_motion() }
     if std.os.target() is .Windows {
         let v: Vec<u32> = [1]
         let _ = Sys.u_wish(0x1042, 0, mut v.items.slice_mut(0, 1), 0)
@@ -418,6 +429,7 @@ pub fn wants_motion() -> bool needs { Sys } {
 
 /// Puts words on the clipboard.
 pub fn copy_text(s: str) -> bool needs { Sys } {
+    if std.os.macos() { return mac_copy(s) }
     if std.os.target() is .Windows {
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
         for u in wide(s.replace("\r\n", "\n").replace("\n", "\r\n")) { b.push_u16_le(u) }
@@ -454,11 +466,12 @@ fn w_shared(len: u64) -> Option<i32> needs { Sys } {
 /// Where shared memory is for this program, 0 when it can't be had. It stays until `unmap`, even when the
 /// descriptor is closed.
 pub fn map_shared(fd: i32) -> u64 needs { Sys } {
+    if std.os.macos() { return mac_map(fd) }
     if std.os.target() is .Windows { return Sys.u_view(w_handle(fd), 6, 0, 0, 0) }
     0
 }
 
-pub fn unmap_shared(at: u64) needs { Sys } { if std.os.target() is .Windows { if at != 0 { let _ = Sys.u_unview(at) } } }
+pub fn unmap_shared(at: u64) needs { Sys } { if std.os.macos() { mac_unmap(at) } else if std.os.target() is .Windows { if at != 0 { let _ = Sys.u_unview(at) } } }
 
 fn w_share_in(fd: i32, bytes: [u8], at: u64) -> bool needs { Sys } {
     if std.os.target() is .Windows {

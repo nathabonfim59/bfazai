@@ -32,6 +32,7 @@ pub struct Monitor {
 
 /// The monitors in use, the main one first.
 pub fn monitors() -> Vec<Monitor> needs { Sys } {
+    if std.os.macos() { return mac_monitors() }
     let first: Vec<Monitor> = []
     let out: Vec<Monitor> = []
     if std.os.target() is .Windows { for i in 0..64u32 {
@@ -56,6 +57,7 @@ pub fn monitors() -> Vec<Monitor> needs { Sys } {
 
 /// The name of the monitor a window is on, or "".
 pub fn monitor_of(win: u64) -> str needs { Sys } {
+    if std.os.macos() { return mac_monitor_at(if is_object(win) { downward(frame(win)) } else { mac_window_box(win) ?? Box {} }) }
     if std.os.target() is .Windows {
         if win == 0 { return "" }
         let info: Vec<u32> = std.Vec.filled(26, 0u32)
@@ -73,6 +75,7 @@ pub fn monitor_of(win: u64) -> str needs { Sys } {
 
 /// Whether this program is where the user is: not a service, and the screen isn't locked.
 pub fn at_desk() -> bool needs { Sys } {
+    if std.os.macos() { return mac_at_desk() }
     if std.os.target() is .Windows {
         let d: u64 = Sys.u_input_desktop(0, 0, 1)
         if d == 0 { return false }
@@ -84,6 +87,7 @@ pub fn at_desk() -> bool needs { Sys } {
 
 /// The pixels of a part of the screen, four bytes each with blue first, or nothing.
 pub fn picture_of(at: Box) -> Option<std.bytes.Bytes> needs { Sys } {
+    if std.os.macos() { return mac_picture(at) }
     if std.os.target() is .Windows {
         if at.w <= 0 || at.h <= 0 || at.w > 16384 || at.h > 16384 { return .None }
         let screen: u64 = Sys.u_get_dc(0)
@@ -153,6 +157,7 @@ pub fn across(v: i32, from: i32, size: i32) -> i32 {
 }
 
 pub fn move_pointer(x: i32, y: i32) -> bool needs { Sys } {
+    if std.os.macos() { return mac_move(x, y) }
     if std.os.target() is .Windows {
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
         // Moves, across all monitors.
@@ -163,6 +168,7 @@ pub fn move_pointer(x: i32, y: i32) -> bool needs { Sys } {
 }
 
 pub fn pointer_at() -> Option<(i32, i32)> needs { Sys } {
+    if std.os.macos() { return mac_pointer_at() }
     if std.os.target() is .Windows {
         let p: Vec<u32> = [0, 0]
         if Sys.u_pointer_at(mut p.items.slice_mut(0, 2)) == 0 { return .None }
@@ -173,6 +179,7 @@ pub fn pointer_at() -> Option<(i32, i32)> needs { Sys } {
 
 /// Whether the pointer is at a pixel, after putting it there when Windows rounded it to the next one.
 pub fn pointer_is_at(x: i32, y: i32) -> bool needs { Sys } {
+    if std.os.macos() { return mac_pointer_is_at(x, y) }
     if std.os.target() is .Windows {
         if pointer_at() is .Some(p) && p.0 == x && p.1 == y { return true }
         let _ = Sys.u_put_pointer(x, y)
@@ -183,6 +190,7 @@ pub fn pointer_is_at(x: i32, y: i32) -> bool needs { Sys } {
 
 /// Presses or lets go of a button: 0 the left one, 1 the right, 2 the middle, as the user means them.
 pub fn mouse_button(which: u32, down: bool) -> bool needs { Sys } {
+    if std.os.macos() { return mac_button(which, down) }
     if std.os.target() is .Windows {
         // What is sent are the buttons of the mouse itself, which a left-handed user has swapped.
         let real: u32 = if which < 2 && Sys.u_metric(23) != 0 { 1 - which } else { which }
@@ -195,6 +203,7 @@ pub fn mouse_button(which: u32, down: bool) -> bool needs { Sys } {
 
 /// Turns the wheel; down and right are positive.
 pub fn mouse_wheel(dx: i32, dy: i32) -> bool needs { Sys } {
+    if std.os.macos() { return mac_wheel_turn(dx, dy) }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     if dy != 0 { mouse_event(mut b, 0, 0, signed32(-120 * dy.to_i64()), 0x800) }
     if dx != 0 { mouse_event(mut b, 0, 0, signed32(120 * dx.to_i64()), 0x1000) }
@@ -249,6 +258,7 @@ pub fn pretend_key(vk: u16, down: bool) -> bool needs { Sys } {
 
 /// Types text as it is, whatever the keyboard's layout.
 pub fn type_text(s: str) -> bool needs { Sys } {
+    if std.os.macos() { return mac_type(s) }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     for u in wide(s) {
         if u == 0 { continue }
@@ -323,6 +333,7 @@ fn is_ours(win: u64) -> bool needs { Sys } {
 
 /// The windows Alt+Tab would show but bfazai's own, the topmost first.
 pub fn seen_windows() -> Vec<Seen> needs { Sys } {
+    if std.os.macos() { return mac_seen() }
     let out: Vec<Seen> = []
     if std.os.target() is .Windows {
         let front: u64 = Sys.u_front()
@@ -347,11 +358,13 @@ pub fn seen_windows() -> Vec<Seen> needs { Sys } {
 }
 
 pub fn front_window() -> u64 needs { Sys } {
+    if std.os.macos() { return mac_front() }
     if std.os.target() is .Windows { return Sys.u_front() }
     0
 }
 
 pub fn window_pid(win: u64) -> u32 needs { Sys } {
+    if std.os.macos() { return mac_owner(win).to_u32() }
     let pid: Vec<u32> = [0]
     if std.os.target() is .Windows { if win != 0 { let _ = Sys.u_owner_of(win, mut pid.items.slice_mut(0, 1)) } }
     pid[0]
@@ -359,6 +372,7 @@ pub fn window_pid(win: u64) -> u32 needs { Sys } {
 
 /// Asks for a window to come to the front; false when it isn't one that can.
 pub fn bring_front(win: u64) -> bool needs { Sys } {
+    if std.os.macos() { return mac_bring_front(win) }
     if std.os.target() is .Windows {
         if switchable(win) == "" { return false }
         if Sys.u_iconic(win) != 0 { let _ = Sys.u_show_soon(win, 9) }
@@ -412,6 +426,7 @@ fn note(what: u64, key: u32, made: bool, extra: u32) needs { Sys } {
 /// `.` says once a second that the hooks are there, `!` that they aren't. Writes until nobody reads.
 /// `pretended` also counts what a test sends, with its mark on it.
 pub fn touches(pretended: bool) needs { Sys } {
+    if std.os.macos() { return mac_touches() }
     if std.os.target() is .Windows {
         // Nobody waits here for the reader.
         let _ = Sys.w_pipe_state(w_handle(1), [1], 0, 0)

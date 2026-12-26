@@ -45,7 +45,7 @@ fn known(mark: str, pid: i32) -> Commands {
 fn shell(script: str, mark: str) -> bfazai.sys.Spawn {
     let env: Vec<str> = ["PATH=/usr/bin:/bin"]
     if mark != "" { env.push("$MARK=$mark") }
-    bfazai.sys.Spawn { argv: ["/bin/sh", "-c", script.clone()], env, cwd: "/", capture: false }
+    bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(script)], env, cwd: "/", capture: false }
 }
 
 /// Runs `script`, with CLIENT for the client, below a keeper, and answers whose its caller is.

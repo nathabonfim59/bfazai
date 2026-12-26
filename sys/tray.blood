@@ -47,6 +47,7 @@ pub fn tray_told(win: u64, what: u32, w: u64, l: u64) -> u64 { provide { Sys } {
 
 /// The window that stands for the icon; nobody sees it.
 pub fn tray_window() -> u64 needs { Sys } {
+    if std.os.macos() { return mac_tray_window() }
     if std.os.target() is .Windows {
         let me: u64 = Sys.u_module(0)
         let name: Vec<u16> = wide("bfazai.tray")
@@ -63,6 +64,7 @@ pub fn tray_window() -> u64 needs { Sys } {
 
 /// Hands on the messages there are and answers what the window was told.
 pub fn tray_heard(win: u64) -> u64 needs { Sys } {
+    if std.os.macos() { return mac_tray_heard() }
     if std.os.target() is .Windows {
         while next_told() is .Some(t) { hand_on(t) }
         return Sys.u_set_long(win, KEPT_TOLD, 0)
@@ -72,6 +74,7 @@ pub fn tray_heard(win: u64) -> u64 needs { Sys } {
 
 /// An icon from pixels, opacity first and `side` in each direction.
 pub fn new_icon(px: Vec<u8>, side: u64) -> u64 needs { Sys } {
+    if std.os.macos() { return mac_new_icon(px, side) }
     if std.os.target() is .Windows {
         let color: Vec<u8> = []
         for i in 0..side * side { for k in 0..4u64 { color.push(px[i * 4 + 3 - k]) } }
@@ -85,16 +88,18 @@ pub fn new_icon(px: Vec<u8>, side: u64) -> u64 needs { Sys } {
     0
 }
 
-pub fn drop_icon(icon: u64) needs { Sys } { if std.os.target() is .Windows { if icon != 0 { let _ = Sys.u_drop_icon(icon) } } }
+pub fn drop_icon(icon: u64) needs { Sys } { if std.os.macos() { if icon != 0 { let _ = msg(icon, "release") } } else if std.os.target() is .Windows { if icon != 0 { let _ = Sys.u_drop_icon(icon) } } }
 
 /// How large such an icon is, in pixels.
 pub fn icon_side() -> u64 needs { Sys } {
+    if std.os.macos() { return 36 }
     if std.os.target() is .Windows { return std.num.clamp(Sys.u_metric(49), 16, 64).to_u64() }
     16
 }
 
 /// Puts the icon up (0), changes it (1) or takes it away (2); false when there is no taskbar to do it.
 pub fn tray_icon(win: u64, what: u32, icon: u64, tip: str) -> bool needs { Sys } {
+    if std.os.macos() { return mac_tray_icon(what, icon, tip) }
     if std.os.target() is .Windows {
         let b: std.bytes.Bytes = std.bytes.Bytes.new()
         b.push_u64_le(976)
@@ -179,6 +184,7 @@ pub fn unveil(all: Vec<u64>) needs { Sys } { if std.os.target() is .Windows { fo
 
 /// Shows a menu at the pointer and answers what was chosen, 0 for nothing. It waits for that.
 pub fn choose_from(win: u64, all: Vec<Offer>) -> u64 needs { Sys } {
+    if std.os.macos() { return mac_choose(all) }
     if std.os.target() is .Windows {
         let menu: u64 = Sys.u_popup()
         for o in all { let _ = Sys.u_append(menu, (if o.on { 0u32 } else { 1 }) | (if o.marked { 8u32 } else { 0 }), o.id, wide(o.label.replace("&", "&&"))) }
@@ -196,15 +202,17 @@ pub fn choose_from(win: u64, all: Vec<Offer>) -> u64 needs { Sys } {
 
 /// Takes a shortcut from every program, for a window or with 0 for this thread; false when somebody has it.
 pub fn take_keys(win: u64, id: i32, mods: u32, vk: u32) -> bool needs { Sys } {
+    if std.os.macos() { return mac_take_keys(id, mods, vk) }
     // Held down, it comes once.
     if std.os.target() is .Windows { return Sys.u_hotkey(win, id, mods | 0x4000, vk) != 0 }
     false
 }
 
-pub fn give_keys(win: u64, id: i32) needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_no_hotkey(win, id) } }
+pub fn give_keys(win: u64, id: i32) needs { Sys } { if std.os.macos() { mac_give_keys(id) } else if std.os.target() is .Windows { let _ = Sys.u_no_hotkey(win, id) } }
 
 /// Whether a key is down right now, whoever has the keyboard.
 pub fn key_held(vk: u32) -> bool needs { Sys } {
+    if std.os.macos() { return mac_held(vk) }
     if std.os.target() is .Windows { return Sys.u_async_key(vk.to_i32()) < 0 }
     false
 }
