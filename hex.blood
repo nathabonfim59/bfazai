@@ -37,11 +37,27 @@ struct Call {
     due: u64 = 0
 }
 
-fn server() -> Server needs { std.sys.Host } fails { bfazai.Fail } {
+/// Where Hex keeps its files, which each system has another place for.
+fn folder() -> str needs { std.sys.Env } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    if std.os.windows() {
+        let own: str = std.sys.Env.var("HEX_APPLICATION_SUPPORT_DIR") ?? ""
+        return if bfazai.sys.local_path(own) { bfazai.sys.slashes(own) } else { "${bfazai.sys.slashes(std.sys.Env.var("APPDATA") ?? "")}/hex" }
+    }
+    if std.os.macos() { return "$home/Library/Application Support/hex" }
     let base: str = std.sys.Env.var("XDG_DATA_HOME") ?? ""
-    if !bfazai.sys.rooted(base) { base = "${std.sys.Env.var("HOME") ?? ""}/.local/share" }
-    let path: str = "$base/hex/local-api.json"
-    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, 65536) catch { _ => fail bfazai.Fail { msg: NOT_RUNNING.clone() } }
+    if bfazai.sys.rooted(base) { "$base/hex" } else { "$home/.local/share/hex" }
+}
+
+/// Hex's own program; on a Mac nothing but Homebrew puts it in PATH.
+fn program() -> str needs { std.sys.Host } {
+    if std.sys.which("hex", .BinaryOnly) is .Some(p) { return p }
+    let app: str = "/Applications/Hex.app/Contents/MacOS/hex"
+    if std.os.macos() && (std.sys.Fs.exists(app) ?? false) { app } else { "" }
+}
+
+fn server() -> Server needs { std.sys.Host } fails { bfazai.Fail } {
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded("${folder()}/local-api.json", 65536) catch { _ => fail bfazai.Fail { msg: NOT_RUNNING.clone() } }
     parse_server(raw.view_of())?
 }
 
@@ -411,8 +427,8 @@ fn answered(mut d: Dictation, mut out: Vec<Event>, now: u64) needs { bfazai.sys.
     if why == NOT_RUNNING && !d.dropped {
         if !d.started {
             d.started = true
-            d.give_up = now + START_TIME
-            d.starter = try { .Some(bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["hex", "start"], env: bfazai.tools.clean_env(), cwd: "/", capture: false })?) } catch { bfazai.sys.SysError { .. } => .None }
+            d.give_up = now + if std.os.macos() { START_TIME * 5 } else { START_TIME }
+            d.starter = try { .Some(bfazai.sys.spawn(bfazai.sys.Spawn { argv: [if program() == "" { "hex" } else { program() }, "start"], env: bfazai.tools.clean_env(), cwd: "/", capture: false })?) } catch { bfazai.sys.SysError { .. } => .None }
             if d.starter is .None { d.give_up = now }
         }
         if now < d.give_up {
@@ -520,5 +536,5 @@ fn loudness(db: f64) -> f64 { std.f64.clamp((db + 60.0) / 60.0, 0.0, 1.0) }
 /// Why dictation can't work right now, or "".
 pub fn problem() -> str needs { std.sys.Host } {
     let why: str = try { let _ = server()?; "" } catch { bfazai.Fail { msg } => msg }
-    if why == NOT_RUNNING && std.sys.which("hex", .BinaryOnly) is .None { "Hex isn't installed" } else { why }
+    if why == NOT_RUNNING && program() == "" { "Hex isn't installed" } else { why }
 }
