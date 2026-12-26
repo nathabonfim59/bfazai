@@ -128,7 +128,7 @@ pub fn save(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.F
     write_private(settings_path(), show(s), SETTINGS_MAX)?
 }
 
-fn write_private(path: str, json: str, max: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+pub fn write_private(path: str, json: str, max: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let bad: bfazai.Fail = wrong("can't write $path")
     let pretty: str = std.json.format_pretty(json) catch { std.json.Bad { .. } => fail bad }
     pretty.push("\n")

@@ -1,0 +1,419 @@
+/// The plugin folder, `~/.local/state/bfazai/plugins`:
+///
+///     plugins.json     what is on, and what the user agreed to
+///     agreed.json      its copy as bfazai last wrote it
+///     installed/<id>   the files of a plugin
+///     data/<id>        what the plugin writes
+///     store/<id>.json  fazai.store
+///     secrets/<id>.json
+///     builtin/<id>     the files of the plugins inside bfazai, for fazai.plugin_dir
+///     tmp              plugins being installed
+///     .running         locked while a bfazai uses the folder
+///
+/// Any program of the user's can write to plugins.json, a command of the agent's too. What it gives beyond
+/// the copy doesn't count until the user agrees; what it takes away does. This catches an edit, not a
+/// program that rewrites both files.
+namespace bfazai.plugin
+
+const STATE_MOST: u64 = 4 * MB
+const SECRET_MOST: u64 = 65536
+
+/// What plugins.json says about one plugin.
+pub struct Kept {
+    pub id: str
+    /// It is installed; the ones that come with bfazai aren't.
+    pub there: bool = false
+    pub enabled: bool = false
+    /// One that comes with bfazai is switched off.
+    pub off: bool = false
+    /// `Permissions.keys` at the time the user agreed.
+    pub granted: Vec<str> = []
+    /// Of the files the user agreed to run.
+    pub hash: str = ""
+    /// A folder under development, used in place.
+    pub link: str = ""
+    pub you: Choices = Choices {}
+}
+
+pub struct State {
+    pub plugins: Vec<Kept> = []
+    /// Only in the copy: the plugins that wait for the user's answer because there was no copy, not because
+    /// something changed plugins.json.
+    pub never: Vec<str> = []
+}
+
+pub fn State.of(s: State, id: str) -> Kept {
+    for k in s.plugins { if k.id == id { return k.clone() } }
+    Kept { id: id.clone() }
+}
+
+/// Puts `k` in place of what was known about it.
+pub fn State.set(mut s: State, move k: Kept) {
+    s.plugins.retain { o => o.id != k.id }
+    if !k.empty() { s.plugins.push(k) }
+}
+
+fn Kept.empty(k: Kept) -> bool { !k.there && !k.off && k.you.folders.is_empty() && k.you.off.is_empty() && k.you.places.is_empty() && k.you.settings.is_empty() }
+
+// ---- its text ----
+
+pub fn State.json(s: State) -> str {
+    let out: Vec<str> = []
+    for k in s.plugins { out.push("${json_text(k.id)}:${k.json()}") }
+    "{\"version\":1,\"plugins\":{${std.text.join(out, ",")}}${if s.never.is_empty() { "" } else { ",\"never_kept\":${json_list(s.never)}" }}}"
+}
+
+fn Kept.json(k: Kept) -> str {
+    let out: Vec<str> = []
+    if k.there { out.push("\"enabled\":${k.enabled},\"granted\":${json_list(k.granted)},\"hash\":${json_text(k.hash)},\"link\":${json_text(k.link)}") }
+    if k.off { out.push("\"off\":true") }
+    if !k.you.folders.is_empty() { out.push("\"folders\":[${std.text.join(k.you.folders.map { f => "{\"path\":${json_text(f.path)},\"real\":${json_text(f.real)},\"id\":\"${f.id}\",\"write\":${f.write}}" }, ",")}]") }
+    if !k.you.off.is_empty() { out.push("\"folders_off\":${json_list(k.you.off)}") }
+    if !k.you.places.is_empty() { out.push("\"places\":[${std.text.join(k.you.places.map { p => p.json() }, ",")}]") }
+    if !k.you.settings.is_empty() { out.push("\"settings\":{${std.text.join(k.you.settings.map { v => "${json_text(v.0)}:${canon(v.1)}" }, ",")}}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+fn Place.json(p: Place) -> str { "{\"path\":${json_text(p.path)},\"real\":${json_text(p.real)},\"id\":\"${p.id}\",\"settings\":${p.settings}}" }
+
+fn list_in(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(l) && l is .List { items } { for i in 0..items.len() { out.push(items[i].clone()) } }
+    out
+}
+
+/// JSON with the names of objects in order: a value read twice can have them in different ones.
+fn canon(v: std.json.Value) -> str {
+    match v {
+        .List { items } => {
+            let out: Vec<str> = []
+            for i in 0..items.len() { out.push(canon(items[i])) }
+            bfazai.list(out)
+        },
+        .Object { keys, values } => {
+            let out: Vec<str> = []
+            for i in 0..keys.len() { out.push("${json_text(keys[i])}:${canon(values[i])}") }
+            out.sort()
+            "{${std.text.join(out, ",")}}"
+        },
+        _ => v.encode(),
+    }
+}
+
+/// Reads what `State.json` writes; `.None` when it makes no sense.
+pub fn state_of(raw: str) -> Option<State> {
+    let v: std.json.Value = std.json.Value.parse(raw) catch { std.json.Bad { .. } => return .None }
+    if number_in(v, "version") != 1.0 { return .None }
+    let s: State = State { never: list_of(v, "never_kept") }
+    if v.get_view("plugins") is .Some(all) && all is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let x: view std.json.Value = values[i]
+            if id_problem(keys[i]) != "" || !(x is .Object { .. }) { continue }
+            let k: Kept = Kept { id: keys[i].clone(), there: x.get_view("enabled") is .Some(_), enabled: flag_of(x, "enabled"), off: flag_of(x, "off"), granted: list_of(x, "granted"), hash: text_of(x, "hash"), link: text_of(x, "link") }
+            for f in list_in(x, "folders") { k.you.folders.push(UserFolder { path: text_of(f, "path"), real: text_of(f, "real"), id: text_of(f, "id"), write: flag_of(f, "write") }) }
+            k.you.off = list_of(x, "folders_off")
+            for p in list_in(x, "places") { k.you.places.push(Place { path: text_of(p, "path"), real: text_of(p, "real"), id: text_of(p, "id"), settings: flag_of(p, "settings") }) }
+            if x.get_view("settings") is .Some(all) && all is .Object { keys: names, values: saved } { for j in 0..names.len() { k.you.settings.push((names[j].clone(), saved[j].clone())) } }
+            s.plugins.push(k)
+        }
+    }
+    .Some(s)
+}
+
+// ---- changes from outside ----
+
+/// plugins.json as the user agreed to it, and what waits for their answer.
+pub struct Held {
+    pub st: State
+    pub found: State
+    /// The plugins `found` gives more than agreed to.
+    pub more: Vec<str> = []
+    /// Those of them that no copy says anything about.
+    pub never: Vec<str> = []
+}
+
+/// The entries of a list of paths that give access.
+fn given(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .List { items } { for i in 0..items.len() { if text_of(items[i], "access") == "read" || text_of(items[i], "access") == "write" { out.push(canon(items[i])) } } }
+    out
+}
+
+fn ids_of(a: State, b: State) -> Vec<str> {
+    let out: Vec<str> = a.plugins.map { k => k.id.clone() }
+    for k in b.plugins { if !out.contains(k.id) { out.push(k.id.clone()) } }
+    out.sort()
+    out
+}
+
+pub fn Choices.set_value(mut c: Choices, key: str, v: Option<std.json.Value>) {
+    c.settings.retain { s => s.0 != key }
+    if v is .Some(x) { c.settings.push((key.clone(), x.clone())) }
+}
+
+/// `found` without what it adds to `agreed`, and the plugins that would have got more.
+pub fn guard(found: State, agreed: State) -> (State, Vec<str>) {
+    let out: State = State {}
+    let more: Vec<str> = []
+    for id in ids_of(found, agreed) {
+        let (f, a) = (found.of(id), agreed.of(id))
+        let k: Kept = f.clone()
+        let asks: bool = false
+        // What was switched off for a plugin that is gone stays so, but there is nothing to ask.
+        let gone: bool = a.there && !f.there
+        if a.off && !f.off {
+            k.off = true
+            asks = true
+        }
+        if f.there && f.enabled && !(a.there && a.enabled && a.hash == f.hash && a.link == f.link && covered(a.granted, f.granted)) {
+            asks = true
+            k.enabled = a.there && a.enabled
+            k.granted = a.granted.clone()
+            k.hash = a.hash.clone()
+            k.link = if a.there { a.link.clone() } else { f.link.clone() }
+        }
+        k.you.folders = f.you.folders.filter { x => a.you.folders.any({ o => o.path == x.path && o.real == x.real && o.id == x.id && (o.write || !x.write) }) }
+        if k.you.folders.len() < f.you.folders.len() { asks = true }
+        for o in a.you.off {
+            if f.you.off.contains(o) { continue }
+            k.you.off.push(o.clone())
+            if !gone { asks = true }
+        }
+        // Always: only a yes knows them.
+        k.you.places = a.you.places.clone()
+        if !gone && f.you.places.any({ p => !a.you.places.contains(p) }) { asks = true }
+        for v in f.you.settings {
+            let had: Vec<str> = given(a.you.saved(v.0) ?? .Null)
+            if given(v.1).any({ e => !had.contains(e) }) {
+                k.you.set_value(v.0, a.you.saved(v.0))
+                if !gone { asks = true }
+            }
+        }
+        for v in a.you.settings {
+            // Without the user's list the plugin's own default counts, which can be longer.
+            if v.1 is .List { .. } && f.you.saved(v.0) is .None {
+                k.you.set_value(v.0, .Some(v.1))
+                if !gone { asks = true }
+            }
+        }
+        if asks { more.push(id.clone()) }
+        out.set(k)
+    }
+    (out, more)
+}
+
+/// What of `found` is sure without a copy: what it takes away.
+fn bare(found: State) -> State {
+    let out: State = State {}
+    for f in found.plugins {
+        let k: Kept = Kept { id: f.id.clone(), off: f.off }
+        k.you.off = f.you.off.clone()
+        // Not nothing: that is the plugin's default, which can be longer than the user's list.
+        for v in f.you.settings { k.you.settings.push((v.0.clone(), if given(v.1).is_empty() { v.1.clone() } else { std.json.Value.parse("[]") ?? .Null })) }
+        out.set(k)
+    }
+    out
+}
+
+/// Makes the change from `before` to `after` in `list` too.
+fn reapply<T: std.Clone + std.Eq>(list: Vec<T>, before: Vec<T>, after: Vec<T>, same: |T, T| -> bool) -> Vec<T> {
+    let out: Vec<T> = list.clone()
+    for b in before { if !after.any({ o => same(o, b) }) { out.retain { o => !same(o, b) } } }
+    for x in after {
+        if before.contains(x) { continue }
+        out.retain { o => !same(o, x) }
+        out.push(x.clone())
+    }
+    out
+}
+
+/// `st`, which was changed from `h.st`, for plugins.json: with what still waits for an answer. Whether the
+/// plugins in `decided` are on, the user said now; about those in `done` nothing is left to answer.
+fn Held.keep(h: Held, st: State, decided: Vec<str>, done: Vec<str>) -> State {
+    let out: State = State { plugins: st.plugins.clone() }
+    for id in h.more {
+        if done.contains(id) { continue }
+        let (f, was, now) = (h.found.of(id), h.st.of(id), st.of(id))
+        let k: Kept = now.clone()
+        if !decided.contains(id) {
+            if f.there {
+                k.there = true
+                k.enabled = f.enabled
+                k.granted = f.granted.clone()
+                k.hash = f.hash.clone()
+                k.link = f.link.clone()
+            }
+            k.off = f.off
+            k.you.places = reapply<Place>(f.you.places, was.you.places, now.you.places, { a, b => a.path == b.path })
+        }
+        k.you.folders = reapply<UserFolder>(f.you.folders, was.you.folders, now.you.folders, { a, b => a.path == b.path })
+        k.you.off = reapply<str>(f.you.off, was.you.off, now.you.off, { a, b => a == b })
+        k.you.settings = f.you.settings.clone()
+        for v in now.you.settings { if !(was.you.saved(v.0) is .Some(o) && canon(o) == canon(v.1)) { k.you.set_value(v.0, .Some(v.1)) } }
+        for v in was.you.settings { if now.you.saved(v.0) is .None { k.you.set_value(v.0, .None) } }
+        out.set(k)
+    }
+    out
+}
+
+/// The plugins in `ids` that still wait for the answer to what `h` says about them.
+pub fn Held.open(h: Held, now: Held, ids: Vec<str>) -> Vec<str> { ids.filter { id => now.more.contains(id) && now.found.of(id).json() == h.found.of(id).json() } }
+
+// ---- on disk ----
+
+pub struct Disk {
+    pub dir: str
+}
+
+pub fn Disk.at(d: Disk, name: str) -> str { "${d.dir}/$name" }
+
+/// plugins.json or its copy as it is; `.None` when there is none, or nothing in it.
+fn Disk.read(d: Disk, name: str) -> Option<State> needs { std.sys.Fs } fails { No } {
+    let path: str = d.at(name)
+    if !(std.sys.Fs.exists(path) ?? true) { return .None }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, STATE_MOST) catch { _ => fail No { msg: "can't read $path" } }
+    let text: str = std.text.from_utf8_lossy(raw.view_of()).trim().clone()
+    if text == "" { return .None }
+    .Some(state_of(text) ?? fail No { msg: "$path is damaged; delete it to start over with every plugin off" })
+}
+
+/// Holds plugins.json against its copy. A file that is gone is a change like any other.
+pub fn Disk.compare(d: Disk) -> Held needs { std.sys.Fs } fails { No } {
+    let found: State = d.read("plugins.json")? ?? State {}
+    found.never = []
+    let agreed: Option<State> = d.read("agreed.json") ?? .None
+    let (st, more) = guard(found, agreed ?? bare(found))
+    let never: Vec<str> = if agreed is .Some(a) { a.never.filter { id => more.contains(id) } } else { more.clone() }
+    Held { st, found, more, never }
+}
+
+/// What still counts when plugins.json can't be read: what the user switched off stays off.
+pub fn Disk.sure(d: Disk) -> State needs { std.sys.Fs } { if (d.read("agreed.json") ?? .None) is .Some(a) { guard(State {}, a).0 } else { State {} } }
+
+/// Writes the state and its copy. The copy goes first: cut short in between, plugins.json gives too little
+/// or is asked about, never too much.
+pub fn Disk.save(d: Disk, st: State, decided: Vec<str> = [], done: Vec<str> = []) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let h: Held = d.compare()?
+    let file: State = h.keep(st, decided, done)
+    d.write(file, st, h.never)?
+}
+
+pub fn Disk.write(d: Disk, file: State, st: State, never: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let (_, more) = guard(file, st)
+    let copy: State = State { plugins: st.plugins.clone(), never: never.filter { id => more.contains(id) } }
+    try {
+        bfazai.config.write_private(d.at("agreed.json"), copy.json(), STATE_MOST)?
+        bfazai.config.write_private(d.at("plugins.json"), file.json(), STATE_MOST)?
+    } catch { bfazai.Fail { msg } => fail No { msg } }
+}
+
+/// Makes the plugin folder and the one inside it, only for the user's eyes.
+pub fn Disk.folder(d: Disk, name: str) -> str needs { std.sys.Fs } fails { No } {
+    let at: str = d.dir.clone()
+    try {
+        if !std.sys.Fs.exists(at)? {
+            std.sys.Fs.make_dir_all(std.path.parent(at) ?? "/")?
+            std.sys.Fs.create_dir_mode(at, 0o700)?
+        }
+        for part in name.split("/") {
+            if part == "" { continue }
+            at = "$at/$part"
+            if !std.sys.Fs.exists(at)? { std.sys.Fs.create_dir_mode(at, 0o700)? }
+        }
+    } catch { std.sys.IoError { .. } => fail No { msg: "can't make the folder $at" } }
+    at
+}
+
+/// Marks the folder as used by this bfazai, until the descriptor is closed. A command line may be at it.
+pub fn Disk.occupy(d: Disk, wait: bool) -> i32 needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let path: str = "${d.folder("")?}/.running"
+    let tries: u64 = if wait { 40 } else { 1 }
+    for _ in 0..tries {
+        let fd: i32 = bfazai.sys.lock_file(path)
+        if fd >= 0 { return fd }
+        bfazai.sys.nap(50)
+    }
+    fail No { msg: "bfazai is running, or another command changes the plugins right now; nothing was changed" }
+}
+
+fn Disk.tmp(d: Disk, kind: str, id: str) -> str needs { std.sys.Host } fails { No } { "${d.folder("tmp")?}/$kind-$id-${std.enc.hex_str(std.sys.Random.bytes(8) catch { _ => fail No { msg: "no random numbers" } })}" }
+
+/// Cleans up after an install that was cut short. The old version of a plugin whose replacement never
+/// arrived goes back in place.
+pub fn Disk.recover(d: Disk) needs { std.sys.Fs } {
+    for e in std.sys.Fs.list(d.at("tmp")) ?? [] {
+        let path: str = d.at("tmp/${e.name}")
+        if e.name.starts_with("old-") && try { std.text.rfind(e.name, "-")? } is .Ok(at) && at > 4 {
+            let id: str = e.name[4..at].clone()
+            if id_problem(id) == "" && !(std.sys.Fs.exists(d.at("installed/$id")) ?? true) && (try std.sys.Fs.rename(path, d.at("installed/$id"))) is .Ok(_) { continue }
+        }
+        let _ = try std.sys.Fs.remove_tree(path)
+    }
+}
+
+/// Moves the installed files of `id` out of the way; "" when there are none.
+pub fn Disk.set_aside(d: Disk, id: str) -> str needs { std.sys.Host } fails { No } {
+    if !(std.sys.Fs.exists(d.at("installed/$id")) ?? false) { return "" }
+    let old: str = d.tmp("old", id)?
+    std.sys.Fs.rename(d.at("installed/$id"), old) catch { _ => fail No { msg: "can't replace the plugin" } }
+    old
+}
+
+/// Replaces the files of a plugin in one step and then saves `st`. When anything fails the old files are back.
+pub fn Disk.put(d: Disk, b: Bundle, st: State) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let id: str = b.manifest.id.clone()
+    let new: str = d.tmp("new", id)?
+    let wrote: Result<(), std.sys.IoError> = try write_tree(new, b.files)
+    if wrote is .Err(_) {
+        let _ = try std.sys.Fs.remove_tree(new)
+        fail No { msg: "can't save the plugin's files" }
+    }
+    let _ = d.folder("installed")?
+    let at: str = d.at("installed/$id")
+    let old: str = d.set_aside(id)?
+    let done: Result<(), No> = try {
+        std.sys.Fs.rename(new, at) catch { _ => fail No { msg: "can't put the plugin in place" } }
+        d.save(st, [id.clone()])?
+    }
+    if done is .Err(e) {
+        for gone in [new, at.clone()] { let _ = try std.sys.Fs.remove_tree(gone) }
+        if old != "" { let _ = try std.sys.Fs.rename(old, at) }
+        fail e
+    }
+    if old != "" { let _ = try std.sys.Fs.remove_tree(old) }
+}
+
+/// Reads the files of an installed or linked plugin.
+pub fn Disk.source(d: Disk, k: Kept) -> Bundle needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let b: Bundle = bundle(read_folder(if k.link == "" { d.at("installed/${k.id}") } else { k.link })?, false)?
+    if b.manifest.id != k.id { fail No { msg: "its plugin.json now has the id ${bfazai.quote(b.manifest.id)}" } }
+    b
+}
+
+// ---- secrets ----
+
+pub fn Disk.secrets(d: Disk, id: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { No } {
+    let path: str = d.at("secrets/$id.json")
+    if !(std.sys.Fs.exists(path) ?? true) { return [] }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 8 * MB) catch { _ => fail No { msg: "can't read the plugin's secrets" } }
+    let v: std.json.Value = std.json.Value.parse_bytes(raw.view_of()) ?? .Null
+    let .Object { keys, values } = v else { fail No { msg: "the file with the plugin's secrets is damaged; set them again after removing $path" } }
+    let out: Vec<(str, str)> = []
+    for i in 0..keys.len() { out.push((keys[i].clone(), values[i].as_str() ?? "")) }
+    out
+}
+
+/// Stores a value, or forgets it with "".
+pub fn Disk.set_secret(d: Disk, id: str, name: str, value: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    if value.len() > SECRET_MOST { fail No { msg: "the value is larger than ${SECRET_MOST / 1024} KB" } }
+    let all: Vec<(str, str)> = d.secrets(id)?
+    all.retain { s => s.0 != name }
+    if value != "" { all.push((name.clone(), value.clone())) }
+    let _ = d.folder("secrets")?
+    let path: str = d.at("secrets/$id.json")
+    if all.is_empty() {
+        let _ = try std.sys.Fs.remove(path)
+        return
+    }
+    bfazai.config.write_private(path, "{${std.text.join(all.map { s => "${json_text(s.0)}:${json_text(s.1)}" }, ",")}}", 8 * MB) catch { bfazai.Fail { .. } => fail No { msg: "can't store the secret" } }
+}

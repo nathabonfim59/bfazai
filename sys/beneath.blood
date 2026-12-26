@@ -246,3 +246,25 @@ pub fn opened_path(fd: i32) -> str needs { Sys } {
     let n: i64 = Sys.readlinkat(AT_FDCWD, cstr("/proc/self/fd/$fd"), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { .. } => return "" }
     std.text.from_utf8_lossy(b.view_range(0, n.to_u64()))
 }
+
+/// `struct flock`: a write lock on the whole file, by the open file and not by the process.
+@derive(Copy)
+@repr(C)
+struct Flock {
+    kind: u64 = 1
+    start: i64 = 0
+    len: i64 = 0
+    pid: i64 = 0
+}
+
+/// Opens and locks the file `path`, which this makes when it isn't there. The lock lasts until the
+/// descriptor is closed or the process ends; -1 when somebody else has it.
+pub fn lock_file(path: str) -> i32 needs { Sys } {
+    // O_RDWR
+    let fd: i32 = Sys.open(cstr(path), 2 | O_CREAT | o_nofollow() | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => return -1 }
+    // F_OFD_SETLK
+    let rc: i32 = Sys.set_lock(fd, 37, Flock {}) catch { std.os.Errno { .. } => -1 }
+    if rc == 0 { return fd }
+    close(fd)
+    -1
+}

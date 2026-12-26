@@ -1,0 +1,124 @@
+namespace bfazai.plugin
+
+fn yes(id: str) -> Kept {
+    let k: Kept = Kept { id: id.clone(), there: true, enabled: true, granted: ["ui"], hash: "h1" }
+    k.you.folders = [UserFolder { path: "/a", real: "/a", id: "1" }]
+    k.you.off = ["/off"]
+    k.you.places = [Place { path: "/p", real: "/p", id: "2" }]
+    k.you.settings = [("list", std.json.Value.parse("[{\"path\":\"/l\",\"real\":\"/l\",\"access\":\"read\"}]") ?? .Null), ("n", std.json.Value.parse("3") ?? .Null)]
+    k
+}
+
+fn json(s: str) -> std.json.Value { std.json.Value.parse(s) ?? .Null }
+
+/// Whether changing the one plugin with `edit` makes a question, and what counts until the answer.
+fn edited(edit: |mut Kept|) -> (bool, Kept) {
+    let k: Kept = yes("x")
+    edit(mut k)
+    let (st, more) = guard(State { plugins: [k] }, State { plugins: [yes("x")] })
+    (more == ["x"], st.of("x"))
+}
+
+test "the state is read back as it was written" {
+    let s: State = State { plugins: [yes("one"), Kept { id: "two", off: true }], never: ["one"] }
+    let back: State = state_of(s.json()) ?? State {}
+    assert back.json() == s.json() && back.of("two").off && back.of("one").you.folders == yes("one").you.folders
+    assert state_of("{}") is .None && state_of("x") is .None
+    assert (state_of("{\"version\":1,\"plugins\":{\"../x\":{\"enabled\":true}}}") ?? s).plugins.is_empty()
+}
+
+test "an edit that gives more is asked about, one that takes away counts" {
+    assert !edited({ mut k => () }).0
+    let (asks, k) = edited({ mut k => k.hash = "h2" })
+    assert asks && k.hash == "h1" && k.enabled
+    assert edited({ mut k => k.granted.push("commands:sh") }).0
+    assert edited({ mut k => k.link = "/dev/x" }).0
+    let (asks2, k2) = edited({ mut k => k.you.folders.push(UserFolder { path: "/b", real: "/b" }) })
+    assert asks2 && k2.you.folders.len() == 1
+    let (asks3, k3) = edited({ mut k => k.you.folders = [UserFolder { path: "/a", real: "/a", id: "1", write: true }] })
+    assert asks3 && k3.you.folders.is_empty()
+    let (asks4, k4) = edited({ mut k => k.you.off = [] })
+    assert asks4 && k4.you.off == ["/off"]
+    assert edited({ mut k => k.you.places = [Place { path: "/p", real: "/etc" }] }).0
+    let (asks5, k5) = edited({ mut k => k.you.set_value("list", .None) })
+    assert asks5 && k5.you.saved("list") is .Some(_)
+    assert edited({ mut k => k.you.set_value("list", .Some(json("[{\"path\":\"/m\",\"real\":\"/m\",\"access\":\"write\"}]"))) }).0
+    // Less, or nothing that gives access.
+    let (asks6, k6) = edited({ mut k => k.enabled = false })
+    assert !asks6 && !k6.enabled
+    assert !edited({ mut k => k.you.folders = [] }).0
+    assert !edited({ mut k => k.you.set_value("list", .Some(json("[]"))) }).0
+    assert !edited({ mut k => k.you.set_value("n", .Some(json("4"))) }).0
+    assert !edited({ mut k => k.you.off.push("/more") }).0
+    // A new one, on, and one that comes with bfazai switched back on.
+    let (st, more) = guard(State { plugins: [yes("new")] }, State { plugins: [Kept { id: "own", off: true }] })
+    assert more == ["new", "own"] && !st.of("new").enabled && st.of("own").off
+    // Removed: nothing to ask.
+    assert guard(State {}, State { plugins: [yes("x")] }).1.is_empty()
+}
+
+test "what waits for an answer survives other changes, and a missing copy is asked about" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("state")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d: Disk = Disk { dir: "$dir/plugins" }
+        assert d.compare()?.st.plugins.is_empty()
+        let _ = d.folder("")?
+        d.save(State { plugins: [yes("xx"), yes("yy")] })?
+        assert bfazai.sys.at_path(d.at("plugins.json"))?.mode == 0o600 && bfazai.sys.at_path(d.dir)?.mode == 0o700
+        assert d.compare()?.more.is_empty()
+        // Something else turns on more for x; then the user changes y.
+        let k: Kept = yes("xx")
+        k.you.folders.push(UserFolder { path: "/etc", real: "/etc" })
+        std.sys.write_text(d.at("plugins.json"), State { plugins: [k, yes("yy")] }.json())?
+        let h: Held = d.compare()?
+        assert h.more == ["xx"] && h.never.is_empty() && h.st.of("xx").you.folders.len() == 1
+        let st: State = State { plugins: h.st.plugins.clone() }
+        let y: Kept = yes("yy")
+        y.enabled = false
+        st.set(move y)
+        d.save(st)?
+        let later: Held = d.compare()?
+        assert later.more == ["xx"] && !later.st.of("yy").enabled && h.open(later, ["xx"]) == ["xx"]
+        // No: what they agreed to is put back.
+        d.save(later.st, [], ["xx"])?
+        assert d.compare()?.more.is_empty() && d.compare()?.st.of("xx").you.folders.len() == 1
+        // Without the copy nothing that gives anything counts.
+        std.sys.Fs.remove(d.at("agreed.json"))?
+        let bare: Held = d.compare()?
+        assert bare.more == ["xx", "yy"] && bare.never == bare.more && !bare.st.of("xx").enabled
+        std.sys.write_text(d.at("plugins.json"), "{ damaged")?
+        assert (try d.compare()) is .Err(_)
+        let one: i32 = d.occupy(false)?
+        assert (try d.occupy(false)) is .Err(_)
+        bfazai.sys.close(one)
+        bfazai.sys.close(d.occupy(false)?)
+    }
+}
+
+test "files are put in place whole, or not at all" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("state")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let d: Disk = Disk { dir: "$dir/plugins" }
+        let one: Bundle = bundle([file("plugin.json", GOOD), file("main.lua", "x = 1")], false)?
+        let k: Kept = Kept { id: "ok", there: true }
+        d.put(one, State { plugins: [k.clone()] })?
+        assert d.source(k)?.hash == one.hash && d.compare()?.st.of("ok").there
+        d.put(bundle([file("plugin.json", GOOD), file("main.lua", "x = 2")], false)?, State { plugins: [k.clone()] })?
+        assert d.source(k)?.hash != one.hash && std.sys.Fs.list(d.at("tmp"))?.is_empty()
+        // Cut short after the old version was moved away.
+        let _ = d.set_aside("ok")?
+        assert (try d.source(k)) is .Err(_)
+        d.recover()
+        let _ = d.source(k)?
+        d.set_secret("ok", "KEY", "v")?
+        d.set_secret("ok", "OTHER", "w")?
+        d.set_secret("ok", "OTHER", "")?
+        assert d.secrets("ok")? == [("KEY", "v")] && bfazai.sys.at_path(d.at("secrets/ok.json"))?.mode == 0o600
+        d.set_secret("ok", "KEY", "")?
+        assert !std.sys.Fs.exists(d.at("secrets/ok.json"))?
+    }
+}

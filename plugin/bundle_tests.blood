@@ -1,0 +1,73 @@
+namespace bfazai.plugin
+
+const GOOD: str = "{\"id\":\"ok\",\"name\":\"Ok\",\"version\":\"1\",\"api\":1}"
+
+fn file(name: str, text: str) -> File { File { name: name.clone(), data: std.bytes.of_str(text) } }
+
+/// Why a set of files isn't a plugin, or "".
+fn refusal(files: Vec<File>) -> str { if try { bundle(files.map { f => f.clone() }, false)? } is .Err(e) { e.msg.clone() } else { "" } }
+
+fn zipped(entries: Vec<(str, str)>) -> Vec<u8> fails { zip.Error } {
+    let a: zip.Archive = zip.Archive.new()
+    for e in entries { a.put(e.0, std.bytes.of_str(e.1), .Deflated)? }
+    zip.Archive.to_bytes(a)
+}
+
+fn unzip_refusal(data: [u8]) -> str { if try { unzip(data)? } is .Err(e) { e.msg.clone() } else { "" } }
+
+test "a bundle's files are checked for every system" {
+    let m: File = file("plugin.json", GOOD)
+    let b: Bundle = bundle([file("main.lua", "x = 1"), m.clone(), file("a/B.lua", "return '\\x41'")], false)?
+    assert b.manifest.id == "ok" && b.hash.len() == 64 && b.files[0].name == "a/B.lua"
+    // Moving a byte from a name to a content is another plugin.
+    assert hash_of([file("ab", "c")]) != hash_of([file("a", "bc")])
+    assert refusal([m.clone()]).contains("main.lua")
+    assert refusal([file("main.lua", "")]).contains("no plugin.json")
+    assert refusal([m.clone(), file("main.lua", "x ="), file("b.lua", "end")]).contains("\nmain.lua: ")
+    for bad in ["../x", "/x", "a//b", "a\\b", "c:x", "CON", "con.txt", "com1.x", "a.", " a", "é", "a/b/c/d/e/f/g/h/i/j/k/l/m", ""] {
+        let why: str = refusal([m.clone(), file("main.lua", ""), file(bad, "")])
+        if !why.contains("the file name") { std.test.assert_eq(bad, why, "refused") }
+    }
+    assert refusal([m.clone(), file("main.lua", ""), file("Main.lua", "")]).contains("differ only in upper case")
+    assert refusal([m.clone(), file("main.lua", ""), file("x", ""), file("x/y", "")]).contains("both a file and a folder")
+}
+
+test "a zip is unpacked with care" {
+    let files: Vec<File> = unzip(zipped([("top/plugin.json", GOOD), ("top/main.lua", "x = 1"), ("__MACOSX/x:y", ""), ("top/.DS_Store", "")])?)?
+    assert files.len() == 2 && files.any({ f => f.name == "plugin.json" })
+    let b: Bundle = bundle(files, false)?
+    assert bundle(unzip(pack(b.files)?)?, false)?.hash == b.hash
+    assert unzip_refusal(zipped([("a/plugin.json", GOOD), ("b/main.lua", "")])?).contains("at its root")
+    assert unzip_refusal(zipped([("../plugin.json", GOOD)])?).contains("the file name")
+    assert unzip_refusal(std.bytes.of_str("not a zip")).contains("isn't a zip")
+    let big: str = ""
+    for _ in 0..200000 { big.push("aaaaaaaaaaaa") }
+    assert unzip_refusal(zipped([("plugin.json", big)])?).contains("zip bomb")
+    let a: zip.Archive = zip.Archive.new()
+    a.put("plugin.json", std.bytes.of_str(GOOD), .Stored)?
+    let list: Vec<zip.Entry> = zip.Archive.into_entries(move a)
+    let e: zip.Entry = list.pop()?
+    e.version_made_by = 0x314
+    e.external_attrs = 0o120777 << 16
+    let linked: zip.Archive = zip.Archive.new()
+    linked.put_entry(move e)?
+    assert unzip_refusal(zip.Archive.to_bytes(linked)).contains("is a link")
+}
+
+test "a folder is read without following links" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bundle")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        write_tree("$dir/p", [file("plugin.json", GOOD), file("main.lua", "x = 1"), file("lib/a.lua", "")])?
+        std.sys.Fs.make_dir_all("$dir/p/.git")?
+        std.sys.write_text("$dir/p/.git/x:y", "")?
+        let b: Bundle = read_source("$dir/p")?
+        assert b.files.len() == 3
+        std.sys.Fs.write("$dir/p.zip", pack(b.files)?)?
+        assert read_source("$dir/p.zip")?.hash == b.hash
+        link("/etc/passwd", "$dir/p/lib/x")?
+        assert (try read_source("$dir/p")) is .Err(e) && e.msg.contains("is a link")
+        assert (try read_source("$dir/none")) is .Err(_)
+    }
+}
