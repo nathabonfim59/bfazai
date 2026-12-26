@@ -905,7 +905,7 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
     }
     h.view.dot = h.motion.breath(h.view.moves(), now)
     h.view.clock = h.motion.clock(now)
-    if !h.capsule[0].dirty && h.motion.rests(now) && h.settled {
+    if !h.capsule[0].dirty && h.view.moves() && h.motion.rests(now) && h.settled {
         if h.last is .Some(_) {
             let kept: bfazai.paint.Canvas = std.mem.replace(mut h.last, .None) ?? bfazai.paint.canvas(0.0, 0.0, 1.0)
             let at: bfazai.Rect = h.view.redot(mut kept, h.box)

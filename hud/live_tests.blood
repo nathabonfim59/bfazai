@@ -1,0 +1,125 @@
+/// The capsule against a real compositor: only the headless one named by BFAZAI_LIVE_WAYLAND.
+namespace bfazai.hud
+
+fn headless() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let want: str = std.sys.Env.var("BFAZAI_LIVE_WAYLAND") ?? ""
+    want != "" && want == (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") && bfazai.windows.find().kind != .Niri
+}
+
+/// Lets the capsule live for a while; answers what was decided.
+fn Hud.live(mut h: Hud, ms: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sys.Host } {
+    let out: Vec<Act> = []
+    let end: u64 = std.sys.Clock.now() + ms * bfazai.MS
+    while std.sys.Clock.now() < end {
+        for a in h.pump(std.sys.Clock.now()) { out.push(a) }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    out
+}
+
+/// A picture of the screen, for a person to look at.
+fn picture(name: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    let dir: str = std.sys.Env.var("BFAZAI_LIVE_DIR") ?? "/tmp"
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+    let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["grim", "$dir/$name.png"], env, cwd: "/", capture: false })?
+    while c.try_wait() == .Running { std.sys.Clock.sleep(std.time.millis(10)) }
+}
+
+fn question(detail: str) -> bfazai.News { .Asked(bfazai.Approval { id: "ap", step: "s", title: "Run this command?", detail: detail.clone(), how: "Runs with sh, stops after 30s, in /home/ana", note: "It looks for the file.", risk: "It runs a command on your computer", expires: 0 }) }
+
+test "live: a question takes the keyboard, is read to its end, is answered and gives the keyboard back" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if !headless() { return }
+        let dir: str = std.sys.Env.var("BFAZAI_LIVE_DIR") ?? "/tmp"
+        let _ = std.sys.Fs.remove("$dir/typed.txt") catch { std.sys.IoError { .. } => {} }
+        let foot: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["foot", "-T", "Typed", "sh", "-c", "read x; echo \"$$x\" > $dir/typed.txt; sleep 20"], env: bfazai.tools.clean_env(), cwd: "/", capture: false })?
+        let t: bfazai.tools.Tools = bfazai.tools.open()
+        // The keyboard has to be there before the capsule can ask for it.
+        let _ = bfazai.tools.go(mut t, "press_keys", r#"{"keys":["shift"]}"#)?
+        let h: Hud = open(false)
+        h.news(.State { state: .Waiting, reason: "" }, std.sys.Clock.now())
+        let long: str = "echo 0"
+        for i in 1..60 { long.push("\necho $i") }
+        h.news(question(long), std.sys.Clock.now())
+        let early: Vec<Act> = h.live(900)
+        picture("ask-start")?
+        let keyed: bool = h.keyed
+        let _ = bfazai.tools.go(mut t, "press_keys", r#"{"keys":["enter"]}"#)?
+        let unread: Vec<Act> = h.live(300)
+        for _ in 0..4 {
+            let _ = bfazai.tools.go(mut t, "press_keys", r#"{"keys":["pagedown"]}"#)?
+            let _ = h.live(200)
+        }
+        let _ = h.live(600)
+        picture("ask-end")?
+        let _ = bfazai.tools.go(mut t, "press_keys", r#"{"keys":["enter"]}"#)?
+        let read: Vec<Act> = h.live(300)
+        h.news(.Answered { id: "ap", allowed: true, expired: false }, std.sys.Clock.now())
+        h.free_keys()
+        let _ = bfazai.tools.go(mut t, "type_text", r#"{"text":"for the terminal\n"}"#)?
+        let _ = h.live(500)
+        let typed: str = std.sys.Fs.read_text("$dir/typed.txt") catch { _ => "" }
+        h.close()
+        t.desk.close()
+        let _ = foot.kill_group()
+        assert keyed
+        assert early.is_empty() && unread.is_empty()
+        assert read == [.Allow]
+        assert typed == "for the terminal\n"
+    }
+}
+
+test "live: a reply is scrolled, selected with the mouse and copied" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if !headless() { return }
+        let t: bfazai.tools.Tools = bfazai.tools.open()
+        let _ = bfazai.tools.go(mut t, "screenshot", "{}")?
+        let h: Hud = open(false)
+        let long: str = "The first line"
+        for i in 1..40 { long.push("\nLine $i of the answer") }
+        h.news(.User("x"), std.sys.Clock.now())
+        h.news(.Assistant(long), std.sys.Clock.now())
+        h.news(.State { state: .Done, reason: "" }, std.sys.Clock.now())
+        let _ = h.live(900)
+        let screen: bfazai.Rect = h.outputs[0].rect
+        let left: f64 = screen.x + (screen.w - bfazai.view.WIDTH) / 2.0
+        let x: f64 = left + h.box.x + bfazai.theme.HUD_RAIL + 1.0
+        let y: f64 = screen.y + MARGIN - bfazai.view.ABOVE + h.box.y + bfazai.theme.ISLAND_H + 10.0
+        // The headless seat has no mouse before the first motion.
+        t.desk.motion(bfazai.Point { x, y })?
+        t.desk.confirm()?
+        let _ = h.live(200)
+        let stays: bool = h.over && h.view.due() == 0
+        t.desk.button(bfazai.desk.LEFT, true)?
+        t.desk.motion(bfazai.Point { x: x + 60.0, y: y + 20.0 })?
+        t.desk.button(bfazai.desk.LEFT, false)?
+        t.desk.confirm()?
+        let _ = h.live(200)
+        picture("reply-chosen")?
+        let chosen: bool = h.view.chosen is .Some(c) && c.0 == 0 && c.1 > 15
+        t.desk.wheel(0, 5)?
+        t.desk.confirm()?
+        let _ = h.live(200)
+        let far: f64 = h.view.at
+        let copy: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        for b in h.buttons { if b.press == .Copy { copy = b.at } }
+        t.desk.motion(bfazai.Point { x: left + copy.x + 10.0, y: screen.y + MARGIN - bfazai.view.ABOVE + copy.y + 10.0 })?
+        t.desk.button(bfazai.desk.LEFT, true)?
+        t.desk.button(bfazai.desk.LEFT, false)?
+        t.desk.confirm()?
+        let _ = h.live(200)
+        picture("reply-copied")?
+        let said: str = h.take_copied() ?? ""
+        let clip: bfazai.clip.Clip = bfazai.clip.none()
+        clip.put(said)
+        while clip.pump(std.sys.Clock.now()) { std.sys.Clock.sleep(std.time.millis(10)) }
+        let back: str = bfazai.tools.go(mut t, "clipboard_get", "{}")?.text
+        h.close()
+        t.desk.close()
+        std.sys.Stdio.eprintln("chosen $chosen, scrolled ${far.to_i64()}, stays $stays, said ${said.len()}")
+        assert chosen && far > 0.0 && stays
+        assert said.starts_with("The first line\nLine 1")
+        assert back.contains(said)
+    }
+}
