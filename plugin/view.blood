@@ -1,0 +1,266 @@
+/// A screen described as data. Pictures are checked against the plugin's permissions here, and whoever
+/// draws gets their real path. Errors name the item, as items[2].items[1].
+namespace bfazai.plugin
+
+const VIEW_ITEMS_MOST: u64 = 500
+const VIEW_DEPTH: u64 = 6
+const PRELOAD_MOST: u64 = 4
+const VIEW_TEXT_MOST: u64 = 256 * 1024
+pub const HTML_MOST: u64 = 2 * 1024 * 1024
+
+pub struct Item {
+    /// image, heading, text, code, stat, divider, row, column, card, button or progress.
+    pub kind: str
+    pub title: str = ""
+    pub caption: str = ""
+    pub text: str = ""
+    pub path: str = ""
+    /// "", accent, ok or warn.
+    pub tone: str = ""
+    pub id: str = ""
+    pub value: f64 = 0.0
+    /// The share of the width in a row.
+    pub weight: f64 = 0.0
+    pub items: Vec<Item> = []
+}
+
+pub struct View {
+    pub id: str = "main"
+    pub title: str = ""
+    pub subtitle: str = ""
+    pub hint: str = ""
+    /// fullscreen, window or panel.
+    pub mode: str = "fullscreen"
+    /// slides, grid or stack.
+    pub layout: str = "slides"
+    /// From 1; 0 is the first.
+    pub index: u64 = 0
+    pub items: Vec<Item> = []
+    pub preload: Vec<str> = []
+    /// A whole page in place of `layout` and `items`.
+    pub html: str = ""
+    pub assets: str = ""
+}
+
+/// What is known of a picture by its first bytes, whatever its name says.
+pub fn picture_kind(b: [u8]) -> str {
+    if starts(b, 0, "\u{89}PNG") || b.len() > 8 && b[0] == 0x89 && starts(b, 1, "PNG\r\n") { return "png" }
+    if b.len() > 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return "jpeg" }
+    if starts(b, 0, "GIF87a") || starts(b, 0, "GIF89a") { return "gif" }
+    if starts(b, 0, "RIFF") && starts(b, 8, "WEBP") { return "webp" }
+    let i: u64 = if b.len() > 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf { 3 } else { 0 }
+    while i < b.len() && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n') { i += 1 }
+    if starts(b, i, "<svg") { return "svg" }
+    if starts(b, i, "<?xml") || starts(b, i, "<!") { for j in i..std.num.min(b.len(), 1024) { if starts(b, j, "<svg") { return "svg" } } }
+    ""
+}
+
+fn starts(b: [u8], at: u64, s: str) -> bool {
+    if at + s.len() > b.len() { return false }
+    for i in 0..s.len() { if b[at + i] != s.byte(i) { return false } }
+    true
+}
+
+struct Viewing {
+    items: u64 = 0
+    bytes: u64 = 0
+    /// The pictures that can't be shown, each with its place and reason.
+    problems: Vec<str> = []
+}
+
+fn Viewing.text(mut p: Viewing, mut f: Fields, t: lua.Value, name: str, lines: bool = false) -> str {
+    let s: str = f.text(t, name)
+    p.bytes += s.len()
+    if p.bytes > VIEW_TEXT_MOST {
+        f.no("the view has more than ${VIEW_TEXT_MOST / 1024} KB of text")
+        return ""
+    }
+    clean(s, lines)
+}
+
+fn view_id(mut f: Fields, t: lua.Value) -> str {
+    let id: str = f.text(t, "id")
+    let ok: bool = id.len() <= 64
+    for c in id.chars() { if !(c < 0x80 && is_letter(c) || c == '_' || c == '.' || c == ':' || c == '-') { ok = false } }
+    if !ok { f.no("id must be 1 to 64 letters, digits and _ . : -") }
+    id
+}
+
+/// Checks a view table; the second answer are the problems with pictures.
+pub fn view_of(mut files: Reach, t: lua.Value) -> (View, Vec<str>) needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let p: Viewing = Viewing {}
+    let f: Fields = Fields { what: "fazai.show" }
+    let v: View = View { id: view_id(mut f, t) }
+    if v.id == "" { v.id = "main" }
+    v.title = p.text(mut f, t, "title")
+    v.subtitle = p.text(mut f, t, "subtitle")
+    v.hint = p.text(mut f, t, "hint")
+    v.mode = f.one_of(t, "mode", "fullscreen", ["fullscreen", "window", "panel"])
+    v.layout = f.one_of(t, "layout", "slides", ["slides", "grid", "stack"])
+    let index: f64 = f.number(t, "index", 0.0)
+    let items: lua.Value = f.table(t, "items")
+    let preload: lua.Value = f.table(t, "preload")
+    v.html = f.text(t, "html")
+    let assets: str = f.text(t, "assets")
+    if v.html == "" && assets != "" { f.no("assets are for a view with html") }
+    if v.html != "" && (!items.is_nil() || !preload.is_nil() || t.get_view("layout") is .Some(_) || t.get_view("index") is .Some(_)) { f.no("html takes the place of layout, index and items") }
+    f.done(t)?
+    if v.html != "" {
+        v.layout = ""
+        if v.html.len() > HTML_MOST { fail No { msg: "fazai.show: html is larger than ${HTML_MOST / 1048576} MB" } }
+        if assets != "" { v.assets = files.own_folder(assets) catch { No { why, msg } => fail No { why, msg: "fazai.show: assets: $msg" } } }
+        return (v, [])
+    }
+    v.items = p.list(mut files, items, "items", 1)?
+    if !preload.is_nil() {
+        for path in texts_in(preload, PRELOAD_MOST) catch { No { msg, .. } => fail No { msg: "preload: $msg" } } {
+            let real: str = p.picture(mut files, path, "preload").0
+            if real != "" { v.preload.push(real) }
+        }
+    }
+    if !whole(index) || index < 0.0 || index > v.items.len().to_f64() { fail No { msg: "fazai.show: index must be 1 to ${v.items.len()}" } }
+    v.index = index.to_u64()
+    (v, p.problems)
+}
+
+/// A picture's real path, or "" and why it can't be shown, noted at its place too.
+fn Viewing.picture(mut p: Viewing, mut files: Reach, path: str, at: str) -> (str, str) needs { bfazai.sys.Sys, std.sys.Fs } {
+    // A missing picture doesn't make a plugin fail its check.
+    let refused: bool = files.refused
+    let r: Result<str, No> = try files.picture(path)
+    files.refused = refused
+    match r {
+        .Ok(real) => (real, ""),
+        .Err(e) => {
+            let name: str = clean_line(std.path.file_name_in(std.path.host_flavor(), files.expand(path)) ?? path, 100)
+            p.problems.push("$at: ${clean_line(e.msg, 300)}")
+            ("", match e.why {
+                .Denied => "$name: this plugin may not read it",
+                .Missing => "$name: there is no such file",
+                .Failed => "$name: it can't be read as a picture",
+            })
+        },
+    }
+}
+
+fn Viewing.list(mut p: Viewing, mut files: Reach, t: lua.Value, at: str, depth: u64) -> Vec<Item> needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    if t.is_nil() { return [] }
+    let list: Vec<lua.Value> = items_of(t) ?? fail No { msg: "$at: must be a list of items, { { kind = … }, … }, without other keys" }
+    if !list.is_empty() && depth > VIEW_DEPTH { fail No { msg: "$at: items are nested more than $VIEW_DEPTH deep" } }
+    p.items += list.len()
+    if p.items > VIEW_ITEMS_MOST { fail No { msg: "$at: the view has more than $VIEW_ITEMS_MOST items" } }
+    let out: Vec<Item> = []
+    for x in list {
+        let here: str = "$at[${out.len() + 1}]"
+        if !(x is .Table(_)) { fail No { msg: "$here: must be a table, not ${kind_name(x)}" } }
+        out.push(p.item(mut files, x, here, depth)?)
+    }
+    out
+}
+
+fn Viewing.item(mut p: Viewing, mut files: Reach, t: lua.Value, at: str, depth: u64) -> Item needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let f: Fields = Fields { what: at.clone() }
+    let it: Item = Item { kind: f.one_of(t, "kind", "", ["image", "heading", "text", "code", "stat", "divider", "row", "column", "card", "button", "progress"]) }
+    if it.kind == "" { f.no("kind is missing") }
+    it.id = view_id(mut f, t)
+    it.title = p.text(mut f, t, "title")
+    it.caption = p.text(mut f, t, "caption", true)
+    it.text = p.text(mut f, t, "text", true)
+    it.tone = f.one_of(t, "tone", "", ["accent", "ok", "warn"])
+    it.value = f.number(t, "value", 0.0)
+    it.weight = f.number(t, "weight", 0.0)
+    let path: str = f.text(t, "path")
+    let items: lua.Value = f.table(t, "items")
+    let holds: bool = it.kind == "row" || it.kind == "column" || it.kind == "card"
+    if it.kind == "image" && path == "" { f.no("an image needs a path") }
+    if it.kind != "image" && path != "" { f.no("only an image has a path") }
+    // The kinds whose text would never be drawn.
+    if it.text != "" {
+        if holds { f.no("a ${it.kind} has no text; put a text item in its items") }
+        if it.kind == "image" || it.kind == "progress" { f.no("${if it.kind == "image" { "an" } else { "a" }} ${it.kind} has no text; use title or caption") }
+        if it.kind == "divider" { f.no("a divider has no text") }
+    }
+    if it.kind == "button" && it.text == "" && it.title == "" { f.no("a button needs a text") }
+    if it.kind == "button" && it.id == "" { f.no("a button needs an id") }
+    if !items.is_nil() && !holds { f.no("only a row, column or card has items") }
+    if t.get_view("value") is .Some(_) && it.kind != "progress" { f.no("only a progress has a value") }
+    if !(it.value > -1.0e300 && it.value < 1.0e300) { f.no("value must be 0 to 1, or -1") }
+    if !(it.weight >= 0.0 && it.weight < 1.0e300) { f.no("weight must be 0 or more") }
+    f.done(t)?
+    if it.value > 1.0 { it.value = 1.0 }
+    if it.kind == "image" {
+        let (real, why) = p.picture(mut files, path, at)
+        // One picture that is gone must not keep the others from the screen.
+        if real == "" { return Item { kind: "text", tone: "warn", title: it.title, caption: it.caption, text: why, weight: it.weight } }
+        it.path = real
+    }
+    it.items = p.list(mut files, items, "$at.items", depth + 1)?
+    it
+}
+
+/// Checks that a picture may be read and answers its real path.
+pub fn Reach.picture(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let (root, s) = a.open(path, false)?
+    let head: Result<std.bytes.Bytes, bfazai.sys.SysError> = try {
+        let fd: i32 = root.read(s.rel)?
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = bfazai.sys.read_some(fd, mut b, 1024)
+        bfazai.sys.close(fd)
+        b
+    }
+    root.close()
+    match head {
+        .Ok(b) => if picture_kind(b.view_of()) == "" { fail No { msg: "$path isn't a PNG, JPEG, WebP, GIF or SVG picture" } } else { real_path(std.path.normalize("${s.dir}/${s.rel}")) },
+        .Err(e) => fail plain_error(path, e),
+    }
+}
+
+/// A folder inside the plugin or its data folder.
+pub fn Reach.own_folder(a: Reach, p: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    for base in [a.code.clone(), a.data.clone()] {
+        let full: str = if p.starts_with("/") { std.path.normalize(p) } else { std.path.normalize("$base/$p") }
+        if base == "" || !inside(base, full) { continue }
+        let rel: str = if full == base { "." } else { full[base.len() + 1..full.len()].clone() }
+        let there: Result<bool, bfazai.sys.SysError> = try {
+            let r: bfazai.sys.Root = bfazai.sys.root(base)?
+            let i: Result<bfazai.sys.Info, bfazai.sys.SysError> = try r.info(rel)
+            r.close()
+            i?.what == .Folder
+        }
+        if there is .Ok(yes) && yes { return real_path(full) }
+    }
+    fail No { msg: "$p isn't a folder inside the plugin or its data folder" }
+}
+
+// ---- crossing to the daemon ----
+
+pub fn Item.json(it: Item) -> str {
+    let kids: Vec<str> = []
+    for x in it.items { kids.push(x.json()) }
+    "{\"kind\":${json_text(it.kind)},\"title\":${json_text(it.title)},\"caption\":${json_text(it.caption)},\"text\":${json_text(it.text)},\"path\":${json_text(it.path)},\"tone\":${json_text(it.tone)},\"id\":${json_text(it.id)},\"value\":${it.value},\"weight\":${it.weight},\"items\":[${std.text.join(kids, ",")}]}"
+}
+
+pub fn View.json(v: View) -> str {
+    let kids: Vec<str> = []
+    for x in v.items { kids.push(x.json()) }
+    "{\"id\":${json_text(v.id)},\"title\":${json_text(v.title)},\"subtitle\":${json_text(v.subtitle)},\"hint\":${json_text(v.hint)},\"mode\":${json_text(v.mode)},\"layout\":${json_text(v.layout)},\"index\":${v.index},\"preload\":${json_list(v.preload)},\"html\":${json_text(v.html)},\"assets\":${json_text(v.assets)},\"items\":[${std.text.join(kids, ",")}]}"
+}
+
+fn number_in(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn items_from(v: std.json.Value) -> Vec<Item> {
+    let out: Vec<Item> = []
+    if v.get_view("items") is .Some(l) && l is .List { items } {
+        for i in 0..items.len() {
+            let x: view std.json.Value = items[i]
+            out.push(Item { kind: text_of(x, "kind"), title: text_of(x, "title"), caption: text_of(x, "caption"), text: text_of(x, "text"), path: text_of(x, "path"), tone: text_of(x, "tone"), id: text_of(x, "id"), value: number_in(x, "value"), weight: number_in(x, "weight"), items: items_from(x) })
+        }
+    }
+    out
+}
+
+pub fn view_from(v: std.json.Value) -> View {
+    let index: f64 = number_in(v, "index")
+    let preload: Vec<str> = if v.get_view("preload") is .Some(l) { texts(l) ?? [] } else { [] }
+    View { id: text_of(v, "id"), title: text_of(v, "title"), subtitle: text_of(v, "subtitle"), hint: text_of(v, "hint"), mode: text_of(v, "mode"), layout: text_of(v, "layout"), index: if index > 0.0 { index.to_u64() } else { 0 }, items: items_from(v), preload, html: text_of(v, "html"), assets: text_of(v, "assets") }
+}

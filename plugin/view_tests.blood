@@ -1,0 +1,39 @@
+namespace bfazai.plugin
+
+test "a view is checked, and a picture that is gone becomes a line" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("view")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/own/data/web")?
+        std.sys.Fs.write("$dir/own/data/a.png", [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0])?
+        std.sys.write_text("$dir/own/data/b.png", "text")?
+        let a: Reach = Reach { home: dir.clone(), data: "$dir/own/data" }
+        let (v, problems) = view_of(mut a, table("{ title = 'T', layout = 'grid', index = 2, items = { { kind = 'image', path = 'a.png' }, { kind = 'image', path = 'b.png', title = 'B' }, { kind = 'image', path = '~/x.png' }, { kind = 'row', items = { { kind = 'progress', value = 3 }, { kind = 'button', id = 'ok', text = 'OK' } } } } }")?)?
+        assert v.items.len() == 4 && v.items[0].path == "$dir/own/data/a.png" && v.index == 2
+        assert v.items[1].kind == "text" && v.items[1].tone == "warn" && v.items[1].title == "B"
+        assert v.items[2].text == "x.png: this plugin may not read it"
+        assert v.items[3].items[0].value == 1.0
+        assert problems.len() == 2 && problems[0].starts_with("items[2]: ")
+        assert !a.refused
+        std.test.assert_eq("over and back", view_from(std.json.Value.parse(v.json())?).json(), v.json())
+        let (page, _) = view_of(mut a, table("{ html = '<p>', assets = 'web' }")?)?
+        assert page.assets == "$dir/own/data/web" && page.layout == ""
+        for c in [
+            ("{ items = { { kind = 'odd' } } }", "items[1]: kind must be one of"), ("{ items = { { kind = 'row', items = { { kind = 'image' } } } } }", "items[1].items[1]: an image needs a path"),
+            ("{ items = { { kind = 'card', text = 'a' } } }", "a card has no text"), ("{ items = { { kind = 'button', text = 'a' } } }", "needs an id"), ("{ items = { a = 1 } }", "must be a list"),
+            ("{ index = 1 }", "index must be"), ("{ html = 'a', items = {} }", "takes the place"), ("{ assets = 'web' }", "assets are for"), ("{ html = 'a', assets = '../..' }", "isn't a folder"), ("{ id = 'a b' }", "id must be"), ("{ colour = 1 }", "no option"),
+        ] {
+            let said: str = match try view_of(mut a, table(c.0)?) { .Ok(_) => "taken", .Err(e) => e.msg }
+            if !said.contains(c.1) { std.test.assert_eq(c.0, said, c.1) }
+        }
+        let deep: str = "{ kind = 'text', text = 'x' }"
+        for _ in 0..6 { deep = "{ kind = 'row', items = { $deep } }" }
+        assert (try view_of(mut a, table("{ items = { $deep } }")?)) is .Err(_)
+    }
+}
+
+test "a picture is known by what is in it" {
+    for c in [("GIF89a..", "gif"), ("RIFFxxxxWEBPVP8", "webp"), ("  <svg xmlns", "svg"), ("<?xml version='1.0'?><svg>", "svg"), ("<html><svg", ""), ("", "")] { std.test.assert_eq(c.0, picture_kind(std.bytes.of_str(c.0)), c.1) }
+    assert picture_kind([0xff, 0xd8, 0xff, 0xe0]) == "jpeg"
+}
