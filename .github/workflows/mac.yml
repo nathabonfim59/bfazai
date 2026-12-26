@@ -31,7 +31,7 @@ jobs:
         run: |
           bad=0
           for part in "sys safety autostart" "agent desktop speech tools" "plugin stage hud" "$(ls *_tests.blood | tr '\n' ' ')"; do
-            timeout 600 blood test $part --all-reaching || bad=1
+            perl -e 'alarm shift; exec @ARGV' 600 blood test $part --all-reaching || bad=1
           done
           exit $bad
       - uses: actions/upload-artifact@v7
