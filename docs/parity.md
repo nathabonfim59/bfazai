@@ -63,6 +63,7 @@ Speech is in `speech/`. Only `ssip.blood` and `speechd.blood` know Linux's syste
 Smaller differences that are left on Linux:
 
 - Settings apply at once; fazai has a Save button.
+- `language` is the language of the conversation, chosen from a list. In fazai it is a hint typed for Hex, which never reaches Hex: up to 3.9.1 its local API takes no language.
 
 
 ## Decided

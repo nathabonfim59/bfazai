@@ -77,3 +77,12 @@ test "a saved conversation reads back" {
     assert o.lines == [Said { who: "user", text: "Olá", at: 6 }, Said { who: "step", text: "Running", at: 6, status: "denied", detail: "ls\n-l", how: "Runs with sh", note: "Lists", error: "No" }]
     assert old("[") is .None
 }
+
+test "the language is a choice, and any text written before still loads" {
+    for (raw, want) in [("", ""), ("en", "en"), ("pt-BR", "pt"), ("pt_BR", "pt"), (" PT ", "pt"), ("fr", ""), ("portuguese brazil", ""), ("english", "")] {
+        let s: Settings = parse(show(Settings { language: raw.clone() }))?
+        assert s.language == raw
+        std.test.assert_eq(raw, language_in(s.language), want)
+    }
+    for l in LANGUAGES { assert language_in(l) != "" }
+}

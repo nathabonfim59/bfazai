@@ -127,6 +127,16 @@ never what was said or seen.
 The window follows your desktop's light or dark look. **Theme** in its settings picks one for good; the
 capsule is always dark.
 
+## Language
+
+**Conversation language** in the settings is the language you and the agent speak: English, Portuguese,
+or **Automatic**, the default, where the agent answers in the language you speak. A chosen language is
+part of the agent's instructions from the next request on, picks the voice that reads the answers, and is what
+plugins take for your language. In the settings file it is `language`: `en`, `pt-BR` or empty. bfazai's own window, capsule and
+spoken steps are in English.
+
+Dictation isn't changed by it: Hex's local API takes no language for a recording, so set that in Hex.
+
 ## Speaking aloud
 
 bfazai can read the capsule's steps and the first sentence of the answer aloud. It is off until you

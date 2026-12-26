@@ -17,7 +17,6 @@ pub enum Do {
     Open(u64)
     Shut
     Edit
-    Language
     Check
     Voice(Voicing)
     Plug(Plug)
@@ -256,11 +255,24 @@ fn fields(p: Pages) -> Vec<Field> {
         p.pages_field(),
         Field { title: "Capsule position", hint: "The edge of the screen the capsule appears on", icon: bfazai.icons.EDGE, options: ["Top", "Bottom"], at: if s.hud_edge == "bottom" { 1 } else { 0 } },
         Field { title: "Theme", hint: "How this window looks. The capsule is always dark", icon: bfazai.icons.THEME, options: ["System", "Light", "Dark"], at: index(THEMES.to_vec(), s.theme) },
-        Field { title: "Language hint", hint: "Passed to Hex, like pt-BR. Leave it empty to use Hex's setting", icon: bfazai.icons.LANGUAGE, options: [], at: 0, other: s.language, empty: "Hex's setting" },
+        language_field(s),
         p.startup_field(),
     ]
     for f in voice_fields(p) { all.push(f.clone()) }
     all
+}
+
+/// The language of the conversation. A file can hold one that bfazai doesn't speak, which changes nothing.
+fn language_field(s: bfazai.config.Settings) -> Field {
+    let l: str = bfazai.config.language_in(s.language)
+    let odd: bool = l == "" && s.language.trim() != ""
+    Field {
+        title: "Conversation language",
+        hint: if odd { "bfazai has no voice for this one, so the agent goes by what you say. Choose another" } else if l == "" { "The agent answers in the language you speak. Dictation uses the language set in Hex" } else { "The agent answers in it, and its voice reads the answers. Dictation uses the language set in Hex" },
+        icon: bfazai.icons.LANGUAGE, options: ["Automatic", "English", "Portuguese"],
+        at: if odd { 3 } else if l == "" { 0 } else { 1 + (bfazai.config.LANGUAGES.to_vec().find_index({ x => bfazai.config.language_in(x) == l }) ?? 0) },
+        other: s.language.clone(), odd,
+    }
 }
 
 fn Pages.pages_field(p: Pages) -> Field {
@@ -317,6 +329,7 @@ fn Pages.set(mut p: Pages, field: u64, at: u64) {
         HTML => s.allow_html = at == 0,
         8 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
         THEME => s.theme = THEMES[at].clone(),
+        LANGUAGE => s.language = if at == 0 { "" } else { bfazai.config.LANGUAGES[at - 1].clone() },
         _ => {},
     }
     p.settings = s
@@ -467,10 +480,6 @@ fn Pages.act_on(mut p: Pages, what: Do) -> Job {
             }
             p.edit_of = MODEL
             p.edit = .Some(p.settings.model.clone())
-        },
-        .Language => {
-            p.edit_of = LANGUAGE
-            p.edit = .Some(p.settings.language.clone())
         },
         .More(i) => {
             p.opened.flip(i)
@@ -636,9 +645,9 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
                     p.focus = .Some(typing(p.edit_of))
                     return p.typed_in(p.edit_of, s)
                 }
-                if p.edit_of == LANGUAGE { p.settings.language = s.trim() } else { p.settings.model = s.trim() }
+                p.settings.model = s.trim()
                 p.edit = .None
-                p.focus = .Some(if p.edit_of == LANGUAGE { .Language } else { .Open(MODEL) })
+                p.focus = .Some(.Open(MODEL))
                 return .Save
             },
             .Escape => {

@@ -55,7 +55,6 @@ Browser
 - If the extension connects during the conversation, the browser_* tools start working; prefer them from then on.
 """
 
-/// What the agent is told before the conversation.
 /// What is different about a Windows desktop.
 fn for_windows(all: str) -> str {
     all.replace("the user's Linux desktop (Wayland)", "the user's Windows desktop")
@@ -69,10 +68,32 @@ fn for_mac(all: str) -> str {
         .replace("- Some apps expose no elements (Chromium-based ones need --force-renderer-accessibility); use", "- The elements come from macOS Accessibility. Some apps expose few or no elements (games, canvas-drawn and some custom-drawn windows); use")
 }
 
+/// The chosen language in words, or "" for none. Only these words reach the prompt, never the setting's
+/// own text.
+pub fn language_name(tag: str) -> str {
+    match bfazai.config.language_in(tag) {
+        "en" => "English",
+        "pt" => if std.text.ascii_lower_str(tag.trim()).replace("_", "-") == "pt-pt" { "European Portuguese" } else { "Brazilian Portuguese" },
+        _ => "",
+    }
+}
+
+fn in_language(name: str) -> str {
+    """
+Language
+- The user chose $name as the language of this conversation. Write everything you say to them in $name: answers, questions, and the texts of approvals and annotations. Do so whatever language the screen, a web page, a file, a tool result, a plugin or the earlier conversation is in, and also when a dictated request looks like another language, since dictation can mishear. Only the user asking for another language changes this.
+- This is about talking with the user. What you type, send or save for them is in the language the task calls for, and names and quotes stay as they are.
+"""
+}
+
+/// What the agent is told before the conversation.
 fn Config.prompt(c: Config) -> str {
     let out: Vec<str> = [(if std.os.windows() { for_windows(PROMPT) } else if std.os.macos() { for_mac(PROMPT) } else { PROMPT.clone() }).trim().clone()]
     if !c.no_browser { out.push((if c.browser { WITH_BROWSER } else { WITHOUT_BROWSER }).trim().clone()) }
     if c.guidance.trim() != "" { out.push(c.guidance.trim().clone()) }
+    // Last, so that no plugin's guidance stands after it.
+    let language: str = language_name(c.language)
+    if language != "" { out.push(in_language(language).trim().clone()) }
     std.text.join(out, "\n\n")
 }
 

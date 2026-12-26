@@ -91,9 +91,10 @@ const PORTUGUESE: str = " o os um uma uns umas e é são foi foram ser está est
 /// Keep Spanish, above all, and German, French and Italian from passing for either.
 const OTHERS: str = " el la los las y es en un una unos con por lo del al está pero más aquí hecho listo he abierto usted tu ya sí muy archivo página ahora der die das ist und nicht ich le les est et je dans il di che sono "
 
-/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the dictation language, such as
-/// "pt-BR", and only settles a tie. "" means neither is likely: the text is then not spoken, because a
-/// voice of another language is worse than silence.
+/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the language chosen in the settings,
+/// such as "pt-BR", or "": it counts as one word and settles a tie, so a single foreign word doesn't
+/// change the voice but an answer in another language does. "" means neither is likely: the text is then
+/// not spoken, because a voice of another language is worse than silence.
 pub fn guess(text: str, hint: str) -> str {
     let en: u64 = 0
     let pt: u64 = 0
@@ -112,9 +113,11 @@ pub fn guess(text: str, hint: str) -> str {
         if word.contains("ã") || word.contains("õ") || word.contains("ç") { pt += 1 } else if word.contains("ñ") { other += 1 }
         word = ""
     }
+    let lang: str = bfazai.config.language_in(hint)
+    if lang == "en" { en += 1 }
+    if lang == "pt" { pt += 1 }
     if other > en && other > pt { return "" }
     if en > pt { return "en" }
     if pt > en { return "pt" }
-    let lang: str = std.text.ascii_lower_str(hint).replace("_", "-").split("-")[0].clone()
-    if lang == "en" || lang == "pt" { lang } else { "" }
+    lang
 }

@@ -174,7 +174,11 @@ test "what is read of an answer" {
 test "which language a text is in" {
     for (text, hint, want) in [
         ("I opened the calendar and added lunch.", "pt-BR", "en"),
-        ("Done.", "pt-BR", "en"),
+        ("Done.", "", "en"),
+        // One word is no reason to leave the chosen voice.
+        ("Done.", "pt-BR", "pt"),
+        ("Está listo.", "pt-BR", "pt"),
+        ("Das Fenster ist noch nicht offen, und ich warte.", "pt-BR", ""),
         ("Abri a agenda e adicionei o almoço.", "en", "pt"),
         ("Pronto.", "", "pt"),
         ("Não encontrei nada.", "", "pt"),
