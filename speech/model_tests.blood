@@ -1,0 +1,142 @@
+namespace bfazai.speech
+
+/// A stand-in for curl that never touches the network: it writes down its arguments and hands out
+/// what `dir`/web holds for the file, or the answer in `dir`/say.
+fn fake_curl(dir: str) -> str {
+    """
+#!/bin/sh
+echo "$$*" >> "$dir/calls"
+for url in "$$@"; do :; done
+name=$${url##*/}
+if [ -f "$dir/say" ]; then
+  say=$$(cat "$dir/say")
+  case "$$say" in
+    exit*) echo "curl: (6) Could not resolve host" >&2; exit 6 ;;
+    slow) head -c 5 "$dir/web/$$name"; sleep 30 ;;
+    loop) printf 'Found. Redirecting' ; printf '\n302 https://cdn.hf.co/again/%s' "$$name" >&2; exit 0 ;;
+    *) printf 'x'; printf '\n%s' "$$say" >&2; exit 0 ;;
+  esac
+fi
+case "$$url" in
+  https://huggingface.co/*) printf 'Found. Redirecting to somewhere else, with more text than the file has'; printf '\n302 https://cdn-lfs.eu.hf.co/x/%s?sig=1' "$$name" >&2; exit 0 ;;
+esac
+name=$${name%%\\?*}
+cat "$dir/web/$$name"
+printf '\n200 ' >&2
+"""
+}
+
+fn web_model(dir: str) -> Model needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Fs.make_dir_all("$dir/web")?
+    let m: Model = Model { dir: "$dir/voices/model", pieces: [], curl: put_program(dir, "curl", fake_curl(dir))? }
+    for (name, text) in [("a.json", "{\"a\":1}"), ("b.gguf", "0123456789 0123456789 0123456789")] {
+        std.sys.write_text("$dir/web/$name", text)?
+        m.pieces.push(Piece { name: name.clone(), size: text.len(), sha256: std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) })
+    }
+    m
+}
+
+/// Downloads to the end: "" or why it failed.
+fn get(m: Model) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    try {
+        let d: Download = m.download()?
+        let why: str = try {
+            while !d.step(100)? {}
+            if d.done == d.total { "" } else { "stopped at ${d.done} of ${d.total}" }
+        } catch { bfazai.Fail { msg } => msg }
+        d.give_up()
+        why
+    } catch { bfazai.Fail { msg } => msg }
+}
+
+fn names_in(dir: str) -> str needs { std.sys.Host } { std.text.join((std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }).map { e => e.name.clone() }, " ") }
+
+test "the pinned model is fazai's" {
+    provide { std.sys.Host } {
+        let m: Model = own_model()
+        assert m.size() == 65051089
+        assert m.dir.ends_with("/bfazai/voices/phonon-31m-en-a924866d")
+        for p in m.pieces { assert p.sha256.len() == 64 && allowed("$MODEL_BASE/${p.name}") }
+    }
+}
+
+test "a download goes to Hugging Face alone, over https" {
+    for url in ["https://huggingface.co/x", "https://HuggingFace.co:443/x?y", "https://cdn-lfs-us-1.hf.co/x", "https://cas-bridge.xethub.hf.co/a"] { std.test.assert_eq(url, allowed(url), true) }
+    for url in [
+        "http://huggingface.co/x", "https://huggingface.co.evil.test/x", "https://evilhf.co/x", "https://a@huggingface.co/x",
+        "https://evil.test/huggingface.co", "https://huggingface.co:8443/x", "https://evil.test\\@hf.co/x", "https://evil.test#.hf.co", "file:///etc/passwd", "",
+    ] { std.test.assert_eq(url, allowed(url), false) }
+}
+
+test "a model is downloaded, checked, kept and removed" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-model")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let m: Model = web_model(dir)?
+        assert m.problem() == "the voice model isn't downloaded"
+        assert get(m) == ""
+        assert m.problem() == "" && names_in(m.dir) == "a.json b.gguf"
+        assert std.sys.Fs.read_text("${m.dir}/b.gguf")? == "0123456789 0123456789 0123456789"
+        assert std.sys.Fs.lstat("${m.dir}/b.gguf")?.mode & 0o777 == 0o600
+        let calls: Vec<str> = std.sys.Fs.read_text("$dir/calls")?.lines()
+        assert calls.len() == 4
+        for c in calls { assert c.starts_with("-q -sS --proto =https ") && c.contains(" -- https://") && !c.contains("-L") }
+        // Intact files aren't fetched again; a damaged one is.
+        assert get(m) == ""
+        assert std.sys.Fs.read_text("$dir/calls")?.lines().len() == 4
+        std.sys.write_text("${m.dir}/a.json", "{\"a\":2}")?
+        assert get(m) == ""
+        assert std.sys.Fs.read_text("$dir/calls")?.lines().len() == 6
+        assert std.sys.Fs.read_text("${m.dir}/a.json")? == "{\"a\":1}"
+        // Only the model goes.
+        std.sys.write_text("${m.dir}/mine.txt", "x")?
+        std.sys.write_text("${m.dir}/.download-1", "x")?
+        m.remove()?
+        assert names_in(m.dir) == "mine.txt"
+        std.sys.Fs.remove("${m.dir}/mine.txt")?
+        m.remove()?
+        assert !std.sys.Fs.exists(m.dir)?
+    }
+}
+
+test "a download that goes wrong leaves nothing unchecked behind" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        for (what, want) in [
+            ("exit", "the connection to huggingface.co failed"),
+            ("404 ", "huggingface.co answered 404 for a.json"),
+            ("302 https://evil.test/a.json", "refused to follow the download to another site"),
+            ("302 http://huggingface.co/a.json", "refused to follow the download to another site"),
+            ("loop", "too many redirects"),
+            ("200 ", "a.json: the connection ended early"),
+            ("web {\"a\":3}", "a.json isn't the file bfazai expects: its checksum is wrong"),
+            ("web {\"a\":1} ", "a.json is larger than it should be"),
+        ] {
+            let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-model")?
+            let dir: str = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            let m: Model = web_model(dir)?
+            if what.starts_with("web ") { std.sys.write_text("$dir/web/a.json", what[4..what.len()])? } else { std.sys.write_text("$dir/say", what)? }
+            std.test.assert_eq(what, get(m), "couldn't download the voice model: $want")
+            std.test.assert_eq("$what: left", names_in(m.dir), "")
+        }
+    }
+}
+
+test "a cancelled download stops at once and leaves nothing" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-model")?
+        let dir: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let m: Model = web_model(dir)?
+        std.sys.write_text("$dir/say", "slow")?
+        let d: Download = m.download()?
+        let end: u64 = std.sys.Clock.now() + 5000 * MS
+        while d.done == 0 && std.sys.Clock.now() < end { let _ = d.step(20)? }
+        assert d.done == 5 && d.child.len() == 1
+        let curl: bfazai.sys.Child = d.child[0]
+        d.give_up()
+        assert names_in(m.dir) == ""
+        assert curl.try_wait() == .Signal(0)
+    }
+}

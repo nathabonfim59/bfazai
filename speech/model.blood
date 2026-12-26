@@ -1,0 +1,326 @@
+/// The local voice model: files that are fetched only when the user asks for them, over https with
+/// `curl`, and checked before they are used. Only a process of its own downloads, never the daemon.
+namespace bfazai.speech
+
+pub const MODEL_NAME: str = "Phonon 31M"
+pub const MODEL_SOURCE: str = "huggingface.co"
+pub const MODEL_LICENCE: str = "Apache 2.0"
+/// The model is pinned: a new revision can sound different or need another helper, so it comes with a
+/// release that was tested with it. fazai uses the same one.
+const MODEL_BASE: str = "https://huggingface.co/gradium/phonon-31m-en/resolve/a924866d9e6e2ad91fc3c797d3ef28587f021026"
+/// The folder carries the revision, so another one never mixes with it.
+const MODEL_FOLDER: str = "phonon-31m-en-a924866d"
+
+const NOT_DOWNLOADED: str = "the voice model isn't downloaded"
+const TEMP: str = ".download-"
+/// A temporary file this old belongs to a download that crashed. A live one is written to all the time.
+const STALE_TEMP: i64 = 3_600_000_000_000
+/// A connection that brings nothing for this long is given up.
+const STALL_LIMIT: u64 = 60_000_000_000
+const REDIRECTS: u64 = 5
+const CHUNK: u64 = 262144
+/// How much more than the file an answer may hold before it is cut off.
+const SPARE: u64 = 65536
+
+/// What `curl` may see: how to find its way out of this network.
+const CURL_ENV: [str; 11] = ["HOME", "PATH", "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"]
+
+struct Piece {
+    name: str
+    size: u64
+    sha256: str
+}
+
+pub struct Model {
+    /// The model's own folder.
+    pub dir: str
+    pieces: Vec<Piece>
+    curl: str = "curl"
+}
+
+/// Every file the helper reads. The large two match the SHA-256 Hugging Face publishes for them; for
+/// the other two it publishes only Git's SHA-1, which matches too.
+fn pinned() -> Vec<Piece> {
+    [
+        Piece { name: "config.json", size: 4634, sha256: "b5d0f88353638370d94035b7d73d7d6577c0554d78f8d7ecfd40490aae39ae85" },
+        Piece { name: "tokenizer.json", size: 277967, sha256: "691a00068fa7b989f2f3e5ae5daa2d1a5bb319f2d5360deafcfb19a8bb6e7936" },
+        Piece { name: "default-voice.safetensors", size: 256136, sha256: "dc537478eaadc1a5257fcda2e3501ab81e14c111a5d95a5838f350db2afd0f1a" },
+        Piece { name: "model.q8.gguf", size: 64512352, sha256: "a7d9aad2cd6dc66473f24a08bc6d2939030ef4d751ef82349361fbef3272dbae" },
+    ]
+}
+
+/// A data folder and not the state folder, since voices can be downloaded again and needn't be backed
+/// up.
+fn voices_of(app: str) -> str needs { std.sys.Host } { "${bfazai.config.base("XDG_DATA_HOME", ".local/share")}/$app/voices/$MODEL_FOLDER" }
+
+/// bfazai's own copy, which is the one it downloads and removes.
+pub fn own_model() -> Model needs { std.sys.Host } { Model { dir: voices_of("bfazai"), pieces: pinned() } }
+
+/// The copy to speak with: bfazai's own, or else the one fazai downloaded.
+pub fn model() -> Model needs { std.sys.Host } {
+    let own: Model = own_model()
+    let other: Model = Model { dir: voices_of("fazai"), pieces: pinned() }
+    if own.problem() != "" && other.problem() == "" { other } else { own }
+}
+
+/// How many bytes a download fetches in all.
+pub fn Model.size(m: Model) -> u64 {
+    let n: u64 = 0
+    for p in m.pieces { n += p.size }
+    n
+}
+
+/// Why the model can't be used, or "". It looks only at names and sizes: the content was checked when
+/// it was downloaded.
+pub fn Model.problem(m: Model) -> str needs { std.sys.Host } {
+    let missing: u64 = 0
+    for p in m.pieces { if !m.sized(p) { missing += 1 } }
+    if missing == 0 { "" } else if missing == m.pieces.len() { NOT_DOWNLOADED.clone() } else { "$NOT_DOWNLOADED completely: download it again" }
+}
+
+fn Model.sized(m: Model, p: Piece) -> bool needs { std.sys.Host } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat("${m.dir}/${p.name}")?
+        st.kind == .File && st.len == p.size
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Deletes the model and nothing else that may be in its folder. A missing model is fine.
+pub fn Model.remove(m: Model) needs { std.sys.Host } fails { bfazai.Fail } {
+    let left: u64 = 0
+    for p in m.pieces {
+        let path: str = "${m.dir}/${p.name}"
+        std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => if std.sys.Fs.exists(path) ?? true { left += 1 } }
+    }
+    m.sweep(0)
+    if left > 0 { fail bfazai.Fail { msg: "couldn't remove the voice model from ${m.dir}" } }
+    // Fails when something else is in there, which then stays.
+    std.sys.Fs.remove(m.dir) catch { std.sys.IoError { .. } => {} }
+}
+
+/// Deletes what downloads left behind `older` nanoseconds ago or more.
+fn Model.sweep(m: Model, older: i64) needs { std.sys.Host } {
+    let now: i64 = std.sys.Clock.wall().ns
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(m.dir) catch { std.sys.IoError { .. } => return }
+    for e in all {
+        if !e.name.starts_with(TEMP) { continue }
+        let path: str = "${m.dir}/${e.name}"
+        let old: bool = try { now - std.sys.Fs.stat(path)?.modified.ns >= older } catch { std.sys.IoError { .. } => false }
+        if old || older == 0 { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
+    }
+}
+
+/// Whether a download may go to `url`: https on Hugging Face's own hosts. The files come from its
+/// delivery hosts under hf.co, whose names change with the region.
+fn allowed(url: str) -> bool {
+    if !url.starts_with("https://") { return false }
+    let rest: str = url["https://".len()..url.len()].clone()
+    let host: str = std.text.ascii_lower_str(rest)
+    for i in 0..host.len() {
+        let b: u8 = host.byte(i)
+        if b == '/' || b == '?' || b == '#' || b == '\\' {
+            host = host[0..i].clone()
+            break
+        }
+    }
+    if host.ends_with(":443") { host = host[0..host.len() - 4].clone() }
+    for i in 0..host.len() {
+        let b: u8 = host.byte(i)
+        if !(std.text.is_ascii_alnum(b) || b == '-' || b == '.') { return false }
+    }
+    host == "huggingface.co" || host == "hf.co" || host.ends_with(".huggingface.co") || host.ends_with(".hf.co")
+}
+
+/// A download on its way. Call `step` until it says that it is over; `give_up` ends it early and keeps
+/// the files that are complete.
+pub struct Download {
+    model: Model
+    /// Bytes so far and in all.
+    pub done: u64 = 0
+    pub total: u64
+    at: u64 = 0
+    /// None or one `curl`.
+    child: Vec<bfazai.sys.Child> = []
+    hops: u64 = 0
+    temp: str = ""
+    file: i32 = -1
+    got: u64 = 0
+    sum: std.crypto.Sha256
+    said: std.bytes.Bytes
+    /// When something last arrived.
+    heard: u64 = 0
+}
+
+fn broken(why: str) -> bfazai.Fail { bfazai.Fail { msg: "couldn't download the voice model: $why" } }
+
+pub fn Model.download(m: Model) -> Download needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let old: u32 = bfazai.sys.private_umask(true, 0)
+    let made: bool = try { std.sys.Fs.make_dir_all(m.dir)?; true } catch { std.sys.IoError { .. } => false }
+    let _ = bfazai.sys.private_umask(false, old)
+    if !made { fail bfazai.Fail { msg: "can't create the voices folder ${m.dir}" } }
+    m.sweep(STALE_TEMP)
+    Download { model: m.clone(), total: m.size(), sum: std.crypto.Sha256.new(), said: std.bytes.Bytes.new() }
+}
+
+/// Whether the file is there and is the one that is pinned.
+fn Model.intact(m: Model, p: Piece) -> bool needs { std.sys.Host } {
+    if !m.sized(p) { return false }
+    try {
+        let sum: std.crypto.Sha256 = std.crypto.Sha256.new()
+        sum.update(std.sys.Fs.read_regular_bounded("${m.dir}/${p.name}", p.size)?.view_of())
+        std.enc.hex_str(sum.finish()) == p.sha256
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Goes on for at most `ms`. True when the model is complete and checked.
+pub fn Download.step(mut d: Download, ms: i32) -> bool needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if d.at == d.model.pieces.len() { return true }
+    let p: Piece = d.model.pieces[d.at].clone()
+    if d.child.is_empty() {
+        if d.model.intact(p) {
+            d.next_piece(p)
+            return d.at == d.model.pieces.len()
+        }
+        d.hops = 0
+        d.fetch("$MODEL_BASE/${p.name}")?
+    }
+    let out: i32 = d.child[0].stdout
+    let _ = bfazai.sys.wait_one(out, bfazai.sys.POLLIN, ms)
+    let now: u64 = std.sys.Clock.now()
+    let _ = bfazai.sys.read_some(d.child[0].stderr, mut d.said, 4096)
+    let data: std.bytes.Bytes = std.bytes.Bytes.new()
+    match bfazai.sys.read_some(out, mut data, CHUNK) {
+        .Empty => if now >= d.heard + STALL_LIMIT { fail broken("$MODEL_SOURCE stopped sending") },
+        .Data(n) => {
+            d.heard = now
+            d.got += n
+            // An answer that only names another address has a short text of its own, so whether this is
+            // too much is known at the end; far too much is known now.
+            if d.got > p.size + SPARE { fail broken("${p.name} is larger than it should be") }
+            if d.got <= p.size {
+                d.sum.update(data.view_of())
+                d.keep(move data)?
+                d.done = d.before() + d.got
+            }
+        },
+        .Closed => {
+            let next: str = d.answered(p)?
+            if next != "" { d.fetch(next)? } else {
+                d.finish(p)?
+                d.next_piece(p)
+            }
+        },
+    }
+    d.at == d.model.pieces.len()
+}
+
+/// The size of the files before this one.
+fn Download.before(d: Download) -> u64 {
+    let n: u64 = 0
+    for i in 0..d.at { n += d.model.pieces[i].size }
+    n
+}
+
+fn Download.next_piece(mut d: Download, p: Piece) {
+    d.done = d.before() + p.size
+    d.at += 1
+}
+
+/// Writes all of `data`; a file takes it at once unless the disk is full.
+fn Download.keep(mut d: Download, move data: std.bytes.Bytes) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    while !data.is_empty() {
+        let n: u64 = bfazai.sys.write_some(d.file, data.view_of()) ?? 0
+        if n == 0 { fail broken("the disk is full or can't be written") }
+        data.consume(n)
+    }
+}
+
+/// Starts `curl` for one address. It follows nothing by itself, so every address is checked here.
+fn Download.fetch(mut d: Download, url: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    d.drop_temp()
+    if !allowed(url) { fail broken("refused to follow the download to another site") }
+    d.temp = "${d.model.dir}/$TEMP${std.sys.Clock.wall().ns}"
+    d.file = bfazai.sys.create_private(d.temp)
+    if d.file < 0 { fail broken("can't write in ${d.model.dir}") }
+    d.got = 0
+    d.sum = std.crypto.Sha256.new()
+    d.said.clear()
+    d.heard = std.sys.Clock.now()
+    let env: Vec<str> = []
+    for k in CURL_ENV { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    let argv: Vec<str> = [
+        d.model.curl.clone(), "-q", "-sS", "--proto", "=https", "--connect-timeout", "30", "-A", "bfazai",
+        "-w", "%{stderr}\\n%{http_code} %{redirect_url}", "--", url.clone(),
+    ]
+    d.child.push(bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/" }) catch { _ => fail broken("curl can't be started; is it installed?") })
+}
+
+/// `curl` is through: the address to go on with, or "" when the file came.
+fn Download.answered(mut d: Download, p: Piece) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let c: bfazai.sys.Child = d.child[0]
+    let end: u64 = std.sys.Clock.now() + 2000 * MS
+    while bfazai.sys.wait_one(c.stderr, bfazai.sys.POLLIN, 100) || std.sys.Clock.now() < end { if bfazai.sys.read_some(c.stderr, mut d.said, 4096) == .Closed { break } }
+    let how: bfazai.sys.Exit = c.try_wait()
+    while how == .Running && std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.millis(5))
+        how = c.try_wait()
+    }
+    if how == .Running { d.stop_curl() } else {
+        d.child[0].close_pipes()
+        d.child.clear()
+    }
+    let lines: Vec<str> = std.text.from_utf8_lossy(d.said.view_of()).trim().lines()
+    let last: str = if lines.is_empty() { "" } else { lines[lines.len() - 1].clone() }
+    let words: Vec<str> = std.text.split_whitespace(last)
+    let code: str = if words.is_empty() { "nothing" } else { words[0].clone() }
+    let to: str = if words.len() == 2 { words[1].clone() } else { "" }
+    if how != .Code(0) { fail broken("the connection to $MODEL_SOURCE failed") }
+    if code == "200" { return "" }
+    if !code.starts_with("3") || to == "" { fail broken("$MODEL_SOURCE answered $code for ${p.name}") }
+    d.hops += 1
+    if d.hops > REDIRECTS { fail broken("too many redirects") }
+    to
+}
+
+/// Puts the file in place. Nothing shows up under its name before it was checked.
+fn Download.finish(mut d: Download, p: Piece) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if d.got > p.size { fail broken("${p.name} is larger than it should be") }
+    if d.got < p.size { fail broken("${p.name}: the connection ended early") }
+    if std.enc.hex_str(d.sum.finish()) != p.sha256 { fail broken("${p.name} isn't the file bfazai expects: its checksum is wrong") }
+    bfazai.sys.close(d.file)
+    d.file = -1
+    let ok: bool = try {
+        let fd: std.os.Fd = std.sys.Fs.open(d.temp, .ReadWrite)?
+        let synced: bool = try { std.sys.Fs.sync(fd, .Ordered)?; true } catch { std.sys.IoError { .. } => false }
+        std.sys.Fs.close(move fd)?
+        if synced { std.sys.Fs.rename(d.temp, "${d.model.dir}/${p.name}")? }
+        synced
+    } catch { std.sys.IoError { .. } => false }
+    if !ok { fail broken("can't write ${p.name}") }
+    d.temp = ""
+}
+
+fn Download.drop_temp(mut d: Download) needs { bfazai.sys.Sys, std.sys.Host } {
+    bfazai.sys.close(d.file)
+    d.file = -1
+    if d.temp != "" { std.sys.Fs.remove(d.temp) catch { std.sys.IoError { .. } => {} } }
+    d.temp = ""
+}
+
+fn Download.stop_curl(mut d: Download) needs { bfazai.sys.Sys, std.sys.Host } {
+    for c in mut d.child {
+        let _ = c.kill_group()
+        c.close_pipes()
+        for _ in 0..200 {
+            if c.try_wait() != .Running { break }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+    }
+    d.child.clear()
+}
+
+/// Ends the download, whether it failed or isn't wanted any more.
+pub fn Download.give_up(mut d: Download) needs { bfazai.sys.Sys, std.sys.Host } {
+    d.stop_curl()
+    d.drop_temp()
+}

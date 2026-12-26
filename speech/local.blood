@@ -1,0 +1,348 @@
+/// The local model: `fazai-voice`, a program of its own that has no network code and plays the sound
+/// itself. bfazai speaks to it in JSON lines, starts it when there is something to say, and never
+/// waits for it.
+namespace bfazai.speech
+
+const HELPER: str = "fazai-voice"
+/// The model's only voice.
+const LOCAL_VOICE: str = "phonon-en"
+/// Far more than a line of the capsule, and little enough for the helper's input.
+const MAX_LOCAL_TEXT: u64 = 1000
+/// The longest line of the helper; a real one has under 200 bytes.
+const MAX_EVENT: u64 = 16384
+/// Lines that answer nothing. Past this many the helper is broken.
+const MAX_STRANGE: u64 = 50
+/// How long the helper may take to leave when its input closes, which it does at once.
+const QUIT_GRACE: u64 = 500_000_000
+
+const CRASHED: str = "the voice program stopped unexpectedly"
+const GARBLED: str = "the voice program sent something bfazai doesn't understand"
+pub const NO_HELPER: str = "the fazai-voice program isn't installed"
+
+/// What the sound system needs. The helper has no use for the rest, such as tokens and keys that
+/// programs keep in the environment.
+const LOCAL_ENV: [str; 15] = [
+    "HOME", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "TMPDIR",
+    "PULSE_SERVER", "PULSE_COOKIE", "PULSE_RUNTIME_PATH", "PULSE_SINK",
+    "PIPEWIRE_REMOTE", "PIPEWIRE_RUNTIME_DIR", "PIPEWIRE_ALSA",
+    "ALSA_CONFIG_PATH", "ALSA_CONFIG_DIR", "ALSA_PLUGIN_DIR", "ALSA_CARD",
+]
+
+/// One run of the program.
+struct Helper {
+    child: bfazai.sys.Child
+    io: bfazai.sys.Lines
+    ready: bool = false
+    strange: u64 = 0
+    /// It was told to leave, and is killed at this time.
+    leave_by: u64 = 0
+}
+
+/// The line on its way.
+struct Spoken {
+    id: u64
+    text: Utterance
+    /// The helper has it.
+    given: bool = false
+    /// When the helper is too late with what it must do next.
+    late: u64
+}
+
+pub struct Local {
+    /// The program; "" looks for it.
+    helper: str = ""
+    model: Model
+    /// Writes each line to this file instead of playing it.
+    wav: str = ""
+    /// None or one that takes lines, and those that were told to leave.
+    run: Vec<Helper> = []
+    leaving: Vec<Helper> = []
+    line: Option<Spoken> = .None
+    last: u64 = 0
+    ends: Vec<End> = []
+    /// What the helper said about its last failure. Technical: for a terminal, not for the capsule.
+    pub detail: str = ""
+    /// Loading takes well under a second, but a cold and busy disk can need much longer.
+    ready_limit: u64 = 20_000_000_000
+    /// The model makes the first sound in about 100 ms.
+    start_limit: u64 = 10_000_000_000
+}
+
+pub fn local(m: Model) -> Local { Local { model: m.clone() } }
+
+fn is_program(path: str) -> bool needs { std.sys.Host } {
+    try {
+        let st: std.sys.Stat = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
+        st.kind == .File && st.mode & 0o111 != 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Where the program is, or "": beside bfazai, in the lib folders of the same prefix, where fazai's
+/// own package installs it, then in PATH.
+pub fn find_helper() -> str needs { std.sys.Host } {
+    let me: str = std.sys.Process.self_path() catch { _ => "" }
+    let dir: str = std.path.parent(me) catch { NotFound { .. } => "" }
+    let places: Vec<str> = if dir == "" { [] } else { ["$dir/$HELPER", "$dir/../lib/bfazai/$HELPER", "$dir/../lib/fazai/$HELPER"] }
+    places.push("/usr/lib/fazai/$HELPER")
+    for p in places { if is_program(p) { return p.clone() } }
+    // A match in a relative folder could be anyone's.
+    let found: str = std.sys.which(HELPER, .AllowScripts) ?? ""
+    if found.starts_with("/") { found } else { "" }
+}
+
+/// Why it can't speak, or "". It starts nothing.
+pub fn Local.problem(l: Local) -> str needs { std.sys.Host } {
+    let there: bool = if l.helper == "" { find_helper() != "" } else { is_program(l.helper) }
+    if there { l.model.problem() } else { NO_HELPER.clone() }
+}
+
+pub fn local_voices() -> Vec<Voice> { [Voice { id: LOCAL_VOICE.clone(), name: MODEL_NAME.clone(), lang: "en-US" }] }
+
+/// Whether a text has anything to say. The model would make a noise of any other.
+pub fn speakable(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphanumeric(c) { return true } }
+    false
+}
+
+/// The helper's error codes in words for the user.
+fn failure_text(code: str) -> str {
+    match code {
+        "model" => "the voice model can't be loaded; removing it and downloading it again may help",
+        "output" => "there is no working sound output",
+        "speech" => "the voice model couldn't say this",
+        "file" => "the sound file couldn't be written",
+        _ => "the voice program had a problem",
+    }
+}
+
+/// Longer than any real line takes, even one read letter by letter.
+fn play_limit(u: Utterance) -> u64 { (30_000 + std.text.char_count(u.text) * 40_000 / std.num.clamp(u.speed, 50, 200)) * MS }
+
+/// Begins to speak. How it ends comes from `take`.
+pub fn Local.speak(mut l: Local, u: Utterance, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    l.detail = ""
+    if u.lang.split("-")[0] != "en" {
+        l.ends.push(.NoVoice)
+        return
+    }
+    if u.voice != "" && u.voice != LOCAL_VOICE {
+        l.ends.push(.Failed("the chosen voice isn't one of the local model's"))
+        return
+    }
+    if std.text.char_count(u.text) > MAX_LOCAL_TEXT {
+        l.ends.push(.Failed("the line is too long to speak"))
+        return
+    }
+    if !speakable(u.text) {
+        l.ends.push(.Done)
+        return
+    }
+    if l.run.is_empty() {
+        let why: str = l.start()
+        if why != "" {
+            l.ends.push(.Failed(why))
+            return
+        }
+    }
+    l.last += 1
+    l.line = .Some(Spoken { id: l.last, text: u.clone(), late: now + l.ready_limit })
+    l.give(now)
+}
+
+fn Local.start(mut l: Local) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let why: str = l.problem()
+    if why != "" { return why }
+    let argv: Vec<str> = [if l.helper == "" { find_helper() } else { l.helper.clone() }]
+    if l.wav != "" {
+        argv.push("--wav")
+        argv.push(l.wav.clone())
+    }
+    argv.push(l.model.dir.clone())
+    let env: Vec<str> = []
+    for k in LOCAL_ENV { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
+    // The root and not bfazai's own folder, which could then not be unmounted or deleted.
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", stdin: true }) catch { _ => return "the voice program couldn't be started" }
+    l.run.push(Helper { child, io: bfazai.sys.lines(MAX_EVENT) })
+    ""
+}
+
+/// Hands the waiting line to the helper once that is ready.
+fn Local.give(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
+    let .Some(s) = l.line else { return }
+    if s.given || l.run.is_empty() || !l.run[0].ready { return }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("op", "speak")
+    o.raw("id", "${s.id}")
+    o.text("text", s.text.text)
+    o.raw("speed", "${std.num.clamp(s.text.speed, 50, 200)}")
+    o.raw("volume", "${std.num.clamp(s.text.volume, 1, 100)}")
+    let next: Spoken = s.clone()
+    next.given = true
+    next.late = now + l.start_limit
+    l.line = .Some(next)
+    l.send(o.end())
+}
+
+fn Local.send(mut l: Local, text: str) needs { bfazai.sys.Sys } {
+    if l.run.is_empty() { return }
+    l.run[0].io.put(text)
+    // One that is gone shows up as the end of its output.
+    let _ = l.run[0].io.flush(l.run[0].child.stdin)
+}
+
+/// Asks for silence; `take` tells when it is there.
+pub fn Local.stop(mut l: Local) needs { bfazai.sys.Sys } {
+    let .Some(s) = l.line else { return }
+    if s.given {
+        l.send("{\"op\":\"stop\",\"id\":${s.id}}")
+        return
+    }
+    // Nothing plays yet, and the helper may load on for the next line.
+    l.over(.Stopped)
+}
+
+/// Silences at once, by ending the helper.
+pub fn Local.kill(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
+    l.end_helper(now)
+    if l.line is .Some(_) { l.over(.Stopped) }
+}
+
+/// Lets the helper go, and with it the line that plays.
+pub fn Local.rest(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
+    while !l.run.is_empty() {
+        let h: Helper = l.run.remove(0) catch { NotFound { .. } => return }
+        bfazai.sys.close(h.child.stdin)
+        h.child.stdin = -1
+        h.leave_by = now + QUIT_GRACE
+        l.leaving.push(h)
+    }
+    if l.line is .Some(_) { l.over(.Stopped) }
+}
+
+fn Local.over(mut l: Local, move e: End) {
+    l.line = .None
+    l.ends.push(e)
+}
+
+/// Kills the helper. It is reaped later.
+fn Local.end_helper(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
+    while !l.run.is_empty() {
+        let h: Helper = l.run.remove(0) catch { NotFound { .. } => return }
+        let _ = h.child.kill_group()
+        h.leave_by = std.num.max(now, 1)
+        l.leaving.push(h)
+    }
+}
+
+fn Local.failed(mut l: Local, why: str, now: u64) needs { bfazai.sys.Sys } {
+    l.end_helper(now)
+    if l.line is .Some(_) { l.over(.Failed(why.clone())) }
+}
+
+/// How the last line ended, once.
+pub fn Local.take(mut l: Local) -> Option<End> {
+    if l.ends.is_empty() { return .None }
+    let e: End = l.ends.remove(0) catch { NotFound { .. } => return .None }
+    .Some(e)
+}
+
+pub fn Local.watch(l: Local, mut fds: Vec<bfazai.sys.PollFd>) {
+    for h in l.run {
+        fds.push(bfazai.sys.PollFd { fd: h.child.stdout, events: bfazai.sys.POLLIN, revents: 0 })
+        fds.push(bfazai.sys.PollFd { fd: h.child.stderr, events: bfazai.sys.POLLIN, revents: 0 })
+        if h.io.pending() { fds.push(bfazai.sys.PollFd { fd: h.child.stdin, events: bfazai.sys.POLLOUT, revents: 0 }) }
+    }
+}
+
+/// When `pump` has something to do without input, or 0.
+pub fn Local.due(l: Local, now: u64) -> u64 {
+    if !l.ends.is_empty() { return 1 }
+    // Whoever leaves is looked after often: it takes a moment at most.
+    if !l.leaving.is_empty() { return now + 20 * MS }
+    if l.line is .Some(s) { s.late } else { 0 }
+}
+
+/// Whether nothing is left to look after.
+pub fn Local.idle(l: Local) -> bool { l.run.is_empty() && l.leaving.is_empty() }
+
+pub fn Local.pump(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
+    let still: Vec<Helper> = []
+    while !l.leaving.is_empty() {
+        let h: Helper = l.leaving.remove(0) catch { NotFound { .. } => break }
+        if h.child.try_wait() != .Running {
+            // What it may have started goes with it.
+            let _ = h.child.kill_group()
+            h.child.close_pipes()
+            continue
+        }
+        if now >= h.leave_by { let _ = h.child.kill_group() }
+        still.push(h)
+    }
+    l.leaving = still
+    if !l.run.is_empty() { l.listen(now) }
+    if l.line is .Some(s) && now >= s.late { l.failed(if s.given { "the voice program didn't answer in time" } else { "the voice program didn't start in time" }, now) }
+}
+
+fn Local.listen(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
+    let _ = l.run[0].io.flush(l.run[0].child.stdin)
+    // The sound libraries chat on stderr, and a crash message can hold the text: it goes nowhere.
+    let noise: std.bytes.Bytes = std.bytes.Bytes.new()
+    if bfazai.sys.read_some(l.run[0].child.stderr, mut noise, 65536) == .Closed {
+        bfazai.sys.close(l.run[0].child.stderr)
+        l.run[0].child.stderr = -1
+    }
+    l.run[0].io.fill(l.run[0].child.stdout)
+    while !l.run.is_empty() && l.run[0].io.next() is .Some(line) {
+        let v: std.json.Value = std.json.Value.parse_bytes(line) catch {
+            std.json.Bad { .. } => {
+                l.failed(GARBLED, now)
+                return
+            }
+        }
+        l.event(v, now)
+    }
+    if l.run.is_empty() { return }
+    if l.run[0].io.too_long || l.run[0].strange > MAX_STRANGE { l.failed(GARBLED, now) } else if l.run[0].io.ended { l.failed(CRASHED, now) }
+}
+
+fn said(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn Local.event(mut l: Local, v: std.json.Value, now: u64) needs { bfazai.sys.Sys } {
+    let what: str = said(v, "event")
+    let id: u64 = if v.get_view("id") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+    if what == "error" && id == 0 {
+        l.detail = said(v, "detail")
+        l.failed(failure_text(said(v, "code")), now)
+        return
+    }
+    if what == "ready" && !l.run[0].ready {
+        l.run[0].ready = true
+        l.give(now)
+        return
+    }
+    if l.line is .Some(s) && s.given && s.id == id {
+        match what {
+            "started" => {
+                let next: Spoken = s.clone()
+                next.late = now + play_limit(s.text)
+                l.line = .Some(next)
+                return
+            },
+            "done" => {
+                l.over(.Done)
+                return
+            },
+            "stopped" => {
+                l.over(.Stopped)
+                return
+            },
+            "error" => {
+                l.detail = said(v, "detail")
+                l.over(.Failed(failure_text(said(v, "code"))))
+                return
+            },
+            _ => {},
+        }
+    }
+    l.run[0].strange += 1
+}
