@@ -42,6 +42,8 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash scripts/macos/blood.sh
       - run: blood pkg fetch
+      - uses: actions/download-artifact@v8
+        with: { name: program, path: bin }
       - run: |
           # The program that macOS doesn't have, for the tests of what a command leaves behind.
           printf '#include <unistd.h>\nint main(int c,char**v){if(getpgrp()==getpid()&&fork())return 0;setsid();execvp(v[1],v+1);return 127;}' > "$RUNNER_TEMP/s.c"
@@ -49,4 +51,8 @@ jobs:
           # Socket paths are short there, and the usual folder's is long.
           mkdir -p /private/tmp/t; export TMPDIR=/private/tmp/t
           part="${{ matrix.part }}"; part="${part/ ./ $(ls *_tests.blood | tr '\n' ' ')}"
+          chmod +x bin/bfazai; bash scripts/macos/look.sh bin/bfazai pics || true
           perl -e 'alarm shift; exec @ARGV' 900 blood test $part --all-reaching
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: "pictures-look-${{ strategy.job-index }}", path: pics, if-no-files-found: ignore }

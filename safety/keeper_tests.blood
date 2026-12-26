@@ -86,7 +86,7 @@ test "whatever a command leaves running ends with it, and is named" {
         let (s, out) = outcome(mut k)
         let r: Report = report(s)
         let pids: Vec<str> = out.trim().split("\n")
-        std.r#test.assert_eq("pids in $out", pids.len(), 5)
+        std.r#test.assert_eq("pids in $out, ended ${std.text.join(r.ended, " ")}, left ${std.text.join(r.left, " ")}, code ${r.code}", pids.len(), 5)
         for p in pids { assert !alive(p) }
         std.r#test.assert_eq("ended", std.text.join(r.ended, " "), "sleep")
         assert r.code == 0 && r.left.is_empty()

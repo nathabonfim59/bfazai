@@ -23,10 +23,10 @@ case "key":
     var f: CGEventFlags = []
     for m in a.dropFirst(2) { if m == "cmd" { f.insert(.maskCommand) }; if m == "ctrl" { f.insert(.maskControl) }; if m == "alt" { f.insert(.maskAlternate) }; if m == "shift" { f.insert(.maskShift) } }
     key(Int(n(1)), f)
-case "windows":
-    for w in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? [] {
+case "windows", "allwindows":
+    for w in CGWindowListCopyWindowInfo(a[0] == "windows" ? [.optionOnScreenOnly] : [.optionAll], kCGNullWindowID) as? [[String: Any]] ?? [] {
         let b = w["kCGWindowBounds"] as? [String: Any] ?? [:]
-        print(w["kCGWindowOwnerName"] ?? "", "|", w["kCGWindowName"] ?? "", "| layer", w["kCGWindowLayer"] ?? "", "|", b["X"] ?? "", b["Y"] ?? "", b["Width"] ?? "", b["Height"] ?? "", "| shared", w["kCGWindowSharingState"] ?? "")
+        print(w["kCGWindowOwnerName"] ?? "", "|", w["kCGWindowName"] ?? "", "| layer", w["kCGWindowLayer"] ?? "", "|", b["X"] ?? "", b["Y"] ?? "", b["Width"] ?? "", b["Height"] ?? "", "| shared", w["kCGWindowSharingState"] ?? "", w["kCGWindowIsOnscreen"] == nil ? "| hidden" : "")
     }
 case "clipboard": print(NSPasteboard.general.string(forType: .string) ?? "(nothing)")
 default: print("move|click|drag|wheel|key|windows|clipboard"); exit(2)
