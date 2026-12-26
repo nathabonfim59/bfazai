@@ -8,6 +8,7 @@ Package {
             "open", "fcntl", "ioctl", "pipe2", "ftruncate", "kill", "waitpid", "statfs", "getuid",
             "posix_spawnp", "posix_spawn_file_actions_*", "posix_spawnattr_*", "signal",
             "socket", "socketpair", "connect", "bind", "listen", "accept4", "getsockopt", "umask",
+            "getpid", "getppid", "clock_gettime", "syscall", "prctl", "signalfd", "sigprocmask", "fork", "setpgid", "dup2", "execvp", "_exit",
         ]
     }
     deps: [Dep { name: "lua", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }]

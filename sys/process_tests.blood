@@ -1,0 +1,33 @@
+namespace bfazai.sys
+
+test "a process's line is read from behind its name" {
+    let tail: str = " 0 0 0 0 0 0 0 0 0 20 0 1 0 4242 0 0"
+    assert parse_stat(7, std.bytes.of_str("7 (a) R (b)) S 3 5 5 0 -1$tail")) is .Some(p) && p == Proc { pid: 7, start: 4242, parent: 3, group: 5, name: "a) R (b)" }
+    assert parse_stat(7, std.bytes.of_str("7 (x) Z 3 5 5 0 -1$tail")) is .Some(z) && z.exiting
+    // A zombie with a thread that runs is alive.
+    assert parse_stat(7, std.bytes.of_str("7 (x) Z 3 5 5 0 -1 0 0 0 0 0 0 0 0 0 20 0 2 0 4242 0 0")) is .Some(t) && !t.exiting
+    assert parse_stat(7, std.bytes.of_str("7 (x")) is .None
+}
+
+test "a variable is found only by its whole name" {
+    let block: Vec<u8> = std.bytes.of_str("XMARK=no\0MARK=yes\0EMPTY=\0")
+    assert value_in(block, "MARK") == "yes" && value_in(block, "EMPTY") == "empty" && value_in(block, "ARK") == ""
+}
+
+test "a process that only has the pid of another is spared" {
+    provide { Sys } {
+        let c: Child = spawn(Spawn { argv: ["/bin/sleep", "20"], env: [], cwd: "/", capture: false })?
+        let seen: Look = look(c.pid)
+        assert seen is .Found(p) && p.parent == my_pid() && p.group == c.pid && p.start <= boot_now()
+        if seen is .Found(q) {
+            let before: Proc = q.clone()
+            before.start -= 1
+            assert end_process(before, true) == ""
+            let none: Vec<PollFd> = []
+            let _ = wait(mut none, 100)
+            assert c.try_wait() == .Running
+            assert end_process(q, true) == ""
+            assert wait_exit(c) == .Signal(9)
+        }
+    }
+}

@@ -1,0 +1,117 @@
+namespace bfazai.keeper
+
+/// Starts `script` below a keeper.
+fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", script.clone()], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=m1"], cwd: "/" })?
+}
+
+/// What the keeper says in the end, within ten seconds, and the command's output.
+fn outcome(mut k: Kept) -> (State, str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let end: u64 = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < end {
+        let _ = bfazai.sys.read_some(k.child.stdout, mut out, 4096)
+        let s: State = k.look(std.sys.Clock.now())
+        if !(s is .Running) {
+            let _ = bfazai.sys.read_some(k.child.stdout, mut out, 4096)
+            k.child.close_pipes()
+            return (s, std.text.from_utf8_lossy(out.view_of()))
+        }
+        let _ = bfazai.sys.wait_one(k.ready_fd(), bfazai.sys.POLLIN, 5)
+    }
+    (.Running, "")
+}
+
+fn report(s: State) -> Report {
+    match s {
+        .Over(r) => r.clone(),
+        .Lost => Report { error: "lost" },
+        .Running => Report { error: "still running" },
+    }
+}
+
+fn alive(pid: str) -> bool needs { bfazai.sys.Sys } {
+    let n: u64 = std.num.parse_u64(pid.trim()) catch { _ => return false }
+    bfazai.sys.look(n.to_i32()) is .Found(p) && !p.exiting
+}
+
+/// Starts a process every way that gets away from a group, a parent or the environment. Each prints
+/// its pid once it runs.
+const ESCAPES: str = """
+sh -c 'echo $$$$; exec sleep 60' &
+setsid sh -c 'echo $$$$; exec sleep 60' &
+(setsid sh -c 'echo $$$$; exec sleep 60' &)
+(env -i /usr/bin/setsid /bin/sh -c 'echo $$$$; exec /usr/bin/sleep 60' &)
+(env -i /usr/bin/setsid /bin/sh -c '(/usr/bin/setsid /bin/sh -c "echo \\$$\\$$; exec /usr/bin/sleep 60" &)' &)
+sleep 0.4
+"""
+
+test "a command under a keeper answers with its code and output" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let k: Kept = keeping("echo \"$$BFAZAI_COMMAND\"; exit 3")?
+        let (s, out) = outcome(mut k)
+        let r: Report = report(s)
+        assert out == "m1\n"
+        assert r.error == "" && r.code == 3 && !r.stopped && r.ended.is_empty() && r.left.is_empty()
+        let killed: Kept = keeping("kill -9 $$$$")?
+        let (s2, _) = outcome(mut killed)
+        assert report(s2).code == -1 && report(s2).error == ""
+    }
+}
+
+test "whatever a command leaves running ends with it, and is named" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let k: Kept = keeping(ESCAPES)?
+        let (s, out) = outcome(mut k)
+        let r: Report = report(s)
+        let pids: Vec<str> = out.trim().split("\n")
+        assert pids.len() == 5
+        for p in pids { assert !alive(p) }
+        assert r.code == 0 && r.ended == ["sleep"] && r.left.is_empty()
+    }
+}
+
+test "stopping a command ends all of it, also what ignores the request" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let k: Kept = keeping("(setsid sh -c 'trap \"\" TERM; echo $$$$; for i in 1 2 3 4 5 6 7 8 9; do sleep 1; done' &); echo $$$$; exec sleep 60")?
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        while std.text.from_utf8_lossy(out.view_of()).split("\n").len() < 3 && bfazai.sys.wait_one(k.child.stdout, bfazai.sys.POLLIN, 5000) { let _ = bfazai.sys.read_some(k.child.stdout, mut out, 4096) }
+        let pids: Vec<str> = std.text.from_utf8_lossy(out.view_of()).trim().split("\n")
+        assert pids.len() == 2 && alive(pids[0]) && alive(pids[1])
+        k.stop(std.sys.Clock.now())
+        assert k.look(std.sys.Clock.now()) is .Running
+        let (s, _) = outcome(mut k)
+        let r: Report = report(s)
+        assert r.error == "" && r.stopped && r.left.is_empty()
+        assert !alive(pids[0]) && !alive(pids[1])
+    }
+}
+
+test "the command dies with a keeper that is killed, and bfazai is told" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let k: Kept = keeping("echo $$$$; exec sleep 60")?
+        assert bfazai.sys.wait_one(k.child.stdout, bfazai.sys.POLLIN, 5000)
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        let _ = bfazai.sys.read_some(k.child.stdout, mut out, 64)
+        let pid: str = std.text.from_utf8_lossy(out.view_of())
+        assert alive(pid) && k.child.kill_group()
+        let (s, _) = outcome(mut k)
+        assert s is .Lost
+        let end: u64 = std.sys.Clock.now() + 5_000_000_000
+        while alive(pid) && std.sys.Clock.now() < end { let _ = bfazai.sys.wait_one(-1, 0, 5) }
+        assert !alive(pid)
+    }
+}
+
+test "a program that isn't there is an error that names it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let k: Kept = start(pretend(), bfazai.sys.Spawn { argv: ["/no/such"], env: [], cwd: "/" })?
+        let (s, _) = outcome(mut k)
+        assert report(s).error == "start /no/such: no such file or directory"
+    }
+}

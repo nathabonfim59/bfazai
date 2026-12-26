@@ -1,0 +1,85 @@
+/// Ends what a command left running: asked politely first, then by force. Only processes proven to come
+/// from the command are ever given to this, and it names no system call.
+namespace bfazai.ending
+
+/// How long the end of a command's processes may take, in nanoseconds.
+@derive(Copy)
+pub struct Limits {
+    /// For what is just finishing by itself.
+    pub settle: u64 = 100_000_000
+    /// Between the request to end and the force. An editor or git finishes a write well within it.
+    pub grace: u64 = 2_000_000_000
+    /// For the force to take effect.
+    pub force: u64 = 3_000_000_000
+}
+
+pub fn Limits.total(l: Limits) -> u64 { l.settle + l.grace + l.force }
+
+@derive(Copy, Eq)
+enum Phase { Settle, Grace, Force }
+
+/// One command's end under way.
+pub struct Ending {
+    limits: Limits
+    phase: Phase = .Settle
+    until: u64
+    asked: Vec<(i32, u64)> = []
+    /// What still ran after the settling, by name.
+    pub ended: Vec<str> = []
+}
+
+/// What to do with the processes that still run.
+pub enum Act {
+    Wait
+    /// Ask these to end.
+    Ask(Vec<bfazai.sys.Proc>)
+    /// End all of them by force.
+    Force
+    /// Nothing runs any more, or `left` can't be ended.
+    Over { left: Vec<str> }
+}
+
+pub fn begin(limits: Limits, now: u64) -> Ending { Ending { limits, until: now + limits.settle } }
+
+/// Looks at what runs now. Every round asks what is new: a process may start another while it ends.
+pub fn Ending.step(mut e: Ending, running: Vec<bfazai.sys.Proc>, now: u64) -> Act {
+    if running.is_empty() { return .Over { left: [] } }
+    if e.phase == .Settle {
+        if now < e.until { return .Wait }
+        e.phase = .Grace
+        e.until = now + e.limits.grace
+        e.ended = names(running)
+    }
+    if e.phase == .Grace && now >= e.until {
+        e.phase = .Force
+        e.until = now + e.limits.force
+    }
+    if e.phase == .Force { return if now >= e.until { .Over { left: names(running) } } else { .Force } }
+    let fresh: Vec<bfazai.sys.Proc> = []
+    for p in running {
+        if e.asked.contains((p.pid, p.start)) { continue }
+        e.asked.push((p.pid, p.start))
+        fresh.push(p.clone())
+    }
+    if fresh.is_empty() { .Wait } else { .Ask(fresh) }
+}
+
+const MAX_NAMES: u64 = 8
+
+/// The distinct program names, sorted and safe to show.
+pub fn names(all: Vec<bfazai.sys.Proc>) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in all {
+        let n: str = plain(p.name)
+        if !out.contains(n) { out.push(n) }
+    }
+    out.sort()
+    out.truncate(MAX_NAMES)
+    out
+}
+
+/// Makes a name harmless: a process chooses its own.
+fn plain(name: str) -> str {
+    let out: str = bfazai.clip(bfazai.visible.command(name).replace("\u{fffd}", "").replace("\n", "").replace("\t", "").trim(), 40)
+    if out == "" { "a program without a name" } else { out }
+}

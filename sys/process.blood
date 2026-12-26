@@ -1,0 +1,230 @@
+/// What the system says of processes, for the rules in `bfazai.ending` and `bfazai.origin`. Those name
+/// no system call; Windows and macOS only need the functions here. Until then nothing is told there,
+/// which the rules take as "it could be a command's".
+namespace bfazai.sys
+
+const SO_PEERPIDFD: i32 = 77
+const PIDFD_OPEN: i64 = 434
+const PIDFD_SEND_SIGNAL: i64 = 424
+const CLOCK_BOOTTIME: i32 = 7
+const SIGTERM: i32 = 15
+const STAT_MAX: u64 = 4096
+const ENVIRON_MAX: u64 = 4194304
+
+/// One process. A pid alone could be another's by now, so `start` goes with it: when it began, in the
+/// system's own unit.
+@derive(Eq)
+pub struct Proc {
+    pub pid: i32
+    pub start: u64
+    pub parent: i32
+    pub group: i32
+    /// The program's name, never its arguments: those can hold secrets.
+    pub name: str
+    /// It runs no more code of its own.
+    pub exiting: bool = false
+}
+
+pub enum Look {
+    Found(Proc)
+    Gone
+    /// The system doesn't say.
+    Closed
+}
+
+/// The process at the other end of a connection.
+@derive(Copy)
+pub struct Peer {
+    pub pid: i32 = 0
+    /// `boot_now` after the connection was accepted. A process that began later only has the number.
+    pub accepted: u64 = 0
+    /// A handle on the process itself, -1 when the system gives none.
+    handle: i32 = -1
+}
+
+pub fn my_pid() -> i32 needs { Sys } { Sys.getpid() }
+
+/// The name this process was started with, its `argv[0]`.
+pub fn own_name() -> str needs { Sys } {
+    if std.os.target() is .Linux {
+        if read_whole("/proc/self/cmdline", ENVIRON_MAX) is .Ok(raw) { return std.text.from_utf8_lossy(raw.view_of()).split("\0")[0].clone() }
+    }
+    ""
+}
+
+/// Reads a file of the system's whole, which has no size to go by.
+fn read_whole(path: str, max: u64) -> Result<std.bytes.Bytes, i32> needs { Sys } {
+    let fd: i32 = Sys.open(cstr(path), O_RDONLY | O_CLOEXEC, 0) catch { std.os.Errno { code } => return .Err(code) }
+    defer close(fd)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    while out.len() < max {
+        let start: u64 = out.len()
+        out.resize(start + 4096, 0)
+        let n: i64 = Sys.read(fd, mut out.slice_mut(start, start + 4096)) catch { std.os.Errno { code } => return .Err(code) }
+        out.truncate(start + n.to_u64())
+        if n == 0 { break }
+    }
+    .Ok(out)
+}
+
+/// Reads /proc/<pid>/stat, see proc_pid_stat(5). The name can hold anything, parentheses too, so the
+/// fields are counted from the last one.
+fn parse_stat(pid: i32, raw: [u8]) -> Option<Proc> {
+    let from: u64 = 0
+    while from < raw.len() && raw[from] != '(' { from += 1 }
+    let to: u64 = raw.len()
+    while to > from && raw[to - 1] != ')' { to -= 1 }
+    if to <= from + 1 { return .None }
+    let f: Vec<str> = []
+    for w in std.text.from_utf8_lossy(raw[to..raw.len()]).trim().split(" ") { if w != "" { f.push(w.clone()) } }
+    if f.len() < 20 { return .None }
+    try {
+        let threads: i64 = std.num.parse_i64(f[17])?
+        .Some(Proc {
+            pid,
+            start: std.num.parse_u64(f[19])?,
+            parent: std.num.parse_i64(f[1])?.to_i32(),
+            group: std.num.parse_i64(f[2])?.to_i32(),
+            name: std.text.from_utf8_lossy(raw[from + 1..to - 1]),
+            // A zombie whose other threads still run is alive.
+            exiting: f[0] == "X" || f[0] == "Z" && threads <= 1,
+        })
+    } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+pub fn look(pid: i32) -> Look needs { Sys } {
+    if std.os.target() is .Linux {
+        return match read_whole("/proc/$pid/stat", STAT_MAX) {
+            .Ok(raw) => if parse_stat(pid, raw.view_of()) is .Some(p) { .Found(p.clone()) } else { .Closed },
+            .Err(code) => if code == 2 || code == ESRCH { .Gone } else { .Closed },
+        }
+    }
+    .Closed
+}
+
+/// The value of a variable in the environment a process started with: "" when it has none, `.None`
+/// when the system doesn't say.
+pub fn environment_of(pid: i32, name: str) -> Option<str> needs { Sys } {
+    if std.os.target() is .Linux {
+        return match read_whole("/proc/$pid/environ", ENVIRON_MAX) {
+            .Ok(raw) => .Some(value_in(raw.view_of(), name)),
+            .Err(_) => .None,
+        }
+    }
+    .None
+}
+
+/// Finds `name=` in a block of strings that end in NUL. One that is there but empty reads as "empty".
+fn value_in(block: [u8], name: str) -> str {
+    let key: Vec<u8> = std.bytes.of_str("$name=")
+    let at: u64 = 0
+    while at < block.len() {
+        let end: u64 = at
+        while end < block.len() && block[end] != 0 { end += 1 }
+        if end - at >= key.len() && std.bytes.eq(block[at..at + key.len()], key) {
+            let v: str = std.text.from_utf8_lossy(block[at + key.len()..end])
+            return if v == "" { "empty" } else { v }
+        }
+        at = end + 1
+    }
+    ""
+}
+
+/// Now, as `Proc.start` counts it.
+pub fn boot_now() -> u64 needs { Sys } {
+    if std.os.target() is .Linux {
+        let t: Vec<i64> = [0, 0]
+        let rc: i32 = Sys.clock_gettime(CLOCK_BOOTTIME, mut t.items.slice_mut(0, 2)) catch { std.os.Errno { .. } => -1 }
+        // Always hundredths of a second there.
+        if rc == 0 { return t[0].to_u64() * 100 + t[1].to_u64() / 10_000_000 }
+    }
+    std.u64.MAX
+}
+
+/// Who connected. Give it back with `Peer.done`.
+pub fn peer_of(fd: i32) -> Peer needs { Sys } {
+    let p: Peer = Peer { accepted: boot_now() }
+    if std.os.target() is .Linux {
+        let cred: Vec<u32> = [0, 0, 0]
+        let len: IntOut = IntOut { value: 12 }
+        let rc: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, mut cred.items.slice_mut(0, 3), mut len) catch { std.os.Errno { .. } => -1 }
+        if rc == 0 && len.value == 12 { p.pid = cred[0].to_i32() }
+        let one: Vec<u32> = [0]
+        let size: IntOut = IntOut { value: 4 }
+        // From Linux 6.5 on.
+        let got: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERPIDFD, mut one.items.slice_mut(0, 1), mut size) catch { std.os.Errno { .. } => -1 }
+        if got == 0 { p.handle = one[0].to_i32() }
+    }
+    p
+}
+
+/// Whether the number is still that of the process that connected, as far as the system can say.
+pub fn Peer.same(p: Peer) -> bool needs { Sys } { p.handle < 0 || signal_handle(p.handle, 0) != ESRCH }
+
+pub fn Peer.done(p: Peer) needs { Sys } { close(p.handle) }
+
+fn signal_handle(handle: i32, sig: i32) -> i32 needs { Sys } {
+    if std.os.target() is .Linux {
+        return try { let _ = Sys.syscall(PIDFD_SEND_SIGNAL, handle.to_i64(), sig.to_i64(), 0, 0)?; 0 } catch { std.os.Errno { code } => code }
+    }
+    ESRCH
+}
+
+/// Asks exactly `p` to end, or ends it by force. The handle is opened before `p` is looked at again, so
+/// it can only be `p`'s when `p` is still there afterwards. Answers why it couldn't, or "".
+pub fn end_process(p: Proc, force: bool) -> str needs { Sys } {
+    if std.os.target() is .Linux {
+        let got: i64 = Sys.syscall(PIDFD_OPEN, p.pid.to_i64(), 0, 0, 0) catch { std.os.Errno { code } => return if code == ESRCH { "" } else { errno_text(code) } }
+        let h: i32 = got.to_i32()
+        defer close(h)
+        let there: bool = look(p.pid) is .Found(now) && now.start == p.start
+        if !there { return "" }
+        let code: i32 = signal_handle(h, if force { SIGKILL } else { SIGTERM })
+        return if code == 0 || code == ESRCH { "" } else { errno_text(code) }
+    }
+    "it can't be done on this system"
+}
+
+/// The running processes below `root`, or `.None` when the system doesn't say.
+pub fn below(root: i32) -> Option<Vec<Proc>> needs { Sys, std.sys.Fs } {
+    let table: Vec<Proc> = []
+    if std.os.target() is .Linux {
+        let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return .None }
+        for e in all {
+            let pid: u64 = std.num.parse_u64(e.name) catch { _ => continue }
+            if look(pid.to_i32()) is .Found(p) { table.push(p.clone()) }
+        }
+        let out: Vec<Proc> = descendants(table, root)
+        for p in mut out { p.name = full_name(p) }
+        return .Some(out)
+    }
+    .None
+}
+
+fn descendants(table: Vec<Proc>, root: i32) -> Vec<Proc> {
+    let out: Vec<Proc> = []
+    // `seen` guards against a loop, which entries read at different moments could form.
+    let seen: Vec<i32> = [root]
+    let at: u64 = 0
+    while at < seen.len() {
+        for p in table {
+            if p.parent != seen[at] || seen.contains(p.pid) { continue }
+            seen.push(p.pid)
+            if !p.exiting { out.push(p.clone()) }
+        }
+        at += 1
+    }
+    out
+}
+
+/// Undoes the kernel's cut after 15 characters.
+fn full_name(p: Proc) -> str needs { std.sys.Fs } {
+    if p.name.len() < 15 { return p.name.clone() }
+    let exe: str = std.sys.Fs.read_link("/proc/${p.pid}/exe") catch { std.sys.IoError { .. } => p.name.clone() }
+    let parts: Vec<str> = exe.replace(" (deleted)", "").split("/")
+    let base: str = parts[parts.len() - 1].clone()
+    if base.starts_with(p.name) { base } else { p.name.clone() }
+}

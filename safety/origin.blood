@@ -1,0 +1,63 @@
+namespace bfazai.origin
+
+/// The variable that carries a command's mark. A program can take it out: it catches what forgets
+/// about bfazai, not what hides from it.
+pub const MARK: str = "BFAZAI_COMMAND"
+/// Parents looked at.
+const DEPTH: u64 = 128
+
+/// What a walk from a process up through its parents found.
+enum Kin {
+    /// It belongs to the command with this mark, which may be over.
+    Member(str)
+    /// Every parent was seen, and none is a command's.
+    Stranger
+    /// It couldn't look everywhere.
+    Unsure
+    /// The process that connected is gone.
+    Gone
+}
+
+/// Finds out whose a caller is. Do it as soon as it connected.
+pub fn Commands.trace(c: Commands, caller: bfazai.sys.Peer) -> Origin needs { bfazai.sys.Sys } {
+    let kin: Kin = c.kin(caller)
+    // What was read may be another's, when the number was used again.
+    if !caller.same() { kin = .Gone }
+    match kin {
+        .Member(mark) => Origin { ours: true, command: if c.all.any({ x => x.mark == mark }) { mark.clone() } else { "" } },
+        .Stranger => Origin {},
+        .Gone => Origin { ours: true },
+        // While a command runs it counts as the command's.
+        .Unsure => if c.all.is_empty() { Origin {} } else { Origin { ours: true, command: c.all[c.all.len() - 1].mark.clone() } },
+    }
+}
+
+fn Commands.kin(c: Commands, caller: bfazai.sys.Peer) -> Kin needs { bfazai.sys.Sys } {
+    if caller.pid <= 0 { return .Unsure }
+    let me: i32 = bfazai.sys.my_pid()
+    let p: bfazai.sys.Proc = match bfazai.sys.look(caller.pid) {
+        .Found(x) => x.clone(),
+        .Gone => return .Gone,
+        .Closed => return .Unsure,
+    }
+    if p.exiting || p.start > caller.accepted { return .Gone }
+    let sure: bool = true
+    for _ in 0..DEPTH {
+        // Everything between was seen, as for the agent and its tools.
+        if p.pid == me { return .Stranger }
+        for x in c.all { if x.pid > 0 && (p.pid == x.pid || p.group == x.pid) { return .Member(x.mark.clone()) } }
+        match bfazai.sys.environment_of(p.pid, MARK) {
+            .Some(mark) => if mark != "" { return .Member(mark.clone()) },
+            // A parent's may well be closed to us: a login shell's is root's.
+            .None => if p.pid == caller.pid { sure = false },
+        }
+        if p.parent <= 1 { return if sure { .Stranger } else { .Unsure } }
+        if bfazai.sys.look(p.parent) is .Found(up) && up.start <= p.start {
+            p = up.clone()
+            continue
+        }
+        // The parent exited meanwhile, and its number may be another's. The process has a new one then.
+        if bfazai.sys.look(p.pid) is .Found(again) && again.start == p.start && again.parent != p.parent { p = again.clone() } else { return .Unsure }
+    }
+    .Unsure
+}

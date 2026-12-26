@@ -120,6 +120,19 @@ pub shareable extern service Sys {
     fn attrs_sigmask(mut a: Attrs, mask: Mask) -> i32 = "posix_spawnattr_setsigmask";
     fn attrs_sigdefault(mut a: Attrs, mask: Mask) -> i32 = "posix_spawnattr_setsigdefault";
     fn signal(sig: i32, handler: u64) -> u64 = "signal";
+    fn getpid() -> i32 = "getpid";
+    fn getppid() -> i32 = "getppid";
+    @target(os: "linux") fn clock_gettime(clock: i32, @ptr mut out: [i64]) -> i32 fails { std.os.Errno } = "clock_gettime";
+    @target(os: "linux") fn syscall(n: i64, a: i64, b: i64, c: i64, d: i64) -> i64 fails { std.os.Errno } = "syscall";
+    // For a keeper.
+    @target(os: "linux") fn prctl(what: i32, a: u64, b: u64, c: u64, d: u64) -> i32 fails { std.os.Errno } = "prctl";
+    @target(os: "linux") fn signalfd(fd: i32, mask: Mask, flags: i32) -> i32 fails { std.os.Errno } = "signalfd";
+    fn sigprocmask(how: i32, mask: Mask, old: u64) -> i32 fails { std.os.Errno } = "sigprocmask";
+    fn split() -> i32 fails { std.os.Errno } = "fork";
+    fn setpgid(pid: i32, group: i32) -> i32 fails { std.os.Errno } = "setpgid";
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
+    fn execvp(@ptr path: [u8], @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execvp";
+    fn leave(code: i32) = "_exit";
 }
 
 const NUL: [u8; 1] = [0]
