@@ -61,6 +61,8 @@ pub struct Config {
     pub browser: bool = false
     /// The browser tools are turned off.
     pub no_browser: bool = false
+    /// The language the user chose, as `bfazai.config.Settings.language` has it.
+    pub language: str = ""
     /// What the plugins say about using them.
     pub guidance: str = ""
     /// The names of bfazai's tools, for an agent that does not report them.

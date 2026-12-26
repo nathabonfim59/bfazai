@@ -264,6 +264,18 @@ test "the first sentence of the answer is read in its language" {
     assert r.said[1].lang == "pt" && r.said[1].voice == "Letícia"
 }
 
+test "the chosen language picks the voice of a short answer" {
+    for (language, want) in [("pt-BR", "pt Letícia"), ("en", "en Amy"), ("", "")] {
+        let r: Rig = rig(bfazai.config.Settings { speak_replies: true, speak_engine: "system", speak_voice_pt: "Letícia", speak_voice_en: "Amy", language: language.clone() })
+        r.new_turn()
+        r.tell(.Assistant("Spotify."))
+        r.tell(over_news(false))
+        r.to(.Done)
+        r.after(2000)
+        std.test.assert_eq(language, std.text.join(r.said.map { u => "${u.lang} ${u.voice}" }, "|"), want)
+    }
+}
+
 test "a failed turn is said only with the steps" {
     for steps in [true, false] {
         let r: Rig = rig(bfazai.config.Settings { speak_steps: steps, speak_replies: true, speak_engine: "system" })

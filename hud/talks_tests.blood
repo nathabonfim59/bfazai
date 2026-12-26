@@ -112,11 +112,19 @@ test "typing in the model menu searches it" {
     assert p.menu_list() == [.Edit] && p.key(.Enter) is .Save && p.settings.model == "mine/x"
 }
 
-test "the language hint is typed" {
+test "the language of the conversation is chosen, and one written before still counts" {
     let p: Pages = Pages { tab: 1 }
-    p.body_at = 9999.0
-    let _ = press(mut p, .Language)
-    assert p.key(.Text("pt-BR")) is .Nothing && p.key(.Enter) is .Save && p.settings.language == "pt-BR" && p.settings.model == ""
+    assert p.field(LANGUAGE).at == 0 && value(p.field(LANGUAGE)) == "Automatic"
+    let picks: Vec<(u64, str)> = [(2, "pt-BR"), (1, "en"), (0, "")]
+    for (at, saved) in picks {
+        p.body_at = 9999.0
+        assert press(mut p, .Set(LANGUAGE, at)) is .Save && p.settings.language == saved && p.field(LANGUAGE).at == at
+    }
+    for (tag, name) in [("pt", "Portuguese"), ("pt_PT", "Portuguese"), ("en-US", "English"), (" ", "Automatic"), ("fr", "fr")] {
+        p.settings.language = tag.clone()
+        std.test.assert_eq(tag, value(p.field(LANGUAGE)), name)
+        assert p.field(LANGUAGE).odd == (tag == "fr")
+    }
 }
 
 test "starting at login changes the system and not the settings" {

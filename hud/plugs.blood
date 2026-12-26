@@ -380,7 +380,7 @@ fn Pages.field(p: Pages, f: u64) -> Field {
 }
 
 /// What opens the line to type a field in.
-fn typing(f: u64) -> Do { if f == LANGUAGE { .Language } else { .Plug(.Type(f)) } }
+fn typing(f: u64) -> Do { .Plug(.Type(f)) }
 
 /// Whether what is typed must not be seen.
 fn Pages.hides(p: Pages) -> bool { p.edit_of >= PLUG && p.secret(p.edit_of) is .Some(_) }

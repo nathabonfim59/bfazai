@@ -41,10 +41,11 @@ pub fn Filter.reading(f: Filter, md: str, hint: str) -> Vec<Line> {
         if !follows { parts.push(f.prose(u)) }
     }
     let usual: str = guess(std.text.join(parts, "\n"), hint)
+    let chosen: str = bfazai.config.language_in(hint)
     for part in parts {
-        let t: Tally = tally(part)
+        let t: Tally = tally(part, hint)
         if t.foreign() { continue }
-        let lang: str = if t.en > t.pt { "en" } else if t.pt > t.en { "pt" } else { usual.clone() }
+        let lang: str = if t.en > t.pt { "en" } else if t.pt > t.en { "pt" } else if chosen != "" { chosen.clone() } else { usual.clone() }
         if lang == "" { continue }
         let left: str = part.clone()
         while left != "" {
@@ -201,7 +202,9 @@ const PORTUGUESE: str = " o os um uma uns umas e é são foi foram ser está est
 /// Keep Spanish, above all, and German, French and Italian from passing for either.
 const OTHERS: str = " el la los las y es en un una unos con por lo del al está pero más aquí hecho listo he abierto usted tu ya sí muy archivo página ahora der die das ist und nicht ich le les est et je dans il di che sono "
 
-/// How many words of a text belong to English, Portuguese and other languages.
+/// How many words of a text belong to English, Portuguese and other languages. The language chosen in the
+/// settings has one more, so a single foreign word doesn't change the voice but a text in another language
+/// does.
 @derive(Copy)
 struct Tally {
     en: u64
@@ -212,7 +215,7 @@ struct Tally {
 /// Whether it is most likely neither of the two.
 fn Tally.foreign(t: Tally) -> bool { t.other > t.en && t.other > t.pt }
 
-fn tally(text: str) -> Tally {
+fn tally(text: str, hint: str) -> Tally {
     let en: u64 = 0
     let pt: u64 = 0
     let other: u64 = if text.contains("¿") || text.contains("¡") { 1 } else { 0 }
@@ -230,17 +233,19 @@ fn tally(text: str) -> Tally {
         if word.contains("ã") || word.contains("õ") || word.contains("ç") { pt += 1 } else if word.contains("ñ") { other += 1 }
         word = ""
     }
+    let lang: str = bfazai.config.language_in(hint)
+    if lang == "en" { en += 1 }
+    if lang == "pt" { pt += 1 }
     Tally { en, pt, other }
 }
 
-/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the dictation language, such as
-/// "pt-BR", and only settles a tie. "" means neither is likely: the text is then not spoken, because a
-/// voice of another language is worse than silence.
+/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the language chosen in the settings,
+/// such as "pt-BR", or "", and settles a tie too. "" means neither is likely: the text is then not
+/// spoken, because a voice of another language is worse than silence.
 pub fn guess(text: str, hint: str) -> str {
-    let t: Tally = tally(text)
+    let t: Tally = tally(text, hint)
     if t.foreign() { return "" }
     if t.en > t.pt { return "en" }
     if t.pt > t.en { return "pt" }
-    let lang: str = std.text.ascii_lower_str(hint).replace("_", "-").split("-")[0].clone()
-    if lang == "en" || lang == "pt" { lang } else { "" }
+    bfazai.config.language_in(hint)
 }
