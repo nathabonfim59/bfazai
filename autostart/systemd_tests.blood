@@ -1,0 +1,99 @@
+namespace bfazai.systemd
+
+/// A systemctl that keeps what systemd would know in files beside the units: `on`, `loaded`,
+/// `packaged` (a unit outside the user's folder), `word` (its answer over all that) and `calls`.
+const FAKE: str = r#"
+d=$1; shift
+echo "$*" >> "$d/calls"
+if [ -e "$d/down" ]; then echo "Failed to connect to bus: No such file or directory" >&2; exit 1; fi
+there=; if [ -e "$d/packaged" ] || [ -e "$d/loaded" ]; then there=1; fi
+case $1 in
+daemon-reload) rm -f "$d/loaded"; if [ -e "$d/units/bfazai.service" ]; then touch "$d/loaded"; fi ;;
+is-enabled)
+  if [ -e "$d/word" ]; then cat "$d/word"; exit 1; fi
+  if [ -z "$there" ]; then echo not-found; exit 4; fi
+  if [ -e "$d/on" ]; then echo enabled; else echo disabled; exit 1; fi ;;
+enable) if [ -z "$there" ]; then echo "Unit bfazai.service does not exist" >&2; exit 1; fi; touch "$d/on" ;;
+disable) if [ -z "$there" ]; then echo "Unit bfazai.service does not exist" >&2; exit 1; fi; rm -f "$d/on" ;;
+*) exit 9 ;;
+esac
+"#
+
+fn fake(dir: str) -> Host { Host { dir: "$dir/units", exe: "/opt/a b/bfazai", systemctl: ["sh", "-c", FAKE.clone(), "systemctl", dir.clone()] } }
+
+fn why(h: Host, on: bool) -> str needs { bfazai.sys.Sys, std.sys.Host } { try { h.set(on)?; "" } catch { bfazai.Fail { msg } => msg } }
+
+test "a packaged unit is only enabled and disabled" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("unit")?
+        let d: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.write_text("$d/packaged", "")?
+        let h: Host = fake(d)
+        assert h.state()? == bfazai.autostart.State {}
+        h.set(true)?
+        assert h.state()? == bfazai.autostart.State { on: true }
+        assert !(std.sys.Fs.exists(h.file())?)
+        h.set(false)?
+        assert !h.state()?.on
+        // It never touches the bfazai that runs now.
+        let calls: str = std.sys.Fs.read_text("$d/calls")?
+        for w in ["--now", "start", "stop"] { assert !calls.contains(w) }
+    }
+}
+
+test "without one bfazai writes its own and takes it away again" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("unit")?
+        let d: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h: Host = fake(d)
+        h.set(false)?
+        h.set(true)?
+        assert h.state()? == bfazai.autostart.State { on: true }
+        let text: str = std.sys.Fs.read_text(h.file())?
+        assert text.starts_with(MARK) && text.contains("\nExecStart=\"/opt/a b/bfazai\" daemon\n") && text.ends_with("WantedBy=graphical-session.target\n")
+        // Another copy of the program takes over the unit.
+        let moved: Host = h.clone()
+        moved.exe = "/new/bfazai"
+        assert moved.state()?.reason == .OtherCopy && moved.state()?.on
+        moved.set(true)?
+        assert moved.state()? == bfazai.autostart.State { on: true }
+        moved.set(false)?
+        assert !moved.state()?.on && std.sys.Fs.list("$d/units")?.is_empty()
+    }
+}
+
+test "the user's own unit stays as it is" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("unit")?
+        let d: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h: Host = fake(d)
+        let mine: str = "[Service]\nExecStart=/home/me/bfazai daemon\n"
+        std.sys.Fs.make_dir_all("$d/units")?
+        std.sys.write_text(h.file(), mine)?
+        // systemd hasn't read it yet.
+        assert why(h, true).contains("yourself")
+        std.sys.write_text("$d/loaded", "")?
+        assert why(h, true) == "" && h.state()?.on
+        assert why(h, false) == "" && std.sys.Fs.read_text(h.file())? == mine
+    }
+}
+
+test "what can't be changed says so" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("unit")?
+        let d: str = t.path().clone()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h: Host = fake(d)
+        std.sys.write_text("$d/word", "masked\n")?
+        assert h.state()?.reason == .Unavailable && !h.state()?.can_change()
+        std.sys.write_text("$d/down", "")?
+        assert why(h, true).contains("Failed to connect to bus")
+        assert try { let _ = h.state()?; false } catch { bfazai.Fail { .. } => true }
+        assert !(std.sys.Fs.exists(h.file())?)
+    }
+}
+
+test "a path in a unit is taken as it is" { assert quoted("/a \"b\"/$$x%\\") == "\"/a \\\"b\\\"/$$$$x%%\\\\\"" }

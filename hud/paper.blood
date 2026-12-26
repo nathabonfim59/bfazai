@@ -1,0 +1,195 @@
+/// A conversation laid out to be read: who said what, each step with what it ran and how it ended,
+/// and the words a selection covers. It knows no window; `look.blood` draws it.
+namespace bfazai.paper
+
+/// How many lines of a step's text show before the user asks for all of it.
+const SHORT: u64 = 2
+/// More than two lines ever hold; the rest needn't be measured to know that it is long.
+const SHORT_BYTES: u64 = 2000
+/// Where a step's words start, after its mark.
+pub const LEAD: f64 = 20.0
+
+@derive(Copy, Eq)
+pub enum Tone { Words, Muted, Bad, Warn, Link }
+
+/// The mark in front of a step.
+@derive(Copy, Eq)
+pub enum Mark { None, Done, Failed, Denied, Cut }
+
+/// Words in one style, one or more lines of them.
+pub struct Part {
+    pub text: bfazai.reading.Text
+    pub style: bfazai.theme.Style
+    pub tone: Tone
+    pub x: f64
+    pub y: f64
+    pub mark: Mark = .None
+    /// The line of the conversation that pressing this opens or closes.
+    pub opens: Option<u64> = .None
+    /// It starts something new, which a blank line sets apart when it is copied.
+    fresh: bool = false
+}
+
+pub fn Part.height(p: Part) -> f64 { p.text.lines.len().to_f64() * p.style.line }
+
+/// A place in the words: a part and how far into it.
+@derive(Copy, Eq)
+pub struct Spot {
+    pub part: u64
+    pub at: u64
+}
+
+pub struct Paper {
+    pub parts: Vec<Part> = []
+    pub tall: f64 = 0.0
+    /// Whether some step has more to show than it does at first.
+    pub long: bool = false
+}
+
+/// The steps that show all they have.
+pub struct Open {
+    pub all: bool = false
+    /// Those that differ from `all`.
+    others: Vec<u64> = []
+}
+
+pub fn Open.has(o: Open, i: u64) -> bool { o.all != o.others.contains(i) }
+
+pub fn Open.flip(mut o: Open, i: u64) { if o.others.contains(i) { o.others.retain { k => k != i } } else { o.others.push(i) } }
+
+pub fn Open.flip_all(mut o: Open) {
+    o.all = !o.all
+    o.others.clear()
+}
+
+struct Desk {
+    paper: Paper
+    y: f64 = 0.0
+}
+
+fn Desk.put(mut d: Desk, text: bfazai.reading.Text, style: bfazai.theme.Style, tone: Tone, x: f64) -> u64 {
+    let p: Part = Part { text: text.clone(), style, tone, x, y: d.y }
+    d.y += p.height()
+    d.paper.parts.push(p)
+    d.paper.parts.len() - 1
+}
+
+/// The start of a long text, up to where its second line ends.
+fn short(t: bfazai.paint.Type, s: str, style: bfazai.theme.Style, wide: f64) -> Option<bfazai.reading.Text> {
+    let some: str = s[0..s.floor_char_boundary(std.num.min(s.len(), SHORT_BYTES))].clone()
+    let laid: bfazai.reading.Text = bfazai.reading.lay(t, some, style, wide)
+    if laid.lines.len() <= SHORT && some.len() == s.len() { return .None }
+    .Some(bfazai.reading.lay(t, laid.head(std.num.min(SHORT, laid.lines.len())), style, wide))
+}
+
+/// "14:05", with the day when it isn't today's.
+pub fn clock(at: i64, now: i64) -> str needs { std.sys.Clock } {
+    if at == 0 { return "" }
+    try {
+        let t: std.time.DateTime = std.time.local(std.time.Timestamp { ns: at })?
+        let n: std.time.DateTime = std.time.local(std.time.Timestamp { ns: now })?
+        std.time.format_civil(t, if t.date == n.date { "%H:%M" } else if t.date.year == n.date.year { "%b %e, %H:%M" } else { "%b %e, %Y, %H:%M" }).replace("  ", " ")
+    } catch { std.sys.IoError { .. } => "" }
+}
+
+/// Lays out a conversation; `when` gives the time each line shows, "" for none.
+pub fn lay(t: bfazai.paint.Type, all: Vec<bfazai.config.Said>, when: Vec<str>, open: Open, wide: f64) -> Paper {
+    let d: Desk = Desk { paper: Paper {} }
+    let before: str = ""
+    for i in 0..all.len() {
+        let l: bfazai.config.Said = all[i].clone()
+        let time: str = if i < when.len() && when[i] != "" { " · ${when[i]}" } else { "" }
+        if before != "" { d.y += if l.who == "step" && before == "step" { 6.0 } else { 16.0 } }
+        let from: u64 = d.paper.parts.len()
+        let first: bool = l.who != "step" || before != "step"
+        before = l.who.clone()
+        if l.who == "step" { step(mut d, t, l, time, i, open, wide) } else {
+            let head: str = "${if l.who == "user" { "You" } else { "bfazai" }}$time"
+            let _ = d.put(bfazai.reading.lay(t, head, bfazai.theme.SPEAKER, wide), bfazai.theme.SPEAKER, .Muted, 0.0)
+            d.y += 2.0
+            let _ = d.put(bfazai.reading.lay(t, bfazai.visible.prose(l.text), bfazai.theme.BODY, wide), bfazai.theme.BODY, .Words, 0.0)
+        }
+        d.paper.parts[from].fresh = first
+    }
+    d.paper.tall = d.y
+    d.paper
+}
+
+fn step(mut d: Desk, t: bfazai.paint.Type, l: bfazai.config.Said, time: str, i: u64, open: Open, wide: f64) {
+    let (mark, end) = match l.status {
+        "ok" => (Mark.Done, "Done"),
+        "failed" => (Mark.Failed, "Failed"),
+        "denied" => (Mark.Denied, "Not allowed"),
+        // One that was still running when it was saved was cut short.
+        "running" => (Mark.Cut, "Didn't finish"),
+        _ => (Mark.Done, ""),
+    }
+    // A step that worked needs no word.
+    let after: str = if mark == .Done { time.clone() } else if end == "" { time.clone() } else { " · $end$time" }
+    let title: str = bfazai.visible.prose(l.text.replace("\n", " "))
+    let w: f64 = wide - LEAD
+    let at: u64 = d.put(bfazai.reading.lay(t, "$title$after", bfazai.theme.SMALL, w), bfazai.theme.SMALL, .Muted, LEAD)
+    d.paper.parts[at].mark = mark
+    let rest: Vec<(str, bfazai.theme.Style, Tone)> = []
+    if l.error != "" { rest.push((bfazai.visible.prose(l.error), bfazai.theme.SMALL, if mark == .Denied { .Warn } else { .Bad })) }
+    if l.detail != "" { rest.push((bfazai.visible.command(l.detail), bfazai.theme.CODE, .Words)) }
+    if l.how != "" { rest.push((bfazai.visible.prose(l.how), bfazai.theme.SMALL, .Muted)) }
+    if l.note != "" { rest.push((bfazai.view.agent_says(bfazai.visible.prose(l.note)), bfazai.theme.SMALL, .Muted)) }
+    // At first a step shows the start of what it ran, or why it failed. The rest is a press away.
+    let cut: bool = rest.len() > 1
+    for r in rest { if short(t, r.0, r.1, w) is .Some(_) { cut = true } }
+    let whole: bool = !cut || open.has(i)
+    for k in 0..rest.len() {
+        if k > 0 && !whole { break }
+        let r: (str, bfazai.theme.Style, Tone) = rest[k].clone()
+        d.y += 2.0
+        let full: bfazai.reading.Text = bfazai.reading.Text {}
+        if !whole && short(t, r.0, r.1, w) is .Some(s) { full = s.clone() } else { full = bfazai.reading.lay(t, r.0, r.1, w) }
+        let _ = d.put(full, r.1, r.2, LEAD)
+    }
+    if !cut { return }
+    d.paper.long = true
+    d.y += 2.0
+    let link: u64 = d.put(bfazai.reading.lay(t, if whole { "Show less" } else { "Show more" }, bfazai.theme.SPEAKER, w), bfazai.theme.SPEAKER, .Link, LEAD)
+    d.paper.parts[link].opens = .Some(i)
+}
+
+/// The place nearest to a point.
+pub fn Paper.spot(p: Paper, t: bfazai.paint.Type, x: f64, y: f64) -> Spot {
+    if p.parts.is_empty() { return Spot { part: 0, at: 0 } }
+    let i: u64 = 0
+    while i + 1 < p.parts.len() && p.parts[i + 1].y <= y { i += 1 }
+    Spot { part: i, at: p.parts[i].text.spot(t, p.parts[i].style, x - p.parts[i].x, y - p.parts[i].y) }
+}
+
+pub fn Paper.word(p: Paper, s: Spot) -> (Spot, Spot) {
+    if s.part >= p.parts.len() { return (s, s) }
+    let w: (u64, u64) = p.parts[s.part].text.word(s.at)
+    (Spot { part: s.part, at: w.0 }, Spot { part: s.part, at: w.1 })
+}
+
+pub fn Paper.all(p: Paper) -> (Spot, Spot) {
+    let last: u64 = if p.parts.is_empty() { 0 } else { p.parts.len() - 1 }
+    (Spot { part: 0, at: 0 }, Spot { part: last, at: if p.parts.is_empty() { 0 } else { p.parts[last].text.src.len() } })
+}
+
+fn ordered(a: Spot, b: Spot) -> (Spot, Spot) { if b.part < a.part || b.part == a.part && b.at < a.at { (b, a) } else { (a, b) } }
+
+/// What of a part's text a selection covers.
+pub fn Paper.covered(p: Paper, i: u64, chosen: (Spot, Spot)) -> Option<(u64, u64)> {
+    let (a, b) = ordered(chosen.0, chosen.1)
+    if i < a.part || i > b.part || a == b { return .None }
+    .Some((if i == a.part { a.at } else { 0 }, if i == b.part { b.at } else { p.parts[i].text.src.len() }))
+}
+
+/// The selected words. What only opens a step isn't among them.
+pub fn Paper.words(p: Paper, chosen: (Spot, Spot)) -> str {
+    let out: str = ""
+    for i in 0..p.parts.len() {
+        if p.parts[i].opens is .Some(_) { continue }
+        let .Some(c) = p.covered(i, chosen) else { continue }
+        if out != "" { out.push(if p.parts[i].fresh { "\n\n" } else { "\n" }) }
+        out.push(p.parts[i].text.between(c.0, c.1))
+    }
+    out
+}

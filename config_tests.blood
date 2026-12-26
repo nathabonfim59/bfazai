@@ -54,12 +54,12 @@ test "only plain conversation names can be deleted" {
 test "a saved conversation reads back" {
     let c: bfazai.Conversation = bfazai.Conversation { id: "conv-1", started: 5, updated: 7, messages: [] }
     c.messages.push(bfazai.Message { role: .User, text: "Olá", at: 6 })
-    c.messages.push(bfazai.Message { role: .Step, text: "", at: 6, step: .Some(bfazai.Step { id: "s", tool: "click", title: "Clicking", status: .Denied }) })
+    c.messages.push(bfazai.Message { role: .Step, text: "", at: 6, step: .Some(bfazai.Step { id: "s", tool: "run", title: "Running", status: .Denied, detail: "ls\n-l", how: "Runs with sh", note: "Lists", error: "No" }) })
     let .Some(o) = old(conversation_json(c)) else {
         assert false
         return
     }
     assert o.id == "conv-1" && o.title == "Olá" && o.updated == 7
-    assert o.lines == [("user", "Olá"), ("step", "Clicking (denied)")]
+    assert o.lines == [Said { who: "user", text: "Olá", at: 6 }, Said { who: "step", text: "Running", at: 6, status: "denied", detail: "ls\n-l", how: "Runs with sh", note: "Lists", error: "No" }]
     assert old("[") is .None
 }

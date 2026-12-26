@@ -1,0 +1,27 @@
+namespace bfazai.inputgroup
+
+fn sample() -> System { System { passwd: "root:x:0:0::/root:/bin/sh\nana:x:1000:1000::/home/ana:/bin/sh", group: "wheel:x:998:ana\ninput:x:104:bob\n", status: "Name:\tx\nGroups:\t998 1000 \n", uid: 1000, pkexec: true, usermod: "/usr/sbin/usermod" } }
+
+test "where the user stands with the input group" {
+    let s: System = sample()
+    assert s.standing() == .Outside
+    s.group = "input:x:104:bob,ana\n"
+    assert s.standing() == .Waiting
+    s.status = "Groups:\t104 998 1000 \n"
+    assert s.standing() == .Inside
+    s.group = "wheel:x:998:ana\n"
+    assert s.standing() == .Unknown
+}
+
+test "only one fixed command is run, for the user bfazai runs as" {
+    let s: System = sample()
+    assert s.command() == ["/usr/bin/pkexec", "--disable-internal-agent", "/usr/sbin/usermod", "-aG", "input", "ana"]
+    s.pkexec = false
+    assert s.command().is_empty()
+    s = sample()
+    s.passwd = "-R /:x:1000:1000::/:"
+    assert s.command().is_empty() && s.standing() == .Unknown
+    s = sample()
+    s.uid = 0
+    assert s.command().is_empty()
+}

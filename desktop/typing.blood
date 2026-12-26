@@ -12,7 +12,7 @@ const SUPER: u32 = 64
 const THIRD: u32 = 128
 const MAX_KEYMAP: u64 = 4_000_000
 
-pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, BackTab, Up, Down, Left, Right, PageUp, PageDown, Home, End }
+pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, BackTab, Up, Down, Left, Right, PageUp, PageDown, Home, End, Copy, All }
 
 struct Keyboard {
     /// The symbol names on each key, by evdev code: one list for each layout, one name for each level.
@@ -258,6 +258,8 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
     if control || k.mods & (ALT | SUPER) != 0 {
         if control && name == "w" { return .EraseWord }
         if control && name == "u" { return .EraseAll }
+        if control && std.text.ascii_lower_str(name) == "c" { return .Copy }
+        if control && name == "a" { return .All }
         return .Nothing
     }
     let waiting: Option<Accent> = accent_of(k.accent)

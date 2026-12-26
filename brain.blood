@@ -929,6 +929,18 @@ pub fn Brain.status(b: Brain) -> str {
     o.end()
 }
 
+/// The conversation as it is saved, for a window that shows it while it goes on. "" when the asker,
+/// who sends back the name of what it has, has it all.
+pub fn Brain.conversation(b: Brain, known: str) -> str {
+    let name: str = "${b.talk.id}:${b.talk.messages.len()}:${b.state.busy()}"
+    if known == name { return "" }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("known", name)
+    o.flag("busy", b.state.busy())
+    o.raw("conversation", bfazai.config.conversation_json(b.talk))
+    o.end()
+}
+
 pub fn Brain.state(b: Brain) -> bfazai.State { b.state }
 
 /// Takes and keeps new settings. A running turn keeps the agent it has.

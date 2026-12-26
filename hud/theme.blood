@@ -74,6 +74,8 @@ pub struct Theme {
     pub nav_on: u32
     pub nav_hover: u32
     pub picked: u32
+    /// Behind selected words.
+    pub chosen: u32
     pub hover: u32
     pub button: u32
     pub button_hover: u32
@@ -105,7 +107,7 @@ pub struct Theme {
 
 pub fn dark() -> Theme {
     Theme {
-        ground: 0x080808, panel: 0x161616, panel_line: 0x282828, card: 0x1c1c1c, line: 0x2e2e2e,
+        ground: 0x080808, panel: 0x161616, panel_line: 0x282828, card: 0x1c1c1c, line: 0x2e2e2e, chosen: 0x2f4fc4,
         nav_on: 0x212121, nav_hover: 0x161616, picked: 0x2e2e2e, hover: 0x222222,
         button: 0x242424, button_hover: 0x2e2e2e, button_line: 0x444444,
         field: 0x161616, field_line: 0x474747, track: 0x242424, thumb: 0x161616, thumb_line: 0x505050,
@@ -118,7 +120,7 @@ pub fn dark() -> Theme {
 
 pub fn light() -> Theme {
     Theme {
-        ground: 0xfafafa, panel: 0xffffff, panel_line: 0xdbdbdb, card: 0xf8f8f8, line: 0xe5e5e5,
+        ground: 0xfafafa, panel: 0xffffff, panel_line: 0xdbdbdb, card: 0xf8f8f8, line: 0xe5e5e5, chosen: 0xc4d3ff,
         nav_on: 0xe6e6e6, nav_hover: 0xf0f0f0, picked: 0xebebeb, hover: 0xf5f5f5,
         button: 0xffffff, button_hover: 0xf2f2f2, button_line: 0xd2d2d2,
         field: 0xffffff, field_line: 0xc6c6c6, track: 0xf0f0f0, thumb: 0xffffff, thumb_line: 0xc8c8c8,

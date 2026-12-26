@@ -17,13 +17,24 @@ pub enum Do {
     Open(u64)
     Shut
     Edit
+    Language
     Check
+    /// Shows a step in full, or its start; and all of them.
+    More(u64)
+    Full
+    /// Copies what is selected, or the whole conversation.
+    Copy
+    New
+    /// Copies the keyboard shortcuts for the compositor's file.
+    Binds
+    /// Adds the user to the input group.
+    Group
     /// Something that only covers what is under it.
     Still
 }
 
 /// What the window has to carry out.
-pub enum Job { Nothing, Save, Forget(str), Check, List }
+pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group }
 
 /// Something the keyboard can reach. Tab goes from group to group, the arrows within one.
 @derive(Copy)
@@ -43,8 +54,41 @@ pub struct Pages {
     pub current: str = ""
     sure: bool = false
     pub settings: bfazai.config.Settings = bfazai.config.Settings {}
-    /// The model name while it is being typed.
+    /// What is being typed, and the setting it is for.
     pub edit: Option<str> = .None
+    edit_of: u64 = MODEL
+    /// What was typed to find a model in the open menu.
+    find: str = ""
+    /// The daemon answers, and works on the current conversation.
+    pub up: bool = false
+    pub busy: bool = false
+    /// The conversation that is read, laid out, and what it was laid out for.
+    paper: bfazai.paper.Paper = bfazai.paper.Paper {}
+    paper_of: str = ""
+    paper_x: f64 = 0.0
+    paper_y: f64 = 0.0
+    /// When each line of it was said, and for which conversation that is.
+    times: Vec<str> = []
+    times_of: str = ""
+    opened: bfazai.paper.Open = bfazai.paper.Open {}
+    /// Counts what was opened and closed.
+    turned: u64 = 0
+    chosen: Option<(bfazai.paper.Spot, bfazai.paper.Spot)> = .None
+    /// The button is down and the pointer selects.
+    holding: bool = false
+    /// What was just copied, for a moment.
+    pub copied: Option<Do> = .None
+    /// What happens at the next login, `.None` until it is known, and why the last change failed.
+    pub startup: Option<bfazai.autostart.State> = .None
+    pub startup_bad: str = ""
+    pub starting: bool = false
+    /// The window runs under sway, whose shortcuts are written another way than niri's.
+    pub sway: bool = false
+    /// Where the user stands with the input group, the command that adds them, and how that went.
+    pub group: bfazai.inputgroup.Standing = .Unknown
+    pub group_command: str = ""
+    pub group_note: str = ""
+    pub adding: bool = false
     /// What the last change led to.
     pub note: str = ""
     pub bad: bool = false
@@ -98,6 +142,11 @@ const AGENT_NAMES: [str; 3] = ["Claude", "Codex", "OpenCode"]
 /// The settings by the number `Do` knows them by.
 const MODEL: u64 = 1
 const APPROVALS: u64 = 3
+const LANGUAGE: u64 = 9
+/// Not a setting of bfazai's: the system keeps it.
+const STARTUP: u64 = 10
+/// From how many options on a menu shows where to search.
+const MANY: u64 = 8
 
 struct Field {
     title: str
@@ -112,6 +161,12 @@ struct Field {
     flag: bool = false
     /// Always a menu, however few options there are.
     menu: bool = false
+    /// Typed, not chosen; `other` is the value and this what an empty one means.
+    empty: str = ""
+    /// It can't be changed now, and shows this.
+    fixed: str = ""
+    /// Something about it is odd.
+    odd: bool = false
 }
 
 fn index(all: Vec<str>, s: str) -> u64 { all.find_index({ x => x == s }) ?? all.len() }
@@ -167,14 +222,28 @@ fn fields(p: Pages) -> Vec<Field> {
         Field { title: "Show markers and annotations", hint: "Mark where bfazai is about to click, and draw the circles and arrows it adds", icon: bfazai.icons.POINTER, options: ["On", "Off"], at: yes(s.show_overlay), flag: true },
         Field { title: "Capsule position", hint: "The edge of the screen the capsule appears on", icon: bfazai.icons.EDGE, options: ["Top", "Bottom"], at: if s.hud_edge == "bottom" { 1 } else { 0 } },
         Field { title: "Theme", hint: "How this window looks. The capsule is always dark", icon: bfazai.icons.THEME, options: ["System", "Light", "Dark"], at: index(THEMES.to_vec(), s.theme) },
+        Field { title: "Language hint", hint: "Passed to Hex, like pt-BR. Leave it empty to use Hex's setting", icon: bfazai.icons.LANGUAGE, options: [], at: 0, other: s.language, empty: "Hex's setting" },
+        p.startup_field(),
     ]
+}
+
+fn Pages.startup_field(p: Pages) -> Field {
+    let s: bfazai.autostart.State = p.startup ?? bfazai.autostart.State {}
+    let f: Field = Field { title: "Start bfazai when I log in", hint: "This changes at once, for the next login", icon: bfazai.icons.POWER, options: ["On", "Off"], at: yes(s.on), flag: true }
+    let note: str = if p.startup_bad != "" { "That didn't work: ${p.startup_bad}" } else { s.note() }
+    if note != "" {
+        f.hint = note
+        f.odd = true
+    }
+    if p.startup is .None { f.fixed = if p.startup_bad == "" { "…" } else { "Unknown" } } else if !s.can_change() { f.fixed = if s.on { "On" } else { "Off" } }
+    f
 }
 
 /// Whether the window is light: as chosen, else as the desktop is.
 pub fn Pages.is_light(p: Pages) -> bool { if p.settings.theme == "" { p.light } else { p.settings.theme == "light" } }
 
 /// The headings of the settings page and the fields under each.
-const GROUPS: [(str, u64, u64); 3] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 9)]
+const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 10), ("Start at login", 10, 11)]
 
 fn Pages.set(mut p: Pages, field: u64, at: u64) {
     let models: Vec<str> = p.choices()
@@ -219,11 +288,12 @@ fn briefly(ns: i64) -> str {
 // ---- what the user does ----
 
 /// Opens a page; it may need something fetched.
-fn Pages.go(mut p: Pages, tab: u64) -> Job {
+pub fn Pages.go(mut p: Pages, tab: u64) -> Job {
     p.tab = tab
     p.sure = false
     p.edit = .None
     p.menu = .None
+    p.holding = false
     p.note = ""
     p.bad = false
     p.reading = false
@@ -232,8 +302,17 @@ fn Pages.go(mut p: Pages, tab: u64) -> Job {
     if tab == 1 { .List } else { .Nothing }
 }
 
+/// Another conversation is read: nothing in it is selected or opened yet.
+fn Pages.afresh(mut p: Pages) {
+    p.chosen = .None
+    p.holding = false
+    p.opened = bfazai.paper.Open {}
+    p.body_at = 0.0
+}
+
 fn Pages.pick(mut p: Pages, i: u64) {
     if i >= p.olds.len() { return }
+    if i != p.picked { p.afresh() }
     p.picked = i
     p.sure = false
     p.note = ""
@@ -295,6 +374,16 @@ fn Pages.act(mut p: Pages, what: Do) -> Job {
         },
         .Set(field, i) => {
             p.edit = .None
+            if field == STARTUP {
+                if p.starting || p.startup is .None { return .Nothing }
+                p.starting = true
+                p.startup_bad = ""
+                // It shows what it will be; the system's answer follows.
+                let s: bfazai.autostart.State = p.startup.clone() ?? bfazai.autostart.State {}
+                s.on = i == 0
+                p.startup = .Some(s)
+                return .Startup(i == 0)
+            }
             if menu is .Some(m) { p.focus = .Some(.Open(m)) }
             p.set(field, i)
             return .Save
@@ -303,34 +392,109 @@ fn Pages.act(mut p: Pages, what: Do) -> Job {
             p.edit = .None
             p.menu = .Some(field)
             let f: Field = fields(p)[field].clone()
+            p.find = ""
             p.menu_on = if f.at < f.options.len() { f.at } else { 0 }
             p.menu_at = 0.0
             p.menu_fresh = true
         },
-        .Edit => p.edit = .Some(p.settings.model.clone()),
+        .Edit => {
+            if p.find != "" {
+                p.settings.model = p.find.clone()
+                p.focus = .Some(.Open(MODEL))
+                return .Save
+            }
+            p.edit_of = MODEL
+            p.edit = .Some(p.settings.model.clone())
+        },
+        .Language => {
+            p.edit_of = LANGUAGE
+            p.edit = .Some(p.settings.language.clone())
+        },
+        .More(i) => {
+            p.opened.flip(i)
+            p.turn()
+        },
+        .Full => {
+            p.opened.flip_all()
+            p.turn()
+        },
+        .Copy => {
+            p.copied = .Some(.Copy)
+            return .Copy(p.words())
+        },
+        .Binds => {
+            p.copied = .Some(.Binds)
+            return .Copy(if p.sway { SWAY_BINDS } else { NIRI_BINDS })
+        },
+        .New => return .New,
+        .Group => if !p.adding && !p.busy && p.group == .Outside {
+            p.adding = true
+            p.group_note = ""
+            return .Group
+        },
         .Check => return .Check,
         _ => {},
     }
     .Nothing
 }
 
-/// How many rows the open menu has: its options, and one to type a model's name.
-fn Pages.menu_rows(p: Pages) -> u64 {
-    let .Some(m) = p.menu else { return 0 }
-    fields(p)[m].options.len() + if m == MODEL { 1 } else { 0 }
+fn Pages.turn(mut p: Pages) {
+    p.turned += 1
+    p.chosen = .None
+}
+
+/// The selected words, or the whole conversation with every step in full.
+fn Pages.words(p: Pages) -> str {
+    if p.chosen is .Some(c) && c.0 != c.1 { return p.paper.words(c) }
+    if p.picked >= p.olds.len() { return "" }
+    let all: bfazai.paper.Paper = bfazai.paper.lay(bfazai.paint.letters(.None), p.olds[p.picked].lines, p.times, bfazai.paper.Open { all: true }, 1000.0)
+    all.words(all.all())
+}
+
+/// Whether an option of the menu has all the words that were typed.
+fn found(name: str, find: str) -> bool {
+    let low: str = std.text.ascii_lower_str(name)
+    for w in std.text.ascii_lower_str(find).split(" ") { if !low.contains(w) { return false } }
+    true
+}
+
+/// The rows of the open menu: the options that were searched for, and for models one to type a name.
+fn Pages.menu_list(p: Pages) -> Vec<Do> {
+    let .Some(m) = p.menu else { return [] }
+    let out: Vec<Do> = []
+    let all: Vec<str> = fields(p)[m].options.clone()
+    for i in 0..all.len() { if found(all[i], p.find) { out.push(.Set(m, i)) } }
+    if m == MODEL { out.push(.Edit) }
+    out
+}
+
+/// How much of the menu the line to search in takes.
+fn Pages.search_h(p: Pages) -> f64 {
+    let .Some(m) = p.menu else { return 0.0 }
+    if m == MODEL && (p.find != "" || fields(p)[m].options.len() > MANY) { bfazai.theme.MENU_ROW + 4.0 } else { 0.0 }
 }
 
 /// Scrolls the menu to the option the keyboard is on.
 fn Pages.menu_follow(mut p: Pages) {
     let row: f64 = bfazai.theme.MENU_ROW
     let top: f64 = p.menu_on.to_f64() * row
-    let seen: f64 = (p.menu_box.h - 8.0).max(row)
+    let seen: f64 = (p.menu_box.h - 8.0 - p.search_h()).max(row)
     p.menu_at = std.f64.clamp(p.menu_at, (top + row - seen).max(0.0), top)
 }
 
 fn Pages.menu_key(mut p: Pages, k: bfazai.typing.Key) -> Job {
     let .Some(m) = p.menu else { return .Nothing }
-    let last: u64 = p.menu_rows() - 1
+    let rows: Vec<Do> = p.menu_list()
+    let last: u64 = if rows.is_empty() { 0 } else { rows.len() - 1 }
+    if m == MODEL && !(k is .Text(" ")) {
+        let s: str = p.find.clone()
+        if bfazai.typing.edit(mut s, k, 100) {
+            p.find = s
+            p.menu_on = 0
+            p.menu_at = 0.0
+            return .Nothing
+        }
+    }
     match k {
         .Up => if p.menu_on > 0 { p.menu_on -= 1 },
         .Down => p.menu_on = std.num.min(p.menu_on + 1, last),
@@ -338,9 +502,9 @@ fn Pages.menu_key(mut p: Pages, k: bfazai.typing.Key) -> Job {
         .PageDown => p.menu_on = std.num.min(p.menu_on + 8, last),
         .Home => p.menu_on = 0,
         .End => p.menu_on = last,
-        .Enter => return p.act(if m == MODEL && p.menu_on == last { .Edit } else { .Set(m, p.menu_on) }),
-        .Text(s) => if s == " " { return p.act(if m == MODEL && p.menu_on == last { .Edit } else { .Set(m, p.menu_on) }) },
-        .Escape => p.menu = .None,
+        .Enter => if p.menu_on < rows.len() { return p.act(rows[p.menu_on]) },
+        .Text(s) => if s == " " && p.menu_on < rows.len() { return p.act(rows[p.menu_on]) },
+        .Escape => if p.find != "" { p.find = "" } else { p.menu = .None },
         .Tab => p.menu = .None,
         .BackTab => p.menu = .None,
         _ => {},
@@ -354,7 +518,8 @@ pub fn Pages.again(mut p: Pages, k: bfazai.typing.Key) -> Job {
     match k {
         .Enter => .Nothing,
         .Escape => .Nothing,
-        .Text(_) => if p.edit is .Some(_) { p.key(k) } else { .Nothing },
+        .Copy => .Nothing,
+        .Text(s) => if p.edit is .Some(_) || p.menu is .Some(_) && s != " " { p.key(k) } else { .Nothing },
         _ => p.key(k),
     }
 }
@@ -364,14 +529,14 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
         let s: str = e.clone()
         match k {
             .Enter => {
-                p.settings.model = s.trim()
+                if p.edit_of == LANGUAGE { p.settings.language = s.trim() } else { p.settings.model = s.trim() }
                 p.edit = .None
-                p.focus = .Some(.Open(MODEL))
+                p.focus = .Some(if p.edit_of == LANGUAGE { .Language } else { .Open(MODEL) })
                 return .Save
             },
             .Escape => {
                 p.edit = .None
-                p.focus = .Some(.Open(MODEL))
+                p.focus = .Some(if p.edit_of == LANGUAGE { .Language } else { .Open(MODEL) })
             },
             _ => if bfazai.typing.edit(mut s, k, 200) { p.edit = .Some(s) },
         }
@@ -394,7 +559,9 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
         .PageDown => p.scroll(400.0, false),
         .Home => p.body_at = 0.0,
         .End => p.scroll(p.body_end, false),
-        .Escape => if p.sure { p.sure = false } else if p.reading { p.reading = false } else { p.ring = false },
+        .Copy => if p.tab == 0 && p.chosen is .Some(c) && c.0 != c.1 { return p.act(.Copy) },
+        .All => if p.tab == 0 && !p.paper.parts.is_empty() { p.chosen = .Some(p.paper.all()) },
+        .Escape => if p.sure { p.sure = false } else if p.chosen is .Some(_) { p.chosen = .None } else if p.reading { p.reading = false } else { p.ring = false },
         _ => {},
     }
     .Nothing
@@ -489,5 +656,94 @@ pub fn Pages.gone(mut p: Pages, id: str) {
     if p.picked > 0 && p.picked >= p.olds.len() { p.picked -= 1 }
     p.reading = false
     p.focus = .None
-    p.body_at = 0.0
+    p.afresh()
 }
+
+// ---- what is new while the window is open ----
+
+/// Puts the list in order again and stays with the conversation that is read.
+fn Pages.settle(mut p: Pages, id: str) {
+    p.olds.sort_by { a, b => b.updated.cmp(a.updated) }
+    if p.olds.find_index({ o => o.id == id }) is .Some(i) { p.picked = i } else {
+        p.picked = 0
+        p.sure = false
+        p.afresh()
+    }
+}
+
+fn Pages.picked_id(p: Pages) -> str { if p.picked < p.olds.len() { p.olds[p.picked].id.clone() } else { "" } }
+
+/// Takes a conversation as it is now, unless what is here is newer.
+fn Pages.take(mut p: Pages, o: bfazai.config.Old) {
+    if p.olds.find_index({ x => x.id == o.id }) is .Some(i) { if p.olds[i].updated <= o.updated && p.olds[i].lines.len() <= o.lines.len() { p.olds[i] = o.clone() } } else { p.olds.push(o.clone()) }
+}
+
+/// The daemon's conversation went on, or is another one now.
+pub fn Pages.live(mut p: Pages, o: bfazai.config.Old, busy: bool) {
+    let id: str = p.picked_id()
+    p.up = true
+    p.busy = busy
+    p.current = o.id.clone()
+    if !o.lines.is_empty() { p.take(o) }
+    p.settle(id)
+}
+
+/// What is on disk now: conversations that are new or went on, and the names of all that are there.
+pub fn Pages.saved(mut p: Pages, news: Vec<bfazai.config.Old>, all: Vec<str>) {
+    let id: str = p.picked_id()
+    for o in news { p.take(o) }
+    let current: str = p.current.clone()
+    p.olds.retain { o => o.id == current || all.contains("${o.id}.json") }
+    p.settle(id)
+}
+
+// ---- selecting ----
+
+fn Pages.spot(p: Pages, t: bfazai.paint.Type, at: bfazai.Point) -> bfazai.paper.Spot { p.paper.spot(t, at.x - p.paper_x, at.y - p.paper_y) }
+
+/// Whether the pointer is on the words of a conversation, and not on a button in them.
+pub fn Pages.on_words(p: Pages, at: bfazai.Point) -> bool { p.tab == 0 && p.menu is .None && !p.paper.parts.is_empty() && p.body_view.contains(at) && p.hit(at) is .None }
+
+/// The button went down on the words, for the second time in a row with `word`.
+pub fn Pages.grab(mut p: Pages, t: bfazai.paint.Type, at: bfazai.Point, word: bool) {
+    let s: bfazai.paper.Spot = p.spot(t, at)
+    p.chosen = .Some(if word { p.paper.word(s) } else { (s, s) })
+    p.holding = !word
+    p.ring = false
+}
+
+/// The pointer moved with the button down; past an edge the words move along. Answers whether
+/// anything changed.
+pub fn Pages.drag(mut p: Pages, t: bfazai.paint.Type, at: bfazai.Point) -> bool {
+    if !p.holding { return false }
+    let .Some(c) = p.chosen else { return false }
+    let v: bfazai.Rect = p.body_view
+    let over: f64 = if at.y < v.y { at.y - v.y } else { (at.y - v.y - v.h).max(0.0) }
+    let was: f64 = p.body_at
+    p.scroll(std.f64.clamp(over, -40.0, 40.0), false)
+    p.paper_y += was - p.body_at
+    p.chosen = .Some((c.0, p.spot(t, bfazai.Point { x: at.x, y: std.f64.clamp(at.y, v.y, v.y + v.h - 1.0) })))
+    true
+}
+
+pub fn Pages.drop(mut p: Pages) { p.holding = false }
+
+/// Finds out when each line of the conversation that is read was said.
+pub fn Pages.date(mut p: Pages, now: i64) needs { std.sys.Clock } {
+    if p.picked >= p.olds.len() { return }
+    let of: str = "${p.picked_id()}:${p.olds[p.picked].lines.len()}:${now / 86_400_000_000_000}"
+    if of == p.times_of { return }
+    p.times_of = of
+    p.times.clear()
+    for l in p.olds[p.picked].lines { p.times.push(bfazai.paper.clock(l.at, now)) }
+}
+
+/// The lines of packaging/niri-binds.kdl that bind a key, and the same for sway.
+const NIRI_BINDS: str = """
+Mod+Alt+Space hotkey-overlay-title="bfazai: talk" { spawn "bfazai" "ctl" "talk"; }
+Mod+Alt+Return hotkey-overlay-title="bfazai: type" { spawn "bfazai" "ctl" "type"; }
+"""
+const SWAY_BINDS: str = """
+bindsym $$mod+Mod1+space exec bfazai ctl talk
+bindsym $$mod+Mod1+Return exec bfazai ctl type
+"""

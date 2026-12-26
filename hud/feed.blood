@@ -1,0 +1,138 @@
+/// What the window hears while it is open: how the running conversation goes on, from the daemon, and
+/// what changed on disk. It asks a few times a second and never waits for the answer.
+namespace bfazai.feed
+
+const EVERY: u64 = 400_000_000
+/// How long to leave a daemon alone that isn't there.
+const AWAY: u64 = 2_000_000_000
+const MAX_ANSWER: u64 = 33554432
+
+pub struct Feed {
+    path: str
+    fd: i32 = -1
+    io: bfazai.sys.Lines
+    /// A question is on its way.
+    asked: bool = false
+    next: u64 = 0
+    /// What is known of the conversation, as the daemon named it.
+    known: str = ""
+    /// When the history and the settings last changed.
+    history_at: i64 = 0
+    settings_at: i64 = 0
+    /// When each conversation that was read had last changed.
+    read_at: Map<str, i64>
+    /// The daemon answers.
+    pub up: bool = false
+}
+
+/// What is new.
+pub enum Fresh {
+    /// The conversation the daemon is in, and whether it works on it.
+    Talk { old: bfazai.config.Old, busy: bool }
+    /// The daemon went away.
+    Gone
+    History
+    Settings
+}
+
+pub fn open(path: str) -> Feed needs { std.sys.Host } {
+    let f: Feed = Feed { path: path.clone(), io: bfazai.sys.lines(MAX_ANSWER), read_at: Map.new() }
+    f.history_at = changed(bfazai.config.history_dir())
+    f.settings_at = changed(bfazai.config.settings_path())
+    f
+}
+
+/// When something was last changed, 0 when it isn't there. A folder changes with the files in it.
+fn changed(path: str) -> i64 needs { std.sys.Host } { try { std.sys.Fs.lstat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0 } }
+
+pub fn Feed.watch(f: Feed, mut fds: Vec<bfazai.sys.PollFd>) { if f.fd >= 0 { fds.push(bfazai.sys.PollFd { fd: f.fd, events: if f.io.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) } }
+
+/// Reads the conversations that are new on disk or went on, and names all that are there.
+pub fn Feed.history(mut f: Feed, max: u64) -> (Vec<bfazai.config.Old>, Vec<str>) needs { std.sys.Host } {
+    let dir: str = bfazai.config.history_dir()
+    let files: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    let all: Vec<(str, i64)> = []
+    for e in files { if e.kind == .File && e.name.ends_with(".json") { all.push((e.name.clone(), changed("$dir/${e.name}"))) } }
+    all.sort_by { a, b => b.1.cmp(a.1) }
+    all.truncate(max)
+    let news: Vec<bfazai.config.Old> = []
+    let names: Vec<str> = []
+    for a in all {
+        names.push(a.0.clone())
+        if f.read_at.lookup(a.0) == .Some(a.1) { continue }
+        f.read_at.insert(a.0.clone(), a.1)
+        if bfazai.config.one(a.0) is .Some(o) { news.push(o.clone()) }
+    }
+    (news, names)
+}
+
+/// When it wants to look again.
+pub fn Feed.due(f: Feed) -> u64 { f.next }
+
+/// Asks at once, after something that changes the conversation.
+pub fn Feed.hurry(mut f: Feed) { f.next = 0 }
+
+fn Feed.hang_up(mut f: Feed, now: u64) needs { bfazai.sys.Sys } {
+    bfazai.sys.close(f.fd)
+    f.fd = -1
+    f.io = bfazai.sys.lines(MAX_ANSWER)
+    f.asked = false
+    f.known = ""
+    f.next = now + AWAY
+}
+
+pub fn Feed.pump(mut f: Feed, now: u64) -> Vec<Fresh> needs { bfazai.sys.Sys, std.sys.Host } {
+    let out: Vec<Fresh> = []
+    let was: bool = f.up
+    if f.fd >= 0 {
+        f.io.fill(f.fd)
+        while f.io.next() is .Some(line) {
+            f.asked = false
+            if f.read(line) is .Some(n) { out.push(n.clone()) }
+        }
+        if f.io.ended || f.io.too_long || !f.io.flush(f.fd) {
+            f.hang_up(now)
+            f.up = false
+        }
+    }
+    if now >= f.next {
+        f.next = now + EVERY
+        let history: i64 = changed(bfazai.config.history_dir())
+        if history != f.history_at {
+            f.history_at = history
+            out.push(.History)
+        }
+        let settings: i64 = changed(bfazai.config.settings_path())
+        if settings != f.settings_at {
+            f.settings_at = settings
+            out.push(.Settings)
+        }
+        if f.fd < 0 {
+            f.fd = bfazai.sys.unix_connect(f.path) catch { bfazai.sys.SysError { .. } => -1 }
+            f.up = f.fd >= 0
+            if !f.up { f.next = now + AWAY }
+        }
+        if f.fd >= 0 && !f.asked {
+            f.asked = true
+            f.io.put("{\"id\":1,\"method\":\"ctl.conversation\",\"params\":{\"Known\":${std.json.encode(f.known)}}}")
+            let _ = f.io.flush(f.fd)
+        }
+    }
+    if was && !f.up { out.push(.Gone) }
+    out
+}
+
+fn Feed.read(mut f: Feed, line: Vec<u8>) -> Option<Fresh> {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return .None }
+    let .Some(r) = v.get_view("result") else { return .None }
+    let .Some(c) = r.get_view("conversation") else { return .None }
+    let .Some(k) = r.get_view("known") else { return .None }
+    f.known = k.as_str() ?? ""
+    let busy: bool = if r.get_view("busy") is .Some(b) { b.as_bool() ?? false } else { false }
+    .Some(.Talk { old: bfazai.config.read_old(c), busy })
+}
+
+pub fn Feed.close(mut f: Feed) needs { bfazai.sys.Sys } {
+    bfazai.sys.close(f.fd)
+    f.fd = -1
+}
