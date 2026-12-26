@@ -42,6 +42,8 @@ struct Pane {
     /// Its place in desktop coordinates; the capsule's is only its size.
     at: bfazai.Rect
     scale: f64
+    /// How large it is drawn: Windows counts places in pixels, whatever size a monitor shows things in.
+    size: f64 = 1.0
     ready: bool = false
     dirty: bool = true
     /// Nothing for a pulse.
@@ -674,22 +676,35 @@ fn Hud.place(mut h: Hud, at: bfazai.Rect, near: bfazai.Point) -> Option<Pane> {
 
 // ---- what bfazai asks for ----
 
+/// How large things are drawn at a place, on Windows.
+fn size_at(p: bfazai.Point) -> f64 needs { bfazai.sys.Sys } {
+    if !std.os.windows() { return 1.0 }
+    bfazai.sys.room_at(bfazai.sys.Box { x: p.x.floor().to_i32(), y: p.y.floor().to_i32(), w: 1, h: 1 }).dpi.to_f64() / 96.0
+}
+
 /// A ring where a click is about to land.
-pub fn Hud.pulse(mut h: Hud, at: bfazai.Point) {
-    let r: f64 = RING + 4.0
-    if h.place(bfazai.Rect { x: (at.x - r).floor(), y: (at.y - r).floor(), w: 2.0 * r, h: 2.0 * r }, at) is .Some(p) { h.panes.push(p.clone()) }
+pub fn Hud.pulse(mut h: Hud, at: bfazai.Point) needs { bfazai.sys.Sys } {
+    let size: f64 = size_at(at)
+    let r: f64 = ((RING + 4.0) * size).ceil()
+    if h.place(bfazai.Rect { x: (at.x - r).floor(), y: (at.y - r).floor(), w: 2.0 * r, h: 2.0 * r }, at) is .Some(p) {
+        let ring: Pane = p.clone()
+        ring.size = size
+        h.panes.push(ring)
+    }
 }
 
 /// Draws a pointer to something; its id, or `.None` when nothing can be drawn there.
-pub fn Hud.annotate(mut h: Hud, a: Annotation) -> Option<str> {
+pub fn Hud.annotate(mut h: Hud, a: Annotation) -> Option<str> needs { bfazai.sys.Sys } {
     let near: bfazai.Point = if a.kind == "arrow" || a.kind == "label" { a.from } else { bfazai.Point { x: a.rect.x + a.rect.w / 2.0, y: a.rect.y + a.rect.h / 2.0 } }
     let .Some(i) = h.output_at(near) else { return .None }
     let screen: bfazai.Rect = h.outputs[i].rect
+    let size: f64 = size_at(near)
+    let room: f64 = ROOM * size
     let at: bfazai.Rect = match a.kind {
         "highlight" => screen,
-        "arrow" => around(a.from, a.to),
-        "label" => bfazai.Rect { x: a.from.x, y: a.from.y, w: (h.letters.width(a.text, bfazai.theme.TITLE) + 24.0).ceil(), h: 32.0 },
-        _ => bfazai.Rect { x: a.rect.x - ROOM, y: a.rect.y - ROOM, w: a.rect.w + 2.0 * ROOM, h: a.rect.h + 2.0 * ROOM },
+        "arrow" => around(a.from, a.to, room),
+        "label" => bfazai.Rect { x: a.from.x, y: a.from.y, w: h.letters.width(a.text, letters_at(size)) + 24.0 * size, h: 32.0 * size },
+        _ => bfazai.Rect { x: a.rect.x - room, y: a.rect.y - room, w: a.rect.w + 2.0 * room, h: a.rect.h + 2.0 * room },
     }
     at = bfazai.Rect { x: at.x.floor(), y: at.y.floor(), w: at.w.ceil().max(1.0), h: at.h.ceil().max(1.0) }
     let .Some(p) = h.place(at, near) else { return .None }
@@ -698,13 +713,14 @@ pub fn Hud.annotate(mut h: Hud, a: Annotation) -> Option<str> {
     let note: Annotation = a.clone()
     note.id = id.clone()
     let pane: Pane = p.clone()
+    pane.size = size
     pane.note = .Some(note)
     h.panes.push(pane)
     .Some(id)
 }
 
-fn around(a: bfazai.Point, b: bfazai.Point) -> bfazai.Rect {
-    bfazai.Rect { x: a.x.min(b.x) - ROOM, y: a.y.min(b.y) - ROOM, w: (a.x - b.x).abs() + 2.0 * ROOM, h: (a.y - b.y).abs() + 2.0 * ROOM }
+fn around(a: bfazai.Point, b: bfazai.Point, room: f64) -> bfazai.Rect {
+    bfazai.Rect { x: a.x.min(b.x) - room, y: a.y.min(b.y) - room, w: (a.x - b.x).abs() + 2.0 * room, h: (a.y - b.y).abs() + 2.0 * room }
 }
 
 /// Removes one annotation, or all of them for "".
@@ -996,6 +1012,7 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } f
         if !h.panes[i].ready { continue }
         let at: bfazai.Rect = h.panes[i].at
         let scale: f64 = h.panes[i].scale
+        let k: f64 = h.panes[i].size
         if h.panes[i].note is .Some(n) {
             if n.until != 0 && now >= n.until {
                 discard(mut h.conn, h.panes[i])
@@ -1004,10 +1021,10 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } f
             }
             if !h.panes[i].dirty { continue }
             let c: bfazai.paint.Canvas = bfazai.paint.canvas(at.w, at.h, scale)
-            draw_note(n, at, mut c, mut h.letters)
+            draw_note(n, at, k, mut c, mut h.letters)
             if h.letters.learn() {
                 c = bfazai.paint.canvas(at.w, at.h, scale)
-                draw_note(n, at, mut c, mut h.letters)
+                draw_note(n, at, k, mut c, mut h.letters)
             }
             h.panes[i].dirty = false
             h.present(h.panes[i].surface, c)?
@@ -1021,15 +1038,21 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } f
             continue
         }
         let c: bfazai.paint.Canvas = bfazai.paint.canvas(at.w, at.h, scale)
-        let r: f64 = 3.0 + (RING - 3.0) * (1.0 - (1.0 - t) * (1.0 - t))
+        let r: f64 = (3.0 + (RING - 3.0) * (1.0 - (1.0 - t) * (1.0 - t))) * k
         let color: bfazai.paint.Color = bfazai.paint.faint(bfazai.theme.ACTING, 1.0 - t * t)
-        c.ellipse(bfazai.Rect { x: at.w / 2.0 - r, y: at.h / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, 3.0, color)
+        c.ellipse(bfazai.Rect { x: at.w / 2.0 - r, y: at.h / 2.0 - r, w: 2.0 * r, h: 2.0 * r }, 3.0 * k, color)
         h.present(h.panes[i].surface, c)?
     }
     h.panes.retain { p => p.layer != 0 }
 }
 
-fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type) {
+fn letters_at(k: f64) -> bfazai.theme.Style {
+    let s: bfazai.theme.Style = bfazai.theme.TITLE
+    s.size = s.size * k
+    s
+}
+
+fn draw_note(n: Annotation, at: bfazai.Rect, k: f64, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type) {
     let color: bfazai.paint.Color = bfazai.paint.rgb(match n.color {
         "warn" => bfazai.theme.WAITING,
         "ok" => bfazai.theme.DONE,
@@ -1037,8 +1060,8 @@ fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: 
     })
     let r: bfazai.Rect = bfazai.Rect { x: n.rect.x - at.x, y: n.rect.y - at.y, w: n.rect.w, h: n.rect.h }
     match n.kind {
-        "circle" => c.ellipse(bfazai.Rect { x: r.x - 6.0, y: r.y - 6.0, w: r.w + 12.0, h: r.h + 12.0 }, 3.0, color),
-        "rect" => c.outline(bfazai.Rect { x: r.x - 4.0, y: r.y - 4.0, w: r.w + 8.0, h: r.h + 8.0 }, bfazai.theme.CARD_R, 3.0, color),
+        "circle" => c.ellipse(bfazai.Rect { x: r.x - 6.0 * k, y: r.y - 6.0 * k, w: r.w + 12.0 * k, h: r.h + 12.0 * k }, 3.0 * k, color),
+        "rect" => c.outline(bfazai.Rect { x: r.x - 4.0 * k, y: r.y - 4.0 * k, w: r.w + 8.0 * k, h: r.h + 8.0 * k }, bfazai.theme.CARD_R * k, 3.0 * k, color),
         "highlight" => {
             let dim: bfazai.paint.Color = bfazai.paint.rgb(bfazai.theme.DIM)
             dim.a = bfazai.theme.DIM_ALPHA
@@ -1050,17 +1073,17 @@ fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: 
         "arrow" => {
             let a: bfazai.Point = bfazai.Point { x: n.from.x - at.x, y: n.from.y - at.y }
             let b: bfazai.Point = bfazai.Point { x: n.to.x - at.x, y: n.to.y - at.y }
-            c.line(a, b, 3.5, color)
+            c.line(a, b, 3.5 * k, color)
             let len: f64 = std.f64.hypot(b.x - a.x, b.y - a.y).max(1.0)
             let ux: f64 = (b.x - a.x) / len
             let uy: f64 = (b.y - a.y) / len
-            let back: f64 = 14.0
-            for side in [-0.6f64, 0.6] { c.line(b, bfazai.Point { x: b.x - back * (ux - side * uy), y: b.y - back * (uy + side * ux) }, 3.5, color) }
+            let back: f64 = 14.0 * k
+            for side in [-0.6f64, 0.6] { c.line(b, bfazai.Point { x: b.x - back * (ux - side * uy), y: b.y - back * (uy + side * ux) }, 3.5 * k, color) }
         },
         _ => {
-            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, bfazai.theme.CARD_R, bfazai.paint.rgb(bfazai.theme.PLATE))
-            c.outline(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, bfazai.theme.CARD_R, 1.5, color)
-            c.write(mut t, n.text, 12.0, at.h / 2.0, bfazai.theme.TITLE, bfazai.paint.rgb(bfazai.theme.HUD_TEXT))
+            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, bfazai.theme.CARD_R * k, bfazai.paint.rgb(bfazai.theme.PLATE))
+            c.outline(bfazai.Rect { x: 0.0, y: 0.0, w: at.w, h: at.h }, bfazai.theme.CARD_R * k, 1.5 * k, color)
+            c.write(mut t, n.text, 12.0 * k, at.h / 2.0, letters_at(k), bfazai.paint.rgb(bfazai.theme.HUD_TEXT))
         },
     }
 }
