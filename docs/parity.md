@@ -82,8 +82,9 @@ What was made, but not seen to work where it says:
 
 - **Linux:** the portal's file chooser, a real screen reader, two plugins' panels at once, and HTML pages with the installed package. `fazai.wake` can't know whether the screen is locked, so it goes only by when a hand was last seen.
 - **Everywhere:** reminders with the voice, over a full-screen app, with a sleep in between, with a press by a real hand, and with an agent in ttb that ends. On Linux the running app was tried in a headless sway: typing one, its panel, the buttons, opening a page by itself, and a restart.
-- **Windows:** sound, the real Hex, several monitors, Codex and OpenCode, takeover by a real hand, a click on the tray's icon by a hand, clicking and filling in the browser. After those checks the loops of our own windows, the notice of a page that hangs and how a missing copy of the settings is asked about changed, and so did what happens when a command ends its own keeper: that was only compiled for Windows.
-- **macOS:** sound by ear, `fazai-voice`, the real Hex, the real Claude, Codex and OpenCode, the bundled plugins in the running app, VoiceOver, several or finer screens, Intel, the permission questions answered by a person, and the app signed with a certificate.
+- **Linux on ARM:** the running app in a real session; the tests pass there and the package installs.
+- **Windows:** on ARM more than starting, sound, the real Hex, several monitors, Codex and OpenCode, takeover by a real hand, a click on the tray's icon by a hand, clicking and filling in the browser. After those checks the loops of our own windows, the notice of a page that hangs and how a missing copy of the settings is asked about changed, and so did what happens when a command ends its own keeper: that was only compiled for Windows.
+- **macOS:** sound by ear, `fazai-voice`, the real Hex, the real Claude, Codex and OpenCode, the bundled plugins in the running app, VoiceOver, several or finer screens, more than starting on Intel, the permission questions answered by a person, and the app signed with a certificate.
 
 ## Differences on macOS
 
@@ -94,5 +95,7 @@ What was made, but not seen to work where it says:
 
 ## How it is tested
 
-- Linux: `blood test`. Windows: a spot machine of AWS, with `scripts/windows-objects.sh`, `windows-link.ps1` and by hand.
+- Every push to `main` and every pull request: `ci.yml` runs `blood check` and `blood test` on Linux, x86-64 and arm64.
+- Every release: `release.yml` starts each package on a system of its kind and processor, Intel Macs and ARM Windows too, and asks the daemon for its state there. That shows that it starts, not that all of it works.
+- Windows: a spot machine of AWS, with `scripts/windows-objects.sh`, `windows-link.ps1` and by hand.
 - macOS: a push to the branch `mac` runs `.github/workflows/mac.yml`: one build, then the app, tools and pages groups beside the tests in two parts. Compile first on Linux: `blood build --dev --target macos-arm64 --emit ir`.

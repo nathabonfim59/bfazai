@@ -78,17 +78,17 @@ pub fn msg4(o: u64, name: str, a: u64, b: u64, c: u64, d: u64) -> u64 needs { Sy
 pub fn is_so(o: u64, name: str) -> bool needs { Sys } { msg(o, name) & 255 != 0 }
 
 pub fn real_of(o: u64, name: str) -> f64 needs { Sys } {
-    if std.os.target() is .MacOs { return Sys.oc_send_real(o, sel(name)) }
+    if std.os.target() is .MacOs { return Sys.oc_send_spot(o, sel(name)).x }
     0.0
 }
 
 pub fn msg_real(o: u64, name: str, v: f64) -> u64 needs { Sys } {
-    if std.os.target() is .MacOs { return Sys.oc_send_with_real(o, sel(name), v) }
+    if std.os.target() is .MacOs { return Sys.oc_send_with_two(o, sel(name), Spot { x: v }) }
     0
 }
 
 pub fn msg_two(o: u64, name: str, a: f64, b: f64) -> u64 needs { Sys } {
-    if std.os.target() is .MacOs { return Sys.oc_send_with_two(o, sel(name), a, b) }
+    if std.os.target() is .MacOs { return Sys.oc_send_with_two(o, sel(name), Spot { x: a, y: b }) }
     0
 }
 
@@ -234,7 +234,7 @@ fn tell_later(win: u64, what: u32, w: u64, l: u64) needs { Sys } { if std.os.tar
 
 /// An event that means nothing, to end a wait.
 fn mac_wake() needs { Sys } { if std.os.target() is .MacOs {
-    let e: u64 = Sys.oc_send_event(ns("NSEvent"), sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 15, 0.0, 0.0, 0, 0.0, 0, 0, 0, 0, 0)
+    let e: u64 = Sys.oc_send_event(ns("NSEvent"), sel("otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:"), 15, Spot {}, 0, Spot {}, 0, 0, 0, 0, 0)
     let _ = msg2(the_app(), "postEvent:atStart:", e, 1)
 } }
 

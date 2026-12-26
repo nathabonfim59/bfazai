@@ -16,6 +16,19 @@ This is fazai rewritten in [Blood](https://blood-lang.org). It uses only Blood's
 its packages and libc: the Wayland client, keymaps, PNG scaling, font rendering, MCP server and HTTP client are
 all in this repository.
 
+## Install it
+
+The [releases](https://github.com/nathabonfim59/bfazai/releases) have packages for x64 and ARM of each system:
+
+- **Linux:** `.deb`, `.rpm`, an Arch package, and an archive whose `usr` folder goes over yours. They run from
+  glibc 2.34.
+- **macOS 15 or later:** the app in a zip, `arm64` for Apple silicon and `x86_64` for Intel. Apple doesn't know its
+  developer, so the first time allow it in System Settings, Privacy & Security, Open Anyway.
+- **Windows:** a zip that runs from any folder. `bfazaiw.exe` is the daemon without a console, `bfazai.exe` is for
+  a terminal. SmartScreen doesn't know it either: More info, Run anyway.
+
+Then run `bfazai doctor`. Or build it yourself:
+
 ## Use it
 
 ```
@@ -31,8 +44,7 @@ bin/bfazai voice list    # the voices that can read aloud
 bin/bfazai help
 ```
 
-Only one bfazai runs per user. `scripts/package.sh` builds an Arch package and a plain archive into
-`dist/`, and `scripts/macos/app.sh bin/bfazai dist --zip` a macOS app. `packaging/` has a systemd user unit and
+Only one bfazai runs per user. `packaging/` has a systemd user unit and
 niri key bindings.
 
 It needs one of the agents below. On Linux it also needs a compositor with `wlr-screencopy`, virtual
@@ -175,7 +187,7 @@ dropped, the turn goes on, and the capsule says so.
 ## Not in this version
 
 - A window list on compositors without niri's or sway's socket or `wlr-foreign-toplevel`
-- Ready-made packages for Windows, and a signed app for macOS
+- An installer for Windows, and an app for macOS that Apple knows
 
 ## Work on it
 
@@ -183,6 +195,10 @@ dropped, the turn goes on, and the capsule says so.
 blood test      # never touches your desktop
 blood check && blood lint
 ```
+
+A tag like `v0.5.0` builds every package on GitHub, starts each one and makes a draft release
+(`.github/workflows/release.yml`). A push to the branch `packages` does it without a release. The version is in
+`core.blood`, `package.blood` and `extension/manifest.json`.
 
 Tests named `live:` drive a real compositor and run only when `BFAZAI_LIVE_WAYLAND` equals
 `WAYLAND_DISPLAY` and niri is not around: use a headless or nested sway, never your own session.

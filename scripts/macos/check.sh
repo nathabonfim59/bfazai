@@ -148,13 +148,15 @@ if [ -d "/Applications/Microsoft Edge.app" ]; then
     printf '<!doctype html><title>Shop</title><h1>Shop</h1><button onclick="this.textContent=\x27bought\x27">Buy</button><input placeholder=Name>' >"$work/shop.html"
     ( cd "$work" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 ) & web=$!
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --no-first-run --no-default-browser-check --load-extension="$work/ext/bfazai" http://127.0.0.1:8765/shop.html >/dev/null 2>&1 & edge=$!
-    sleep 12; plan 'browser_tabs {}
+    # Its first start can take long.
+    for i in 1 2 3 4 5 6 7 8; do sleep 6; plan 'browser_tabs {}'; "$b" ctl ask "tabs"; sleep 1; until_state done 10; grep -q 'title="Shop"' "$HOME/agent.txt" && break; done; echo "connected at look $i"
+    plan 'browser_tabs {}
 browser_snapshot {}
 browser_fill {"snapshot_id":"@snapshot@","ref":"@textbox@","text":"Olá"}
 browser_snapshot {}
 browser_click {"snapshot_id":"@snapshot@","ref":"@button@","label":"Buy"}
 browser_snapshot {}'
-    "$b" ctl ask "browser"; for i in 1 2 3; do until_state waiting 6 && "$b" ctl approve; done; until_state done 10; shot 70-browser; cat "$HOME/agent.txt"; check "it reads the page" "$(cat "$HOME/agent.txt")" "Buy"; check "and clicks in it" "$(cat "$HOME/agent.txt")" "bought"
+    "$b" ctl ask "browser"; for i in 1 2 3; do until_state waiting 6 && "$b" ctl approve; done; until_state done 10; shot 70-browser; cat "$HOME/agent.txt"; check "it reads the page" "$(cat "$HOME/agent.txt")" 'button "Buy"'; check "and clicks in it" "$(cat "$HOME/agent.txt")" "bought"
     kill $edge $web 2>/dev/null
 else echo "no Edge here"; fi
 fin
