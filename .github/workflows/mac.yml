@@ -1,0 +1,39 @@
+# Only runs for the branch `mac`, which exists to try a state of the program on a real Mac.
+name: mac
+on:
+  push: { branches: [mac] }
+permissions: { contents: read }
+concurrency: { group: mac, cancel-in-progress: true }
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Blood
+        run: |
+          set -eu
+          v=0.0.23; a=blood-$v-macos-arm64.tar.gz; b=https://github.com/anomalyco/blood/releases/download/v$v
+          mkdir -p "$RUNNER_TEMP/dl" "$HOME/blood" && cd "$RUNNER_TEMP/dl"
+          curl -fsSL "$b/$a" -o "$a"; curl -fsSL "$b/SHA256SUMS.txt" -o SHA256SUMS.txt
+          grep "  $a\$" SHA256SUMS.txt | shasum -a 256 -c -
+          tar -xzf "$a" -C "$HOME/blood"; echo "$HOME/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: blood build --dev -o bin/bfazai
+      - name: What this Mac allows
+        if: always()
+        run: bash scripts/mac-probe.sh
+      - name: The program
+        if: always()
+        run: bash scripts/mac.sh bin/bfazai pics
+      - name: Tests
+        if: always()
+        run: |
+          bad=0
+          for part in "sys safety autostart" "agent desktop speech tools" "plugin stage hud" "$(ls *_tests.blood | tr '\n' ' ')"; do
+            timeout 600 blood test $part --all-reaching || bad=1
+          done
+          exit $bad
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with: { name: pictures, path: pics, if-no-files-found: ignore }

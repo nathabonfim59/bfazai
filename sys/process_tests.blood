@@ -5,6 +5,16 @@ pub fn own_name() -> str needs { Sys } {
     if std.os.target() is .Linux {
         if read_whole("/proc/self/cmdline", ENVIRON_MAX) is .Ok(raw) { return std.text.from_utf8_lossy(raw.view_of()).split("\0")[0].clone() }
     }
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(1_048_576)
+        let len: Vec<u64> = [1_048_576]
+        if Sys.m_sysctl([1i32, 49, my_pid()], 3, mut b.slice_mut(0, 1_048_576), mut len.items.slice_mut(0, 1), 0, 0) != 0 { return "" }
+        // The number of arguments, the program's path and NULs come first.
+        let at: u64 = 4
+        while b.byte(at) != 0 { at += 1 }
+        while b.byte(at) == 0 { at += 1 }
+        return std.text.from_utf8_lossy(b.view_range(at, len[0])).split("\0")[0].clone()
+    }
     ""
 }
 

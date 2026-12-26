@@ -3,13 +3,16 @@
 namespace bfazai.sys
 
 const O_PATH: i32 = 0x200000
+/// Opens a folder only to start from it.
+const O_LOOK: i32 = if std.os.macos() { 0 } else { O_PATH }
 const O_WRONLY: i32 = 1
-const O_CREAT: i32 = 0x40
-const O_EXCL: i32 = 0x80
+const O_CREAT: i32 = if std.os.macos() { 0x200 } else { 0x40 }
+const O_EXCL: i32 = if std.os.macos() { 0x800 } else { 0x80 }
 const AT_EMPTY_PATH: i32 = 0x1000
 const AT_NOFOLLOW: i32 = 0x100
-const AT_REMOVEDIR: i32 = 0x200
+const AT_REMOVEDIR: i32 = if std.os.macos() { 0x80 } else { 0x200 }
 const AT_FDCWD: i32 = -100
+const M_CWD: i32 = -2
 const OPENAT2: i64 = 437
 /// RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH
 const BENEATH: u64 = 10
@@ -25,8 +28,8 @@ const EINVAL: i32 = 22
 fn arm() -> bool { std.os.host_arch_raw() is .Some(a) && a == .Aarch64 }
 
 /// These two differ between the architectures.
-fn o_directory() -> i32 { if arm() { 0x4000 } else { 0x10000 } }
-fn o_nofollow() -> i32 { if arm() { 0x8000 } else { 0x20000 } }
+fn o_directory() -> i32 { if std.os.macos() { M_FOLDER } else if arm() { 0x4000 } else { 0x10000 } }
+fn o_nofollow() -> i32 { if std.os.macos() { M_NOFOLLOW } else if arm() { 0x8000 } else { 0x20000 } }
 
 @derive(Copy, Eq)
 pub enum What { File, Folder, Link, Other }
@@ -59,17 +62,20 @@ fn info_at(dir: i32, path: str, flags: i32) -> Info needs { Sys } fails { SysErr
 /// What is at `path`, following links.
 pub fn at_path(path: str) -> Info needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return w_info_at(path, false)? }
+    if std.os.target() is .MacOs { return m_at(M_CWD, path, true)? }
     info_at(AT_FDCWD, path, 0)?
 }
 
 /// What is at `path` itself.
 pub fn look_link(path: str) -> Info needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return w_info_at(path, true)? }
+    if std.os.target() is .MacOs { return m_at(M_CWD, path, false)? }
     info_at(AT_FDCWD, path, AT_NOFOLLOW)?
 }
 
 pub fn look_fd(fd: i32) -> Info needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return w_info(fd)? }
+    if std.os.target() is .MacOs { return m_info(fd)? }
     info_at(fd, "", AT_EMPTY_PATH)?
 }
 
@@ -90,15 +96,17 @@ pub fn root(path: str) -> Root needs { Sys } fails { SysError } {
         w_close(fd)
         fail SysError { code: ENOTDIR, what: "open the folder" }
     }
-    Root { fd: Sys.open(cstr(path), O_PATH | o_directory() | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { code } => fail SysError { code, what: "open the folder" } } }
+    Root { fd: Sys.open(cstr(path), O_LOOK | o_directory() | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { code } => fail SysError { code, what: "open the folder" } } }
 }
 
 fn Root.at(r: Root, rel: str, flags: i32, mode: u32 = 0) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Linux {
     let how: OpenHow = OpenHow { flags: (flags | O_CLOEXEC).to_u64(), mode: mode.to_u64(), resolve: BENEATH }
     // The kernel answers EAGAIN when something was renamed under it.
     for _ in 0..8 {
         let code: i32 = try { return Sys.openat2(OPENAT2, r.fd.to_i64(), cstr(rel), how, 24)?.to_i32() } catch { std.os.Errno { code } => code }
         if code != EAGAIN && code != EINTR { fail SysError { code, what: "open" } }
+    }
     }
     fail SysError { code: EAGAIN, what: "open" }
 }
@@ -106,7 +114,7 @@ fn Root.at(r: Root, rel: str, flags: i32, mode: u32 = 0) -> i32 needs { Sys } fa
 /// Opens a regular file for reading.
 pub fn Root.read(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
     // GENERIC_READ; FILE_OPEN
-    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0x8000_0000, 7, 1, 0, false)? } else { r.at(rel, O_RDONLY | O_NONBLOCK)? }
+    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0x8000_0000, 7, 1, 0, false)? } else if std.os.target() is .MacOs { m_open_below(r.fd, rel, O_RDONLY | O_NONBLOCK, 0, true)? } else { r.at(rel, O_RDONLY | O_NONBLOCK)? }
     let what: What = try { look_fd(fd)?.what } catch { SysError { .. } => .Other }
     if what == .File { return fd }
     close(fd)
@@ -117,10 +125,12 @@ pub fn Root.read(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
 pub fn Root.create(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
     // FILE_APPEND_DATA; FILE_CREATE, FILE_NON_DIRECTORY_FILE
     if std.os.target() is .Windows { return w_at(r.fd, rel, 6, 1, 2, 0x40, false)? }
+    if std.os.target() is .MacOs { return m_open_below(r.fd, rel, O_WRONLY | O_CREAT | O_EXCL, 0o600, false)? }
     r.at(rel, O_WRONLY | O_CREAT | O_EXCL | o_nofollow(), 0o600)?
 }
 
 pub fn Root.info(r: Root, rel: str, follow: bool = true) -> Info needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs { return m_info_below(r.fd, rel, follow)? }
     let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0, 7, 1, 0, !follow)? } else { r.at(rel, if follow { O_PATH } else { O_PATH | o_nofollow() })? }
     let i: Result<Info, SysError> = try look_fd(fd)
     close(fd)
@@ -129,6 +139,7 @@ pub fn Root.info(r: Root, rel: str, follow: bool = true) -> Info needs { Sys } f
 
 pub fn Root.read_link(r: Root, rel: str) -> str needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { fail SysError { code: EINVAL, what: "read the link" } }
+    if std.os.target() is .MacOs { return m_read_link(r.fd, rel)? }
     let fd: i32 = r.at(rel, O_PATH | o_nofollow())?
     let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
     let n: i64 = Sys.readlinkat(fd, cstr(""), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { .. } => -1 }
@@ -146,7 +157,12 @@ fn split(rel: str) -> (str, str) {
 /// Runs `f` with the folder `rel` is in and its name there.
 fn Root.beside(r: Root, rel: str, f: |i32, str| -> Option<i32>) needs { Sys } fails { SysError } {
     let (dir, name) = split(rel)
-    let fd: i32 = r.at(dir, O_PATH | o_directory())?
+    let fd: i32 = -1
+    if std.os.target() is .MacOs {
+        let (open, its) = m_walk(r.fd, rel, false)?
+        fd = open
+        name = its
+    } else { fd = r.at(dir, O_PATH | o_directory())? }
     let failed: Option<i32> = f(fd, name)
     close(fd)
     if failed is .Some(code) { fail SysError { code, what: "change the folder" } }
@@ -204,9 +220,9 @@ pub fn Root.rename(r: Root, from: str, to: str) needs { Sys } fails { SysError }
 
 /// The names in the folder `rel`, sorted.
 pub fn Root.names(r: Root, rel: str) -> Vec<str> needs { Sys, std.sys.Fs } fails { SysError } {
-    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0x21, 3, 1, 1, false)? } else { r.at(rel, O_RDONLY | o_directory())? }
+    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0x21, 3, 1, 1, false)? } else if std.os.target() is .MacOs { m_open_below(r.fd, rel, O_RDONLY | M_FOLDER, 0, true)? } else { r.at(rel, O_RDONLY | o_directory())? }
     let out: Vec<str> = []
-    let got: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(if std.os.target() is .Windows { w_opened_path(fd) } else { "/proc/self/fd/$fd" })
+    let got: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(if !std.os.linux() { opened_path(fd) } else { "/proc/self/fd/$fd" })
     close(fd)
     let .Ok(list) = got else { fail SysError { code: 5, what: "list the folder" } }
     for e in list { out.push(e.name.clone()) }
@@ -271,7 +287,7 @@ pub fn copy(from: i32, to: i32) needs { Sys } fails { SysError } {
 /// Opens a file that is there for appending, or -1.
 pub fn open_append(path: str) -> i32 needs { Sys } {
     if std.os.target() is .Windows { return w_open(path, 5) }
-    Sys.open(cstr(path), O_WRONLY | 0x400 | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 }
+    Sys.open(cstr(path), O_WRONLY | if std.os.macos() { 8 } else { 0x400 } | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 }
 }
 
 /// Disks that number their files for good: ext4, btrfs, xfs, f2fs, bcachefs, tmpfs, zfs. Others, such as FAT,
@@ -287,7 +303,7 @@ pub fn lasting_id(path: str) -> str needs { Sys } {
         if at >= 0 { w_close(at) }
         return found
     }
-    let fd: i32 = Sys.open(cstr(path), O_PATH | O_CLOEXEC, 0) catch { std.os.Errno { .. } => return "" }
+    let fd: i32 = Sys.open(cstr(path), O_LOOK | O_CLOEXEC, 0) catch { std.os.Errno { .. } => return "" }
     let id: str = lasting_id_of(fd)
     close(fd)
     id
@@ -295,6 +311,7 @@ pub fn lasting_id(path: str) -> str needs { Sys } {
 
 pub fn lasting_id_of(fd: i32) -> str needs { Sys } {
     if std.os.target() is .Windows { return w_lasting_id(fd) }
+    if std.os.target() is .MacOs { return m_lasting_id(fd) }
     let st: StatFs = StatFs { words: [0; 16] }
     let rc: i32 = Sys.statfs(cstr("/proc/self/fd/$fd"), mut st) catch { std.os.Errno { .. } => return "" }
     let lasting: bool = false
@@ -312,6 +329,7 @@ pub fn lasting_id_of(fd: i32) -> str needs { Sys } {
 /// Where an open file is, by its handle; "" when the system doesn't say.
 pub fn opened_path(fd: i32) -> str needs { Sys } {
     if std.os.target() is .Windows { return w_opened_path(fd) }
+    if std.os.target() is .MacOs { return m_opened_path(fd) }
     let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
     let n: i64 = Sys.readlinkat(AT_FDCWD, cstr("/proc/self/fd/$fd"), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { .. } => return "" }
     std.text.from_utf8_lossy(b.view_range(0, n.to_u64()))
@@ -384,6 +402,7 @@ struct Flock {
 /// descriptor is closed or the process ends; -1 when somebody else has it.
 pub fn lock_file(path: str) -> i32 needs { Sys } {
     if std.os.target() is .Windows { return w_lock(path) }
+    if std.os.target() is .MacOs { return m_lock(path) }
     // O_RDWR
     let fd: i32 = Sys.open(cstr(path), 2 | O_CREAT | o_nofollow() | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => return -1 }
     // F_OFD_SETLK

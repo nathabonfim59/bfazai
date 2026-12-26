@@ -9,12 +9,12 @@ pub const POLLHUP: i16 = 16
 pub const POLLNVAL: i16 = 32
 
 const O_RDONLY: i32 = 0
-const O_NONBLOCK: i32 = 0x800
-const O_CLOEXEC: i32 = 0x80000
+const O_NONBLOCK: i32 = if std.os.macos() { 4 } else { 0x800 }
+const O_CLOEXEC: i32 = if std.os.macos() { 0x1000000 } else { 0x80000 }
 const F_SETFL: i32 = 4
 const MSG_NOSIGNAL: i32 = 0x4000
 const EINTR: i32 = 4
-const EAGAIN: i32 = 11
+const EAGAIN: i32 = if std.os.macos() { 35 } else { 11 }
 
 /// One `struct pollfd`.
 @derive(Copy)
@@ -102,27 +102,27 @@ pub shareable extern service Sys {
     fn pread(fd: i32, mut buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pread";
     fn pwrite(fd: i32, buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite";
     fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
-    fn set_lock(fd: i32, cmd: i32, l: Flock) -> i32 fails { std.os.Errno } = "fcntl";
-    fn terminal(fd: i32, what: u64, @ptr mut modes: [u32]) -> i32 fails { std.os.Errno } = "ioctl";
+    @target(os: "linux") fn set_lock(fd: i32, cmd: i32, l: Flock) -> i32 fails { std.os.Errno } = "fcntl";
+    @target(os: "linux") fn terminal(fd: i32, what: u64, @ptr mut modes: [u32]) -> i32 fails { std.os.Errno } = "ioctl";
     fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
     fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn recvmsg(fd: i32, mut msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "recvmsg";
-    fn memfd_create(@ptr name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
+    @target(os: "linux") fn memfd_create(@ptr name: [u8], flags: u32) -> i32 fails { std.os.Errno } = "memfd_create";
     fn ftruncate(fd: i32, len: i64) -> i32 fails { std.os.Errno } = "ftruncate";
-    fn pipe2(mut fds: FdPair, flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
+    @target(os: "linux") fn pipe2(mut fds: FdPair, flags: i32) -> i32 fails { std.os.Errno } = "pipe2";
     fn kill(pid: i32, sig: i32) -> i32 fails { std.os.Errno } = "kill";
     fn waitpid(pid: i32, mut status: IntOut, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
-    fn statfs(@ptr path: [u8], mut out: StatFs) -> i32 fails { std.os.Errno } = "statfs";
+    @target(os: "linux") fn statfs(@ptr path: [u8], mut out: StatFs) -> i32 fails { std.os.Errno } = "statfs";
     fn getuid() -> u32 = "getuid";
     fn socket(domain: i32, kind: i32, proto: i32) -> i32 fails { std.os.Errno } = "socket";
     fn socketpair(domain: i32, kind: i32, proto: i32, mut fds: FdPair) -> i32 fails { std.os.Errno } = "socketpair";
     fn connect(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "connect";
     fn bind(fd: i32, @ptr addr: [u8], len: u32) -> i32 fails { std.os.Errno } = "bind";
     fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen";
-    fn accept4(fd: i32, @ptr addr: Option<[u8]>, @ptr len: Option<[u32]>, flags: i32) -> i32 fails { std.os.Errno } = "accept4";
+    @target(os: "linux") fn accept4(fd: i32, @ptr addr: Option<[u8]>, @ptr len: Option<[u32]>, flags: i32) -> i32 fails { std.os.Errno } = "accept4";
     fn getsockopt(fd: i32, level: i32, name: i32, @ptr mut value: [u32], mut len: IntOut) -> i32 fails { std.os.Errno } = "getsockopt";
-    fn openat2(call: i64, dir: i64, @ptr path: [u8], how: OpenHow, size: u64) -> i64 fails { std.os.Errno } = "syscall";
-    fn statx(dir: i32, @ptr path: [u8], flags: i32, mask: u32, mut out: StatX) -> i32 fails { std.os.Errno } = "statx";
+    @target(os: "linux") fn openat2(call: i64, dir: i64, @ptr path: [u8], how: OpenHow, size: u64) -> i64 fails { std.os.Errno } = "syscall";
+    @target(os: "linux") fn statx(dir: i32, @ptr path: [u8], flags: i32, mask: u32, mut out: StatX) -> i32 fails { std.os.Errno } = "statx";
     fn readlinkat(dir: i32, @ptr path: [u8], @ptr mut buf: [u8], len: u64) -> i64 fails { std.os.Errno } = "readlinkat";
     fn mkdirat(dir: i32, @ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "mkdirat";
     fn unlinkat(dir: i32, @ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
@@ -161,6 +161,33 @@ pub shareable extern service Sys {
     fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
     fn execvp(@ptr path: [u8], @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execvp";
     fn leave(code: i32) = "_exit";
+    // macOS, see `mac`.
+    @target(os: "macos") fn m_statat(dir: i32, @ptr path: [u8], mut out: MacStat, flags: i32) -> i32 fails { std.os.Errno } = "fstatat";
+    @target(os: "macos") fn m_stat(fd: i32, mut out: MacStat) -> i32 fails { std.os.Errno } = "fstat";
+    @target(os: "macos") fn m_disk(fd: i32, mut out: MacDisk) -> i32 fails { std.os.Errno } = "fstatfs";
+    @target(os: "macos") fn m_openat(dir: i32, @ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "openat";
+    @target(os: "macos") fn m_fcntl(fd: i32, cmd: i32, ...arg: u64) -> i32 fails { std.os.Errno } = "fcntl";
+    @target(os: "macos") fn m_flock(fd: i32, how: i32) -> i32 fails { std.os.Errno } = "flock";
+    @target(os: "macos") fn m_exe(@ptr mut buf: [u8], @ptr mut len: [u32]) -> i32 = "_NSGetExecutablePath";
+    @target(os: "macos") fn m_cwd(@ptr mut buf: [u8], len: u64) -> u64 = "getcwd";
+    @target(os: "macos") fn m_pipe(mut fds: FdPair) -> i32 fails { std.os.Errno } = "pipe";
+    @target(os: "macos") fn m_accept(fd: i32, @ptr addr: Option<[u8]>, @ptr len: Option<[u32]>) -> i32 fails { std.os.Errno } = "accept";
+    @target(os: "macos") fn m_peer_user(fd: i32, @ptr mut uid: [u32], @ptr mut gid: [u32]) -> i32 fails { std.os.Errno } = "getpeereid";
+    @target(os: "macos") fn m_shm(@ptr name: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "shm_open";
+    @target(os: "macos") fn m_shm_gone(@ptr name: [u8]) -> i32 = "shm_unlink";
+    @target(os: "macos") fn m_map(at: u64, len: u64, how: i32, flags: i32, fd: i32, from: i64) -> u64 = "mmap";
+    @target(os: "macos") fn m_unmap(at: u64, len: u64) -> i32 = "munmap";
+    @target(os: "macos") fn m_copy_in(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy";
+    @target(os: "macos") fn m_copy_out(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy";
+    @target(os: "macos") fn m_clock(clock: i32, @ptr mut out: [i64]) -> i32 fails { std.os.Errno } = "clock_gettime";
+    @target(os: "macos") fn m_pid_info(pid: i32, what: i32, arg: u64, @ptr mut buf: [u8], size: i32) -> i32 fails { std.os.Errno } = "proc_pidinfo";
+    @target(os: "macos") fn m_pids(@ptr mut buf: [u8], size: i32) -> i32 = "proc_listallpids";
+    @target(os: "macos") fn m_sysctl(@ptr name: [i32], n: u32, @ptr mut old: [u8], @ptr mut len: [u64], new: u64, new_len: u64) -> i32 = "sysctl";
+    @target(os: "macos") fn m_kqueue() -> i32 fails { std.os.Errno } = "kqueue";
+    @target(os: "macos") fn m_kevent(kq: i32, @ptr changes: [u64], n: i32, @ptr mut events: [u64], most: i32, @ptr time: [i64]) -> i32 fails { std.os.Errno } = "kevent";
+    @target(os: "macos") fn m_set_env(@ptr name: [u8], @ptr value: [u8], over: i32) -> i32 = "setenv";
+    @target(os: "macos") fn m_get_modes(fd: i32, @ptr mut modes: [u64]) -> i32 fails { std.os.Errno } = "tcgetattr";
+    @target(os: "macos") fn m_put_modes(fd: i32, when: i32, @ptr modes: [u64]) -> i32 fails { std.os.Errno } = "tcsetattr";
     // Windows, see `win`.
     @target(os: "windows") fn w_std(which: u32) -> u64 = "GetStdHandle";
     @target(os: "windows") fn w_error() -> u32 = "GetLastError";
@@ -446,11 +473,7 @@ fn errno_text(code: i32) -> str {
         19 => "no such device",
         20 => "not a directory",
         32 => "broken pipe",
-        98 => "address already in use",
-        104 => "connection reset by peer",
-        110 => "timed out",
-        111 => "connection refused",
-        _ => "error $code",
+        _ => if code == if std.os.macos() { 48 } else { 98 } { "address already in use" } else if code == if std.os.macos() { 54 } else { 104 } { "connection reset by peer" } else if code == if std.os.macos() { 60 } else { 110 } { "timed out" } else if code == if std.os.macos() { 61 } else { 111 } { "connection refused" } else { "error $code" },
     }
 }
 
@@ -523,6 +546,7 @@ pub fn write_some(fd: i32, bytes: [u8]) -> Option<u64> needs { Sys } {
 /// An anonymous file of `len` zero bytes.
 pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return w_shared(len) ?? fail SysError { code: 12, what: "create shared memory" } }
+    if std.os.target() is .MacOs { return m_shared(len)? }
     let fd: i32 = Sys.memfd_create(cstr(name), 1) catch { std.os.Errno { code } => fail SysError { code, what: "create shared memory" } }
     let _ = Sys.ftruncate(fd, len.to_i64()) catch {
         std.os.Errno { code } => {
@@ -535,6 +559,7 @@ pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
 
 pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return if !w_share_in(fd, bytes, at) { fail SysError { code: 12, what: "write shared memory" } } }
+    if std.os.target() is .MacOs { return if !m_share_in(fd, bytes, at) { fail SysError { code: 12, what: "write shared memory" } } }
     let done: u64 = 0
     while done < bytes.len() {
         let n: i64 = Sys.pwrite(fd, bytes[done..bytes.len()], (at + done).to_i64()) catch { std.os.Errno { code } => fail SysError { code, what: "write shared memory" } }
@@ -545,6 +570,7 @@ pub fn pwrite_all(fd: i32, bytes: [u8], at: u64) needs { Sys } fails { SysError 
 
 pub fn pread_all(fd: i32, len: u64) -> std.bytes.Bytes needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return w_share_out(fd, len) ?? fail SysError { code: 12, what: "read shared memory" } }
+    if std.os.target() is .MacOs { return m_share_out(fd, len) ?? fail SysError { code: 12, what: "read shared memory" } }
     let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
     let done: u64 = 0
     while done < len {
@@ -560,7 +586,7 @@ fn push_word(mut b: std.bytes.Bytes, x: u64) { b.push_u64_le(x) }
 /// Sends `bytes` on a unix socket with `fds` attached to the first byte (`SCM_RIGHTS`). Answers how
 /// much went out, 0 when the socket is full.
 pub fn send_fds(sock: i32, bytes: [u8], fds: Vec<i32>) -> u64 needs { Sys } fails { SysError } {
-    if std.os.target() is .Windows { fail SysError { code: 38, what: "send" } }
+    if !std.os.linux() { fail SysError { code: 38, what: "send" } }
     let data: std.bytes.Bytes = std.bytes.Bytes.new()
     data.push_bytes(bytes)
     let data_len: u64 = data.len()
@@ -597,7 +623,7 @@ pub fn send_fds(sock: i32, bytes: [u8], fds: Vec<i32>) -> u64 needs { Sys } fail
 
 /// Like `read_some` on a unix socket, keeping the descriptors that came along in `fds`.
 pub fn recv_fds(sock: i32, mut into: std.bytes.Bytes, max: u64, mut fds: Vec<i32>) -> Got needs { Sys } {
-    if std.os.target() is .Windows { return .Closed }
+    if !std.os.linux() { return .Closed }
     let data: std.bytes.Bytes = std.bytes.Bytes.zeroed(max)
     let control: std.bytes.Bytes = std.bytes.Bytes.zeroed(256)
     let iov: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -636,7 +662,7 @@ pub fn recv_fds(sock: i32, mut into: std.bytes.Bytes, max: u64, mut fds: Vec<i32
 
 /// Whether `path` is on tmpfs or ramfs.
 pub fn in_memory(path: str) -> bool needs { Sys } {
-    if std.os.target() is .Windows { return false }
+    if !std.os.linux() { return false }
     let st: StatFs = StatFs { words: [0; 16] }
     let rc: i32 = Sys.statfs(cstr(path), mut st) catch { std.os.Errno { .. } => -1 }
     rc == 0 && (st.words[0] == 0x01021994 || st.words[0] == 0x858458f6)
@@ -652,7 +678,7 @@ pub fn open_input(path: str) -> i32 needs { Sys } {
 pub fn create_private(path: str) -> i32 needs { Sys } {
     if std.os.target() is .Windows { return w_open(path, 3) }
     // O_WRONLY | O_CREAT | O_EXCL | O_APPEND
-    Sys.open(cstr(path), 0x4c1 | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => -1 }
+    Sys.open(cstr(path), if std.os.macos() { 0xa09 | O_CLOEXEC } else { 0x4c1 | O_CLOEXEC }, 0o600) catch { std.os.Errno { .. } => -1 }
 }
 
 /// Runs a write under a private umask, so the files it makes are the user's alone. The umask is the

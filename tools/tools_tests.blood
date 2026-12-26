@@ -142,9 +142,10 @@ test "a stopped command ends behind the request" {
         let pid: i32 = j.command_pid()
         assert pid > 0 && j.command_mark().len() == 32 && alive(pid)
         let below: Vec<bfazai.sys.Proc> = []
+        let family: bfazai.sys.Family = bfazai.sys.Family {}
         while below.len() < 2 && std.sys.Clock.now() < j.until {
             let _ = bfazai.sys.wait_one(-1, 0, 5)
-            below = bfazai.sys.below(pid) ?? []
+            below = bfazai.sys.below(pid, mut family) ?? []
         }
         assert below.len() == 2
         let before: u64 = std.sys.Clock.now()

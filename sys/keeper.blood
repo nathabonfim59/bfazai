@@ -4,7 +4,7 @@ namespace bfazai.sys
 const PR_SET_PDEATHSIG: i32 = 1
 const PR_SET_CHILD_SUBREAPER: i32 = 36
 const F_SETFD: i32 = 2
-const F_DUPFD_CLOEXEC: i32 = 1030
+const F_DUPFD_CLOEXEC: i32 = if std.os.macos() { 67 } else { 1030 }
 const SIG_BLOCK: i32 = 0
 const SIG_SETMASK: i32 = 2
 const SIGHUP: i32 = 1
@@ -43,11 +43,12 @@ pub fn become_keeper() -> i32 needs { Sys } fails { SysError } {
         let _ = Sys.sigprocmask(SIG_BLOCK, m, 0) catch { std.os.Errno { code } => fail SysError { code, what: "hold back signals" } }
         return Sys.signalfd(-1, m, SFD_FLAGS) catch { std.os.Errno { code } => fail SysError { code, what: "watch for signals" } }
     }
-    fail SysError { code: 38, what: "keep a command" }
+    m_keeper()?
 }
 
 /// Reads what `become_keeper`'s descriptor has; answers whether this process was asked to end.
 pub fn asked_to_end(signals: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs { return m_asked_to_end(signals) }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
     let _ = read_some(signals, mut b, 128 * 16)
     let at: u64 = 0
@@ -99,7 +100,9 @@ pub fn start_leader(program: str, argv: Vec<str>) -> i32 needs { Sys, std.sys.En
         if n == 1 || words.text.is_empty() { fail SysError { code: said.byte(0).to_i32(), what: "start $program" } }
         return pid
     }
-    fail SysError { code: 38, what: "start $program" }
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+    m_start_leader(program, argv, env)?
 }
 
 /// Lets go of stdin, stdout and stderr, so that the command's pipes close with the command.

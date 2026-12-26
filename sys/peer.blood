@@ -4,6 +4,11 @@ namespace bfazai.sys
 pub fn listener_pid(path: str) -> i32 needs { Sys } {
     if std.os.target() is .Windows { return 0 }
     let fd: i32 = unix_connect(path) catch { SysError { .. } => return 0 }
+    if std.os.target() is .MacOs {
+        let pid: i32 = m_peer(fd).0
+        close(fd)
+        return pid
+    }
     let cred: Vec<u32> = [0, 0, 0]
     let len: IntOut = IntOut { value: 12 }
     let rc: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, mut cred.items.slice_mut(0, 3), mut len) catch { std.os.Errno { .. } => -1 }

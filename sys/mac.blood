@@ -1,0 +1,578 @@
+/// macOS' part of what Linux does with openat2, statx, pidfds, memfds and a subreaper. Everything here does
+/// nothing on other systems.
+namespace bfazai.sys
+
+const ELOOP: i32 = 62
+const PIDTBSDINFO: i32 = 3
+const M_DUP: i32 = 67
+const M_GETPATH: i32 = 50
+const M_FOLDER: i32 = 0x100000
+const M_NOFOLLOW: i32 = 0x100
+/// The filters of kqueue for a process and for a signal.
+const M_PROC: i64 = -5
+const M_SIGNAL: i64 = -6
+
+/// `struct stat`, 144 bytes on both processors.
+@derive(Copy)
+@repr(C)
+struct MacStat {
+    words: [u64; 18]
+}
+
+/// `struct statfs`, 2168 bytes.
+@derive(Copy)
+@repr(C)
+struct MacDisk {
+    words: [u64; 271]
+}
+
+fn m_info_of(s: MacStat) -> Info {
+    let mode: u32 = (s.words[0] >> 32 & 0xffff).to_u32()
+    let what: What = match mode & 0o170000 { 0o100000 => .File, 0o040000 => .Folder, 0o120000 => .Link, _ => .Other }
+    Info { what, size: s.words[12], modified: if s.words[6] >> 63 == 0 { s.words[6].to_i64() } else { 0 }, nanos: (s.words[7] & 0xffff_ffff).to_u32(), mode: mode & 0o7777, uid: (s.words[2] & 0xffff_ffff).to_u32(), gid: (s.words[2] >> 32).to_u32(), dev: s.words[0] & 0xffff_ffff, ino: s.words[1] }
+}
+
+/// What is at `path` from the open folder `dir` (or AT_FDCWD).
+fn m_at(dir: i32, path: str, follow: bool) -> Info needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs {
+        let s: MacStat = MacStat { words: [0; 18] }
+        let _ = Sys.m_statat(dir, cstr(path), mut s, if follow { 0 } else { 0x20 }) catch { std.os.Errno { code } => fail SysError { code, what: "look at the file" } }
+        return m_info_of(s)
+    }
+    fail SysError { code: EINVAL, what: "look at the file" }
+}
+
+fn m_info(fd: i32) -> Info needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs {
+        let s: MacStat = MacStat { words: [0; 18] }
+        let _ = Sys.m_stat(fd, mut s) catch { std.os.Errno { code } => fail SysError { code, what: "look at the file" } }
+        return m_info_of(s)
+    }
+    fail SysError { code: EINVAL, what: "look at the file" }
+}
+
+fn m_open(dir: i32, name: str, flags: i32, mode: u32 = 0) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs { return Sys.m_openat(dir, cstr(name), flags | O_CLOEXEC, mode) catch { std.os.Errno { code } => fail SysError { code, what: "open" } } }
+    fail SysError { code: EINVAL, what: "open" }
+}
+
+fn m_twin(fd: i32) -> i32 needs { Sys } fails { SysError } { Sys.fcntl(fd, M_DUP, 0) catch { std.os.Errno { code } => fail SysError { code, what: "open the folder" } } }
+
+fn m_link_at(dir: i32, name: str) -> str needs { Sys } fails { SysError } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
+    let n: i64 = Sys.readlinkat(dir, cstr(name), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { code } => fail SysError { code, what: "read the link" } }
+    b.truncate(n.to_u64())
+    b.to_str() catch { std.Malformed { .. } => fail SysError { code: EINVAL, what: "read the link" } }
+}
+
+/// The parts of a path, the last one first.
+fn m_parts(path: str) -> Vec<str> {
+    let all: Vec<str> = path.split("/")
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let p: str = all[all.len() - 1 - i].clone()
+        if p != "" && p != "." { out.push(move p) }
+    }
+    out
+}
+
+/// Walks to `rel` one name at a time from the open folder `root`, never through a link that the kernel
+/// follows by itself: each is read and walked too. Answers the open folder it is in, which the caller
+/// closes, and its name there, which is "." for `root` itself. That name is no link when `follow` is on.
+fn m_walk(root: i32, rel: str, follow: bool) -> (i32, str) needs { Sys } fails { SysError } {
+    if rel.starts_with("/") { fail SysError { code: EXDEV, what: "open" } }
+    let open: Vec<i32> = [m_twin(root)?]
+    let found: Result<str, SysError> = try { m_steps(mut open, rel, follow)? }
+    let here: i32 = open[open.len() - 1]
+    for i in 0..open.len() - 1 { close(open[i]) }
+    match found {
+        .Ok(name) => (here, name.clone()),
+        .Err(e) => {
+            close(here)
+            fail SysError { code: e.code, what: e.what.clone() }
+        }
+    }
+}
+
+fn m_steps(mut open: Vec<i32>, rel: str, follow: bool) -> str needs { Sys } fails { SysError } {
+    let left: Vec<str> = m_parts(rel)
+    let links: u64 = 0
+    while !left.is_empty() {
+        let name: str = left[left.len() - 1].clone()
+        left.truncate(left.len() - 1)
+        let here: i32 = open[open.len() - 1]
+        if name == ".." {
+            if open.len() == 1 { fail SysError { code: EXDEV, what: "open" } }
+            close(here)
+            open.truncate(open.len() - 1)
+            continue
+        }
+        if left.is_empty() && !follow { return name }
+        if m_at(here, name, false)?.what == .Link {
+            links += 1
+            if links > 32 { fail SysError { code: ELOOP, what: "open" } }
+            let to: str = m_link_at(here, name)?
+            if to.starts_with("/") { fail SysError { code: EXDEV, what: "open" } }
+            for p in m_parts(to) { left.push(p.clone()) }
+            // `m_parts` has the last one first, and so has `left`.
+            continue
+        }
+        if left.is_empty() { return name }
+        open.push(m_open(here, name, M_FOLDER | M_NOFOLLOW)?)
+    }
+    "."
+}
+
+/// Opens `rel` below `root`; its last name isn't followed when it is a link.
+fn m_open_below(root: i32, rel: str, flags: i32, mode: u32, follow: bool) -> i32 needs { Sys } fails { SysError } {
+    let (dir, name) = m_walk(root, rel, follow)?
+    let fd: Result<i32, SysError> = try m_open(dir, name, flags | M_NOFOLLOW, mode)
+    close(dir)
+    fd?
+}
+
+fn m_info_below(root: i32, rel: str, follow: bool) -> Info needs { Sys } fails { SysError } {
+    let (dir, name) = m_walk(root, rel, follow)?
+    let i: Result<Info, SysError> = try m_at(dir, name, false)
+    close(dir)
+    i?
+}
+
+fn m_read_link(root: i32, rel: str) -> str needs { Sys } fails { SysError } {
+    let (dir, name) = m_walk(root, rel, false)?
+    let to: Result<str, SysError> = try m_link_at(dir, name)
+    close(dir)
+    to?
+}
+
+/// Where an open file is now.
+fn m_opened_path(fd: i32) -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(1024)
+        let at: u64 = Sys.addr_of(mut b.slice_mut(0, 1024), NUL, 0)
+        let _ = Sys.m_fcntl(fd, M_GETPATH, at) catch { std.os.Errno { .. } => return "" }
+        return text_of(b)
+    }
+    ""
+}
+
+/// The text before the first NUL.
+fn text_of(b: std.bytes.Bytes) -> str {
+    let n: u64 = 0
+    while n < b.len() && b.byte(n) != 0 { n += 1 }
+    std.text.from_utf8_lossy(b.view_range(0, n))
+}
+
+/// APFS and HFS+ number their files for good.
+fn m_lasting_id(fd: i32) -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        let d: MacDisk = MacDisk { words: [0; 271] }
+        let s: MacStat = MacStat { words: [0; 18] }
+        try {
+            let _ = Sys.m_disk(fd, mut d)?
+            let _ = Sys.m_stat(fd, mut s)?
+        } catch { std.os.Errno { .. } => return "" }
+        // "apfs" and "hfs" in f_fstypename.
+        if d.words[9] != 0x73667061 && d.words[9] != 0x736668 { return "" }
+        return "${s.words[1]}-${s.words[10]}.${s.words[11] & 0xffff_ffff}"
+    }
+    ""
+}
+
+fn m_own_program() -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
+        let len: Vec<u32> = [4096]
+        if Sys.m_exe(mut b.slice_mut(0, 4096), mut len.items.slice_mut(0, 1)) == 0 { return text_of(b) }
+    }
+    ""
+}
+
+fn m_here() -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
+        if Sys.m_cwd(mut b.slice_mut(0, 4096), 4096) != 0 { return text_of(b) }
+    }
+    ""
+}
+
+/// Opens and locks `path`, by the open file and not by the process.
+fn m_lock(path: str) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let fd: i32 = Sys.open(cstr(path), 2 | O_CREAT | M_NOFOLLOW | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => return -1 }
+        // LOCK_EX | LOCK_NB
+        let rc: i32 = Sys.m_flock(fd, 6) catch { std.os.Errno { .. } => -1 }
+        if rc == 0 { return fd }
+        close(fd)
+    }
+    -1
+}
+
+// ---- shared memory ----
+
+fn m_shared(len: u64) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs {
+        for i in 0..64 {
+            let name: Vec<u8> = cstr("/bfazai-${Sys.getpid()}-${boot_now() % 1_000_000}-$i")
+            // O_RDWR | O_CREAT | O_EXCL. The name is gone at once.
+            let fd: i32 = Sys.m_shm(name, 2 | O_CREAT | O_EXCL, 0o600) catch { std.os.Errno { code } => if code == EEXIST { continue } else { fail SysError { code, what: "create shared memory" } } }
+            let _ = Sys.m_shm_gone(name)
+            let _ = Sys.fcntl(fd, 2, 1) catch { std.os.Errno { .. } => -1 }
+            let _ = Sys.ftruncate(fd, len.to_i64()) catch { std.os.Errno { code } => {
+                close(fd)
+                fail SysError { code, what: "size shared memory" }
+            } }
+            return fd
+        }
+    }
+    fail SysError { code: 12, what: "create shared memory" }
+}
+
+/// Runs `f` with the address of the first `len` bytes; false when they can't be reached.
+fn m_mapped(fd: i32, len: u64, f: |u64| -> ()) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        // PROT_READ | PROT_WRITE, MAP_SHARED
+        let at: u64 = Sys.m_map(0, len, 3, 1, fd, 0)
+        if at == std.u64.MAX { return false }
+        f(at)
+        let _ = Sys.m_unmap(at, len)
+        return true
+    }
+    false
+}
+
+fn m_share_in(fd: i32, bytes: [u8], at: u64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if bytes.len() == 0 { return true }
+        return m_mapped(fd, at + bytes.len(), { base => { let _ = Sys.m_copy_in(base + at, bytes, bytes.len()) } })
+    }
+    false
+}
+
+fn m_share_out(fd: i32, len: u64) -> Option<std.bytes.Bytes> needs { Sys } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.zeroed(len)
+    if std.os.target() is .MacOs {
+        if len == 0 { return .Some(out) }
+        if m_mapped(fd, len, { base => { let _ = Sys.m_copy_out(mut out.slice_mut(0, len), base, len) } }) { return .Some(out) }
+    }
+    .None
+}
+
+// ---- sockets ----
+
+/// Sets what Linux takes with the call that makes a descriptor.
+fn m_quiet(fd: i32) needs { Sys } {
+    let _ = Sys.fcntl(fd, F_SETFD, 1) catch { std.os.Errno { .. } => -1 }
+    set_nonblocking(fd)
+}
+
+/// The process and the user at the other end of a unix socket.
+fn m_peer(fd: i32) -> (i32, Option<u32>) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let one: Vec<u32> = [0]
+        let len: IntOut = IntOut { value: 4 }
+        // SOL_LOCAL, LOCAL_PEERPID
+        let rc: i32 = Sys.getsockopt(fd, 0, 2, mut one.items.slice_mut(0, 1), mut len) catch { std.os.Errno { .. } => -1 }
+        let uid: Vec<u32> = [0]
+        let gid: Vec<u32> = [0]
+        let known: i32 = Sys.m_peer_user(fd, mut uid.items.slice_mut(0, 1), mut gid.items.slice_mut(0, 1)) catch { std.os.Errno { .. } => -1 }
+        return (if rc == 0 { one[0].to_i32() } else { 0 }, if known == 0 { .Some(uid[0]) } else { .None })
+    }
+    (0, .None)
+}
+
+// ---- processes ----
+
+fn m_now() -> u64 needs { Sys } {
+    if std.os.target() is .MacOs {
+        // CLOCK_REALTIME, as the start of a process is told.
+        let t: Vec<i64> = [0, 0]
+        let rc: i32 = Sys.m_clock(0, mut t.items.slice_mut(0, 2)) catch { std.os.Errno { .. } => -1 }
+        if rc == 0 { return t[0].to_u64() * 1_000_000 + t[1].to_u64() / 1000 }
+    }
+    std.u64.MAX
+}
+
+fn m_look(pid: i32) -> Look needs { Sys } {
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(136)
+        // `struct proc_bsdinfo`
+        let n: i32 = Sys.m_pid_info(pid, PIDTBSDINFO, 0, mut b.slice_mut(0, 136), 136) catch { std.os.Errno { .. } => 0 }
+        if n != 136 {
+            // One that ended and waits for its parent says nothing either.
+            let there: bool = try { let _ = Sys.kill(pid, 0)?; true } catch { std.os.Errno { code } => code != ESRCH }
+            if !there { return .Gone }
+            if m_ending(pid) { return .Gone }
+            return .Closed
+        }
+        let v: [u8] = b.view_of()
+        // PROC_FLAG_INEXIT; SZOMB
+        let exiting: bool = std.bytes.load_u32_le(v, 0) & 4 != 0 || std.bytes.load_u32_le(v, 4) == 5
+        let name: std.bytes.Bytes = std.bytes.Bytes.new()
+        name.push_bytes(b.view_range(64, 96))
+        if name.byte(0) == 0 {
+            name.clear()
+            name.push_bytes(b.view_range(48, 64))
+        }
+        return .Found(Proc {
+            pid,
+            start: std.bytes.load_u64_le(v, 120) * 1_000_000 + std.bytes.load_u64_le(v, 128),
+            parent: std.bytes.load_u32_le(v, 16).to_i32(),
+            group: std.bytes.load_u32_le(v, 100).to_i32(),
+            name: text_of(name),
+            exiting,
+        })
+    }
+    .Closed
+}
+
+/// Whether `pid` is a process of ours that has ended and wasn't collected yet.
+fn m_ending(pid: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        // CTL_KERN, KERN_PROC, KERN_PROC_PID; `p_stat` of `struct kinfo_proc` is its byte 36.
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(648)
+        let len: Vec<u64> = [648]
+        let rc: i32 = Sys.m_sysctl([1i32, 14, 1, pid], 4, mut b.slice_mut(0, 648), mut len.items.slice_mut(0, 1), 0, 0)
+        return rc == 0 && len[0] == 648 && b.byte(36) == 5
+    }
+    false
+}
+
+/// The environment `pid` started with, with a NUL behind each variable. macOS leaves it out for its own
+/// protected programs, which reads as an empty one: their parents tell then.
+fn m_environment(pid: i32) -> Option<Vec<u8>> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(1_048_576)
+        let len: Vec<u64> = [1_048_576]
+        // CTL_KERN, KERN_PROCARGS2
+        if Sys.m_sysctl([1i32, 49, pid], 3, mut b.slice_mut(0, 1_048_576), mut len.items.slice_mut(0, 1), 0, 0) != 0 { return .None }
+        return .Some(environment_in(b.view_range(0, len[0])))
+    }
+    .None
+}
+
+/// Of what macOS says of a process' start: the number of its arguments, the program's path, NULs, the
+/// arguments and then the environment.
+fn environment_in(raw: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    if raw.len() < 4 { return out }
+    let words: u64 = std.bytes.load_u32_le(raw, 0).to_u64()
+    let at: u64 = 4
+    while at < raw.len() && raw[at] != 0 { at += 1 }
+    while at < raw.len() && raw[at] == 0 { at += 1 }
+    for _ in 0..words {
+        if at >= raw.len() { return out }
+        while at < raw.len() && raw[at] != 0 { at += 1 }
+        at += 1
+    }
+    while at < raw.len() {
+        out.push(raw[at])
+        at += 1
+    }
+    out
+}
+
+/// Every process that can be seen.
+fn m_table() -> Option<Vec<Proc>> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(131072)
+        let n: i32 = Sys.m_pids(mut b.slice_mut(0, 131072), 131072)
+        if n <= 0 { return .None }
+        let out: Vec<Proc> = []
+        for i in 0..n.to_u64() {
+            if 4 * i + 4 > b.len() { break }
+            let pid: i32 = std.bytes.load_u32_le(b.view_of(), 4 * i).to_i32()
+            if pid > 1 && m_look(pid) is .Found(p) { out.push(p.clone()) }
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+/// Those that came from one command, by looks at the process table. macOS hands a process whose parent ended
+/// to launchd, so whoever was seen once as a child of a member, or in the command's group, stays one, and an
+/// orphan is one when it carries the command's mark. One whose parent ended between two looks, and whose
+/// mark can't be read, is missed. On other systems the table says it all at any time.
+pub struct Family {
+    /// The variable and its value that tell the command, "" for none.
+    pub name: str = ""
+    pub mark: str = ""
+    /// The process the command runs as, which has a group of its own.
+    pub leader: i32 = 0
+    known: Vec<(i32, u64)> = []
+    /// Orphans without the mark, which are not read again.
+    strangers: Vec<(i32, u64)> = []
+}
+
+/// Takes one look, and answers the members below `root` that run.
+fn Family.running(mut f: Family, table: Vec<Proc>, root: i32, marked: |i32| -> bool) -> Vec<Proc> {
+    let first: u64 = std.u64.MAX
+    for p in table { if p.pid == root {
+        first = p.start
+        if !f.known.contains((p.pid, p.start)) { f.known.push((p.pid, p.start)) }
+    } }
+    let again: bool = true
+    while again {
+        again = false
+        for p in table {
+            let id: (i32, u64) = (p.pid, p.start)
+            // Nothing older can come from it.
+            if p.start < first || f.known.contains(id) { continue }
+            let ours: bool = f.leader > 0 && p.group == f.leader
+            if !ours { for up in table { if up.pid == p.parent && f.known.contains((up.pid, up.start)) { ours = true } } }
+            if !ours && p.parent == 1 && !p.exiting && f.mark != "" && !f.strangers.contains(id) {
+                ours = marked(p.pid)
+                if !ours { f.strangers.push(id) }
+            }
+            if ours {
+                f.known.push(id)
+                again = true
+            }
+        }
+    }
+    let out: Vec<Proc> = []
+    for p in table { if p.pid != root && !p.exiting && f.known.contains((p.pid, p.start)) { out.push(p.clone()) } }
+    out
+}
+
+/// Looks now, so that what a command starts is known before its parent ends.
+pub fn Family.look(mut f: Family, root: i32) -> Option<Vec<Proc>> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let .Some(table) = m_table() else { return .None }
+        let name: str = f.name.clone()
+        let value: str = f.mark.clone()
+        return .Some(f.running(table, root, { pid => (environment_of(pid, name) ?? "") == value }))
+    }
+    .None
+}
+
+fn m_end_process(p: Proc, force: bool) -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        // Numbers are given in turn, so this one isn't another's between the look and the signal.
+        if !(m_look(p.pid) is .Found(now) && now.start == p.start && !now.exiting) { return "" }
+        let code: i32 = try { let _ = Sys.kill(p.pid, if force { SIGKILL } else { SIGTERM })?; 0 } catch { std.os.Errno { code } => code }
+        return if code == 0 || code == ESRCH { "" } else { errno_text(code) }
+    }
+    "it can't be done on this system"
+}
+
+// ---- the keeper ----
+
+/// One `struct kevent`.
+fn m_event(what: i64, filter: i64, flags: u64, more: u64) -> Vec<u64> { [what.to_u64(), (filter & 0xffff).to_u64() | flags << 16 | more << 32, 0, 0] }
+
+fn m_watch(kq: i32, e: Vec<u64>) needs { Sys } {
+    if std.os.target() is .MacOs {
+        let none: Vec<u64> = [0, 0, 0, 0]
+        let _ = Sys.m_kevent(kq, e, 1, mut none.items.slice_mut(0, 4), 0, [0i64, 0]) catch { std.os.Errno { .. } => -1 }
+    }
+}
+
+/// A descriptor that is readable when this process is asked to end.
+fn m_keeper() -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs {
+        for fd in [CONTROL_FD, REPORT_FD] { let _ = Sys.fcntl(fd, F_SETFD, 1) catch { std.os.Errno { code } => fail SysError { code, what: "take over the pipes" } } }
+        let kq: i32 = Sys.m_kqueue() catch { std.os.Errno { code } => fail SysError { code, what: "watch for signals" } }
+        let _ = Sys.fcntl(kq, F_SETFD, 1) catch { std.os.Errno { .. } => -1 }
+        for s in [SIGHUP, SIGINT, SIGTERM] {
+            let _ = Sys.signal(s, 1)
+            m_watch(kq, m_event(s.to_i64(), M_SIGNAL, 1, 0))
+        }
+        return kq
+    }
+    fail SysError { code: 38, what: "keep a command" }
+}
+
+/// Wakes the keeper when one of these starts another or ends.
+pub fn watch_forks(signals: i32, all: Vec<Proc>) needs { Sys } {
+    // EV_ADD | EV_CLEAR; NOTE_EXIT | NOTE_FORK
+    if std.os.target() is .MacOs { for p in all { m_watch(signals, m_event(p.pid.to_i64(), M_PROC, 0x21, 0xc000_0000)) } }
+}
+
+fn m_asked_to_end(kq: i32) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let none: Vec<u64> = [0, 0, 0, 0]
+        let asked: bool = false
+        for _ in 0..256 {
+            let e: Vec<u64> = [0, 0, 0, 0]
+            let n: i32 = Sys.m_kevent(kq, none, 0, mut e.items.slice_mut(0, 4), 1, [0i64, 0]) catch { std.os.Errno { .. } => 0 }
+            if n <= 0 { break }
+            if e[1] & 0xffff == (M_SIGNAL & 0xffff).to_u64() { asked = true }
+        }
+        return asked
+    }
+    false
+}
+
+fn m_start_leader(program: str, argv: Vec<str>, env: Vec<str>) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .MacOs {
+        let actions: Actions = Actions { words: [0; 12] }
+        let attrs: Attrs = Attrs { words: [0; 48] }
+        let _ = Sys.actions_init(mut actions)
+        let _ = Sys.attrs_init(mut attrs)
+        let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF)
+        let _ = Sys.attrs_pgroup(mut attrs, 0)
+        let defaults: Mask = Mask { words: [0; 16] }
+        defaults.words[0] = 0x7fff_ffff & ~(1 << 8) & ~(1 << 16)
+        let _ = Sys.attrs_sigdefault(mut attrs, defaults)
+        let words: CArray = c_array(argv)
+        let vars: CArray = c_array(env)
+        let pid: IntOut = IntOut { value: -1 }
+        let rc: i32 = Sys.spawn(mut pid, cstr(program), actions, attrs, words.words, vars.words)
+        let _ = Sys.actions_destroy(mut actions)
+        let _ = Sys.attrs_destroy(mut attrs)
+        if rc != 0 || words.text.is_empty() || vars.text.is_empty() { fail SysError { code: rc, what: "start $program" } }
+        return pid.value
+    }
+    fail SysError { code: 38, what: "start $program" }
+}
+
+// ---- the folders ----
+
+/// The folders the rest of bfazai asks for by the names they have on Linux. One the user set is kept.
+fn m_begin() needs { Sys, std.sys.Env } {
+    if std.os.target() is .MacOs {
+        let home: str = std.sys.Env.var("HOME") ?? ""
+        if home == "" { return }
+        let support: str = "$home/Library/Application Support"
+        for (name, at) in [("XDG_CONFIG_HOME", support.clone()), ("XDG_STATE_HOME", support.clone()), ("XDG_DATA_HOME", support.clone()), ("XDG_CACHE_HOME", "$home/Library/Caches"), ("XDG_RUNTIME_DIR", "$support/bfazai/run")] {
+            if !(std.sys.Env.var(name) ?? "").starts_with("/") { let _ = Sys.m_set_env(cstr(name), cstr(at), 1) }
+        }
+    }
+}
+
+/// A terminal's `struct termios`, nine words.
+fn m_modes(fd: i32) -> Option<Vec<u64>> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let m: Vec<u64> = Vec.filled<u64>(9, 0)
+        let rc: i32 = Sys.m_get_modes(fd, mut m.items.slice_mut(0, 9)) catch { std.os.Errno { .. } => return .None }
+        if rc == 0 { return .Some(m) }
+    }
+    .None
+}
+
+fn m_set_modes(fd: i32, m: Vec<u64>) needs { Sys } {
+    if std.os.target() is .MacOs { let _ = Sys.m_put_modes(fd, 0, m) catch { std.os.Errno { .. } => -1 } }
+}
+
+test "the environment is behind the arguments" {
+    let raw: Vec<u8> = [2, 0, 0, 0]
+    for b in std.bytes.of_str("/bin/sh\0\0\0sh\0MARK=arg\0A=1\0MARK=env\0\0") { raw.push(b) }
+    let env: Vec<u8> = environment_in(raw)
+    assert value_in(env, "MARK") == "env" && value_in(env, "A") == "1" && value_in(env, "sh") == ""
+    assert environment_in([255, 255, 255, 255, 'x', 0, 'M', 0]).is_empty() && environment_in([1, 0]).is_empty()
+}
+
+fn m_proc(pid: i32, start: u64, parent: i32, group: i32) -> Proc { Proc { pid, start, parent, group, name: "p$pid" } }
+fn m_numbers(all: Vec<Proc>) -> Vec<i32> { all.map { x => x.pid } }
+
+test "a family is followed when parents end" {
+    let f: Family = Family { name: "M", mark: "m", leader: 11 }
+    // 10 is the keeper, 11 the command, 12 its child; 9 is older and 20 a stranger.
+    assert m_numbers(f.running([m_proc(9, 50, 11, 9), m_proc(10, 100, 5, 10), m_proc(11, 101, 10, 11), m_proc(12, 102, 11, 12), m_proc(20, 103, 5, 20)], 10, { _ => false })) == [11, 12]
+    // 12's parent is gone; 13 is its child, 14 is only in the group, 15 has the mark and 16 hasn't.
+    let now: Vec<Proc> = [m_proc(10, 100, 5, 10), m_proc(12, 102, 1, 12), m_proc(13, 110, 12, 13), m_proc(14, 111, 1, 11), m_proc(15, 112, 1, 15), m_proc(16, 113, 1, 16)]
+    assert m_numbers(f.running(now, 10, { pid => pid == 15 })) == [12, 13, 14, 15]
+    // The number of 12 went to somebody else.
+    assert m_numbers(f.running([m_proc(10, 100, 5, 10), m_proc(12, 200, 5, 12)], 10, { _ => false })).is_empty()
+}

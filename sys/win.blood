@@ -381,6 +381,7 @@ fn w_console_mode(fd: i32) -> Option<u32> needs { Sys } {
 /// Gets Windows ready: sockets, short pauses, UTF-8 in the console. Nothing we start inherits our own
 /// standard handles by accident.
 pub fn begin() needs { Sys, std.sys.Host } {
+    m_begin()
     if std.os.target() is .Windows {
         let about: Vec<u64> = std.Vec.filled(64, 0u64)
         let _ = Sys.w_startup(0x202, mut about.items.slice_mut(0, 64))
@@ -438,7 +439,7 @@ pub fn needed_env() -> Vec<str> needs { std.sys.Env } {
 }
 
 /// Whether a variable is one `begin` made up, for this program alone.
-pub fn made_up(name: str) -> bool { std.os.windows() && (name.starts_with("XDG_") || name == "HOME" || name == "TMPDIR") }
+pub fn made_up(name: str) -> bool { (std.os.windows() && (name == "HOME" || name == "TMPDIR")) || (!std.os.linux() && name.starts_with("XDG_")) }
 
 /// The folders of a `PATH`.
 pub fn folders(path: str) -> Vec<str> { if std.os.windows() { slashes(path).split(";") } else { path.split(":") } }
@@ -971,5 +972,6 @@ pub fn shell_argv(line: str) -> Vec<str> needs { Sys } {
 /// The folder this program was started in.
 pub fn here() -> str needs { Sys, std.sys.Fs } fails { std.sys.IoError } {
     if std.os.target() is .Windows { return w_here() }
+    if std.os.target() is .MacOs { return m_here() }
     std.sys.Fs.read_link("/proc/self/cwd")?
 }

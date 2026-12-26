@@ -1,6 +1,5 @@
 /// What the system says of processes, for the rules in `bfazai.ending` and `bfazai.origin`. Those name
-/// no system call; Windows and macOS only need the functions here. Until then nothing is told there,
-/// which the rules take as "it could be a command's".
+/// no system call.
 namespace bfazai.sys
 
 const SO_PEERPIDFD: i32 = 77
@@ -89,6 +88,7 @@ fn parse_stat(pid: i32, raw: [u8]) -> Option<Proc> {
 
 pub fn look(pid: i32) -> Look needs { Sys } {
     if std.os.target() is .Windows { return w_look(pid) }
+    if std.os.target() is .MacOs { return m_look(pid) }
     if std.os.target() is .Linux {
         return match read_whole("/proc/$pid/stat", STAT_MAX) {
             .Ok(raw) => if parse_stat(pid, raw.view_of()) is .Some(p) { .Found(p.clone()) } else { .Closed },
@@ -103,6 +103,7 @@ pub fn look(pid: i32) -> Look needs { Sys } {
 pub fn environment_of(pid: i32, name: str) -> Option<str> needs { Sys } {
     // A command is known by its job there.
     if std.os.target() is .Windows { return .Some("") }
+    if std.os.target() is .MacOs { return if m_environment(pid) is .Some(all) { .Some(value_in(all, name)) } else { .None } }
     if std.os.target() is .Linux {
         return match read_whole("/proc/$pid/environ", ENVIRON_MAX) {
             .Ok(raw) => .Some(value_in(raw.view_of(), name)),
@@ -131,6 +132,7 @@ fn value_in(block: [u8], name: str) -> str {
 /// Now, as `Proc.start` counts it.
 pub fn boot_now() -> u64 needs { Sys } {
     if std.os.target() is .Windows { return w_now() }
+    if std.os.target() is .MacOs { return m_now() }
     if std.os.target() is .Linux {
         let t: Vec<i64> = [0, 0]
         let rc: i32 = Sys.clock_gettime(CLOCK_BOOTTIME, mut t.items.slice_mut(0, 2)) catch { std.os.Errno { .. } => -1 }
@@ -144,6 +146,7 @@ pub fn boot_now() -> u64 needs { Sys } {
 pub fn peer_of(fd: i32) -> Peer needs { Sys } {
     if std.os.target() is .Windows { return w_peer(fd) }
     let p: Peer = Peer { accepted: boot_now() }
+    if std.os.target() is .MacOs { p.pid = m_peer(fd).0 }
     if std.os.target() is .Linux {
         let cred: Vec<u32> = [0, 0, 0]
         let len: IntOut = IntOut { value: 12 }
@@ -174,6 +177,7 @@ fn signal_handle(handle: i32, sig: i32) -> i32 needs { Sys } {
 /// it can only be `p`'s when `p` is still there afterwards. Answers why it couldn't, or "".
 pub fn end_process(p: Proc, force: bool) -> str needs { Sys } {
     if std.os.target() is .Windows { return w_end_exactly(p, force) }
+    if std.os.target() is .MacOs { return m_end_process(p, force) }
     if std.os.target() is .Linux {
         let got: i64 = Sys.syscall(PIDFD_OPEN, p.pid.to_i64(), 0, 0, 0) catch { std.os.Errno { code } => return if code == ESRCH { "" } else { errno_text(code) } }
         let h: i32 = got.to_i32()
@@ -187,8 +191,9 @@ pub fn end_process(p: Proc, force: bool) -> str needs { Sys } {
 }
 
 /// The running processes below `root`, or `.None` when the system doesn't say.
-pub fn below(root: i32) -> Option<Vec<Proc>> needs { Sys, std.sys.Fs } {
+pub fn below(root: i32, mut family: Family) -> Option<Vec<Proc>> needs { Sys, std.sys.Fs } {
     if std.os.target() is .Windows { return w_below(root) }
+    if std.os.target() is .MacOs { return family.look(root) }
     let table: Vec<Proc> = []
     if std.os.target() is .Linux {
         let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return .None }

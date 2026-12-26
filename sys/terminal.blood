@@ -8,13 +8,17 @@ const ECHO: u32 = 8
 
 /// Linux's own `termios`: four words of flags, then the line and its characters.
 fn modes(fd: i32) -> Option<Vec<u32>> needs { Sys } {
+    if std.os.target() is .Linux {
     let m: Vec<u32> = Vec.filled<u32>(16, 0)
     let rc: i32 = Sys.terminal(fd, TCGETS, mut m.items.slice_mut(0, 16)) catch { std.os.Errno { .. } => return .None }
-    if rc == 0 { .Some(m) } else { .None }
+    if rc == 0 { return .Some(m) }
+    }
+    .None
 }
 
 pub fn is_terminal(fd: i32) -> bool needs { Sys } {
     if std.os.target() is .Windows { return w_console_mode(fd) is .Some(_) }
+    if std.os.target() is .MacOs { return m_modes(fd) is .Some(_) }
     modes(fd) is .Some(_)
 }
 
@@ -22,6 +26,7 @@ pub fn is_terminal(fd: i32) -> bool needs { Sys } {
 /// terminal never stays without its echo.
 pub fn hidden_line(fd: i32) -> Option<str> needs { Sys, std.sys.Host } {
     if std.os.target() is .Windows { return w_hidden_line(fd) }
+    if std.os.target() is .MacOs { return m_hidden_line(fd) }
     let .Some(old) = modes(fd) else { return .None }
     let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => return .None }
     let quiet: Vec<u32> = old.clone()
@@ -30,6 +35,20 @@ pub fn hidden_line(fd: i32) -> Option<str> needs { Sys, std.sys.Host } {
     let sig: i32 = if std.sys.Signals.poll_fd(w) is .Some(f) { f.raw_fd() } else { -1 }
     let line: Option<str> = typed_line(fd, sig)
     let _ = Sys.terminal(fd, TCSETS, mut old.items.slice_mut(0, 16)) catch { std.os.Errno { .. } => -1 }
+    w.close() catch { std.sys.IoError { .. } => {} }
+    line
+}
+
+/// The same with macOS' wider modes.
+fn m_hidden_line(fd: i32) -> Option<str> needs { Sys, std.sys.Host } {
+    let .Some(old) = m_modes(fd) else { return .None }
+    let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => return .None }
+    let quiet: Vec<u64> = old.clone()
+    quiet[3] = quiet[3] & (std.u64.MAX ^ ECHO.to_u64())
+    m_set_modes(fd, quiet)
+    let sig: i32 = if std.sys.Signals.poll_fd(w) is .Some(f) { f.raw_fd() } else { -1 }
+    let line: Option<str> = typed_line(fd, sig)
+    m_set_modes(fd, old)
     w.close() catch { std.sys.IoError { .. } => {} }
     line
 }

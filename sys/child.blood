@@ -3,6 +3,8 @@ namespace bfazai.sys
 const POSIX_SPAWN_SETPGROUP: i16 = 2
 const POSIX_SPAWN_SETSIGDEF: i16 = 4
 const POSIX_SPAWN_SETSIGMASK: i16 = 8
+/// macOS closes what isn't given to the child by name.
+const M_CLOSE_REST: i16 = if std.os.macos() { 0x4000 } else { 0 }
 const SIGPIPE: i32 = 13
 const SIGKILL: i32 = 9
 const ESRCH: i32 = 3
@@ -46,7 +48,12 @@ pub enum Exit {
 fn pipe_pair() -> FdPair needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { return w_pipe(2)? }
     let p: FdPair = FdPair { a: -1, b: -1 }
+    if std.os.target() is .MacOs {
+        let _ = Sys.m_pipe(mut p) catch { std.os.Errno { code } => fail SysError { code, what: "create a pipe" } }
+        for fd in [p.a, p.b] { let _ = Sys.fcntl(fd, F_SETFD, 1) catch { std.os.Errno { .. } => -1 } }
+    } else {
     let _ = Sys.pipe2(mut p, O_CLOEXEC) catch { std.os.Errno { code } => fail SysError { code, what: "create a pipe" } }
+    }
     p
 }
 
@@ -95,7 +102,7 @@ pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
     }
     for i in 0..s.give.len() { let _ = Sys.actions_dup2(mut actions, s.give[i], 3 + i.to_i32()) }
     if s.cwd != "" { let _ = Sys.actions_chdir(mut actions, cstr(s.cwd)) }
-    let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
+    let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK | M_CLOSE_REST)
     let _ = Sys.attrs_pgroup(mut attrs, 0)
     let empty: Mask = Mask { words: [0; 16] }
     let _ = Sys.attrs_sigmask(mut attrs, empty)
@@ -105,7 +112,9 @@ pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
     let argv: CArray = c_array(s.argv)
     let envp: CArray = c_array(s.env)
     let pid: IntOut = IntOut { value: -1 }
-    let rc: i32 = Sys.spawn(mut pid, cstr(if s.program == "" { s.argv[0] } else { s.program }), actions, attrs, argv.words, envp.words)
+    let program: str = if s.program == "" { s.argv[0].clone() } else { s.program.clone() }
+    if std.os.macos() && program == "/proc/self/exe" { program = m_own_program() }
+    let rc: i32 = Sys.spawn(mut pid, cstr(program), actions, attrs, argv.words, envp.words)
     let _ = Sys.actions_destroy(mut actions)
     let _ = Sys.attrs_destroy(mut attrs)
     close(inp.a)

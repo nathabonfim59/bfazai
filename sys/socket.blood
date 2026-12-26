@@ -4,24 +4,34 @@ namespace bfazai.sys
 const AF_UNIX: i32 = 1
 const AF_INET: i32 = 2
 const SOCK_STREAM: i32 = 1
-const SOCK_FLAGS: i32 = 0x80801
-const SOL_SOCKET: i32 = 1
-const SO_ERROR: i32 = 4
+const SOCK_FLAGS: i32 = if std.os.macos() { 1 } else { 0x80801 }
+const SOL_SOCKET: i32 = if std.os.macos() { 0xffff } else { 1 }
+const SO_ERROR: i32 = if std.os.macos() { 0x1007 } else { 4 }
 const SO_PEERCRED: i32 = 17
-const EINPROGRESS: i32 = 115
-const SUN_PATH_MAX: u64 = 107
+const EINPROGRESS: i32 = if std.os.macos() { 36 } else { 115 }
+const SUN_PATH_MAX: u64 = if std.os.macos() { 103 } else { 107 }
+
+/// How an address begins: macOS has its length there.
+fn push_family(mut b: std.bytes.Bytes, family: u16, len: u64) {
+    if std.os.macos() {
+        b.push_byte(len.to_u8())
+        b.push_byte(family.to_u8())
+    } else { b.push_u16_le(family) }
+}
 
 fn sockaddr_un(path: str) -> Vec<u8> fails { SysError } {
     if path.len() == 0 || path.len() > SUN_PATH_MAX { fail SysError { code: 36, what: "socket path $path is too long" } }
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
-    b.push_u16_le(1)
+    push_family(mut b, 1, path.len() + 3)
     b.push_str(path)
     b.push_byte(0)
     std.bytes.Bytes.into_vec(move b)
 }
 
 fn new_socket(domain: i32) -> i32 needs { Sys } fails { SysError } {
-    Sys.socket(domain, SOCK_FLAGS, 0) catch { std.os.Errno { code } => fail SysError { code, what: "create a socket" } }
+    let fd: i32 = Sys.socket(domain, SOCK_FLAGS, 0) catch { std.os.Errno { code } => fail SysError { code, what: "create a socket" } }
+    if std.os.macos() { m_quiet(fd) }
+    fd
 }
 
 /// A connected pair of non-blocking unix sockets.
@@ -29,6 +39,10 @@ pub fn socket_pair() -> (i32, i32) needs { Sys } fails { SysError } {
     if std.os.target() is .Windows { fail SysError { code: 38, what: "create a socket pair" } }
     let p: FdPair = FdPair { a: -1, b: -1 }
     let _ = Sys.socketpair(AF_UNIX, SOCK_FLAGS, 0, mut p) catch { std.os.Errno { code } => fail SysError { code, what: "create a socket pair" } }
+    if std.os.macos() {
+        m_quiet(p.a)
+        m_quiet(p.b)
+    }
     (p.a, p.b)
 }
 
@@ -65,6 +79,11 @@ pub fn unix_listen(path: str) -> i32 needs { Sys } fails { SysError } {
 /// The next waiting client, non-blocking and close-on-exec.
 pub fn accept(listener: i32) -> Option<i32> needs { Sys } {
     if std.os.target() is .Windows { return w_accept(listener) }
+    if std.os.target() is .MacOs {
+        let got: i32 = Sys.m_accept(listener, .None, .None) catch { std.os.Errno { .. } => return .None }
+        m_quiet(got)
+        return .Some(got)
+    }
     let fd: i32 = Sys.accept4(listener, .None, .None, SOCK_FLAGS - SOCK_STREAM) catch { std.os.Errno { .. } => -1 }
     if fd >= 0 { .Some(fd) } else { .None }
 }
@@ -73,6 +92,7 @@ pub fn accept(listener: i32) -> Option<i32> needs { Sys } {
 pub fn peer_uid(fd: i32) -> Option<u32> needs { Sys } {
     // Its folder is only for this user.
     if std.os.target() is .Windows { return .Some(0) }
+    if std.os.target() is .MacOs { return m_peer(fd).1 }
     let cred: Vec<u32> = [0, 0, 0]
     let len: IntOut = IntOut { value: 12 }
     let rc: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, mut cred.items.slice_mut(0, 3), mut len) catch { std.os.Errno { .. } => -1 }
@@ -84,7 +104,7 @@ pub fn my_uid() -> u32 needs { Sys } { if std.os.target() is .Windows { 0 } else
 /// Starts connecting to a port on 127.0.0.1; `connect_error` says how it went once writable.
 pub fn loopback_connect(port: u16) -> i32 needs { Sys } fails { SysError } {
     let b: std.bytes.Bytes = std.bytes.Bytes.new()
-    b.push_u16_le(2)
+    push_family(mut b, 2, 16)
     b.push_u16_be(port)
     b.push_bytes([127, 0, 0, 1])
     b.push_u64_le(0)
