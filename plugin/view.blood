@@ -137,7 +137,7 @@ fn Viewing.picture(mut p: Viewing, mut files: Reach, path: str, at: str) -> (str
             ("", match e.why {
                 .Denied => "$name: this plugin may not read it",
                 .Missing => "$name: there is no such file",
-                .Failed => "$name: it can't be read as a picture",
+                _ => "$name: it can't be read as a picture",
             })
         },
     }

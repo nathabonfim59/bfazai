@@ -126,6 +126,10 @@ pub shareable extern service Sys {
     fn unlinkat(dir: i32, @ptr path: [u8], flags: i32) -> i32 fails { std.os.Errno } = "unlinkat";
     fn renameat(from: i32, @ptr a: [u8], to: i32, @ptr b: [u8]) -> i32 fails { std.os.Errno } = "renameat";
     fn fchmod(fd: i32, mode: u32) -> i32 fails { std.os.Errno } = "fchmod";
+    fn localtime_r(@ptr secs: [i64], mut out: Tm) -> u64 = "localtime_r";
+    fn gmtime_r(@ptr secs: [i64], mut out: Tm) -> u64 = "gmtime_r";
+    fn mktime(mut t: Tm) -> i64 = "mktime";
+    fn strftime(@ptr mut out: [u8], len: u64, @ptr form: [u8], t: Tm) -> u64 = "strftime";
     fn umask(mode: u32) -> u32 = "umask";
     /// Copies nothing and answers `dst`: the address of a buffer, for the pointers inside `msghdr`.
     fn addr_of(@ptr mut dst: [u8], @ptr src: [u8], n: u64) -> u64 = "stpncpy";
@@ -204,6 +208,12 @@ pub fn wait(mut fds: Vec<PollFd>, timeout_ms: i32) -> i32 needs { Sys } {
 pub fn wait_one(fd: i32, events: i16, timeout_ms: i32) -> bool needs { Sys } {
     let fds: Vec<PollFd> = [PollFd { fd, events, revents: 0 }]
     wait(mut fds, timeout_ms) > 0
+}
+
+/// Does nothing for `ms`.
+pub fn nap(ms: i32) needs { Sys } {
+    let none: Vec<PollFd> = []
+    let _ = wait(mut none, ms)
 }
 
 pub fn close(fd: i32) needs { Sys } {

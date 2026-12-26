@@ -309,3 +309,17 @@ pub fn Reach.folder(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.
     let s: Spot = a.find(path, false)?
     std.path.normalize("${s.dir}/${s.rel}")
 }
+
+/// Puts what the data folder's file `from` holds at `path`.
+pub fn Reach.take_file(mut a: Reach, from: str, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Random } fails { No } {
+    let (root, s) = a.open(from, false)?
+    let opened: Result<i32, bfazai.sys.SysError> = try root.read(s.rel)
+    root.close()
+    let source: i32 = match opened {
+        .Ok(fd) => fd,
+        .Err(e) => fail plain_error(from, e),
+    }
+    let done: Result<str, No> = try a.write_with(path, { fd => try { bfazai.sys.copy(source, fd)?; "" } catch { e => e.text() } })
+    bfazai.sys.close(source)
+    done?
+}

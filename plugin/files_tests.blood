@@ -16,14 +16,14 @@ fn home(dir: str) -> Reach needs { std.sys.Fs, std.sys.Process } fails { std.sys
 fn read(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
     match try a.read(path) {
         .Ok(b) => b.to_str() ?? "?",
-        .Err(e) => match e.why { .Denied => "denied", .Missing => "missing", .Failed => "failed: ${e.msg}" },
+        .Err(e) => match e.why { .Denied => "denied", .Missing => "missing", _ => "failed: ${e.msg}" },
     }
 }
 
 fn write(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Random } {
     match try a.write(path, std.bytes.of_str("new")) {
         .Ok(_) => "ok",
-        .Err(e) => match e.why { .Denied => "denied", .Missing => "missing", .Failed => "failed: ${e.msg}" },
+        .Err(e) => match e.why { .Denied => "denied", .Missing => "missing", _ => "failed: ${e.msg}" },
     }
 }
 

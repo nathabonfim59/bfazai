@@ -1,0 +1,767 @@
+/// The process one plugin runs in (`bfazai plugin-room`, not for people). Its Lua waits for whatever it
+/// asks for, which the daemon must never do, and ending the process ends the plugin. The daemon and it
+/// talk in lines of JSON over stdin and stdout:
+///
+///     daemon  load, tool, prepare, phrase, context, event, message, access, settings, view, html, answer, cancel
+///     plugin  loaded, failed, phrases, done, log, call, allow, show, close, post, ask, notify
+///
+/// Files, programs and requests are the process's own work, under the permissions the daemon gave it.
+namespace bfazai.plugin
+
+pub const ROOM: str = "plugin-room"
+const LINE_MOST: u64 = 48 * 1024 * 1024
+const STEPS: u64 = 50_000_000
+const MEMORY: u64 = 64 * 1024 * 1024
+const HANDLERS_MOST: u64 = 32
+const TIMERS_MOST: u64 = 8
+const FAILURES_MOST: u64 = 5
+const GUIDANCE_MOST: u64 = 2048
+const STORE_MOST: u64 = 1024 * 1024
+const RESULT_MOST: u64 = 64 * 1024
+const SAY_MOST: u64 = 2000
+const ASK_MOST: u64 = 8192
+const MESSAGE_MOST: u64 = 1024 * 1024
+const TITLE_MOST: u64 = 120
+const DETAIL_MOST: u64 = 8000
+const EVENTS: [str; 8] = ["turn_started", "turn_done", "turn_failed", "step_done", "message", "view", "html_changed", "settings"]
+const SECOND: u64 = 1_000_000_000
+
+/// What the plugin's functions are called with, less "fazai.".
+const NAMES: [str; 40] = [
+    "about", "tool", "phrase", "context", "guidance", "on", "every", "call", "allow", "tool_name", "language", "run", "which", "http", "secret", "read", "write", "edit",
+    "list", "stat", "exists", "remove", "show", "close", "view", "html", "post", "ask", "notify", "sleep", "log", "store_get", "store_set", "store_keys", "settings_get",
+    "json_encode", "json_decode", "time", "date", "clock",
+]
+
+/// What a call into the plugin is for, which decides what it may use.
+@derive(Copy, Eq)
+enum Mode {
+    /// main.lua itself.
+    Load
+    Tool
+    Phrase
+    Context
+    Event
+    /// title, detail and match: nothing may happen before the user said yes.
+    Pure
+}
+
+struct Timer {
+    id: u64
+    every: u64
+    due: u64
+    failures: u64 = 0
+}
+
+pub struct Room {
+    manifest: Manifest
+    files: Reach
+    values: Vec<(str, Set)> = []
+    secrets: Vec<(str, str)> = []
+    /// Those the plugin read, kept out of whatever it says.
+    seen: Vec<str> = []
+    language: str = "en"
+    /// Of the last phrase that says its language.
+    said_language: str = ""
+    /// Why pages can't be shown, "" when they can.
+    html_off: str = ""
+    /// Checking a plugin: nothing reaches the outside.
+    dry: bool = false
+    /// What its programs carry in their environment, see `bfazai.origin`.
+    mark: str = ""
+    stand_in: str = ""
+    fd_in: i32 = 0
+    fd_out: i32 = 1
+    link: bfazai.sys.Lines
+    inbox: Vec<std.json.Value> = []
+    answer: Option<std.json.Value> = .None
+    gone: bool = false
+    cancelled: bool = false
+    /// Inside fazai.call, waiting for another tool.
+    calling: bool = false
+    mode: Mode = .Load
+    until: u64 = 0
+    now_call: u64 = 0
+    may_ask: bool = false
+    from_page: bool = false
+    logged: u64 = 0
+    tools: Vec<Tool> = []
+    phrases: Vec<Phrase> = []
+    context: bool = false
+    bad_context: u64 = 0
+    guidance: str = ""
+    handlers: Vec<(str, u64)> = []
+    timers: Vec<Timer> = []
+    next_timer: u64 = 1
+    store_path: str = ""
+    /// Key and JSON.
+    store: Vec<(str, str)> = []
+    store_dirty: bool = false
+    view: str = ""
+    last_phrases: str = ""
+    last_page_ask: u64 = 0
+    notified: Vec<u64> = []
+    paced_from: u64 = 0
+    paced: u64 = 0
+}
+
+// ---- the link ----
+
+pub fn Room.send(mut r: Room, line: str) needs { bfazai.sys.Sys } {
+    r.link.put(line)
+    while r.link.pending() && !r.gone {
+        if !r.link.flush(r.fd_out) { r.gone = true }
+        if r.link.pending() { let _ = bfazai.sys.wait_one(r.fd_out, bfazai.sys.POLLOUT, 1000) }
+    }
+}
+
+/// Reads what the daemon said. What concerns a call under way counts at once.
+fn Room.hear(mut r: Room) needs { bfazai.sys.Sys, std.sys.Clock } {
+    r.link.fill(r.fd_in)
+    while r.link.next() is .Some(line) {
+        let v: std.json.Value = std.json.Value.parse_bytes(line) catch { _ => continue }
+        match text_of(v, "op") {
+            "answer" => r.answer = .Some(v),
+            "cancel" => if number_in(v, "n").to_u64() == r.now_call { r.cancelled = true } else { r.inbox.retain { m => number_in(m, "n") != number_in(v, "n") } },
+            "access" => r.files.now = access_from(v),
+            "settings" => {
+                r.values = values_from(r.manifest, v)
+                r.inbox.push(v)
+            },
+            "view" => r.view = text_of(v, "id"),
+            "html" => {
+                r.html_off = text_of(v, "why")
+                r.inbox.push(v)
+            },
+            "tool" | "prepare" | "phrase" => if r.calling { r.send("{\"op\":\"done\",\"n\":${number_in(v, "n").to_u64()},\"error\":\"this plugin is waiting for another tool; it can't be used from inside that call\"}") } else { r.inbox.push(v) },
+            _ => r.inbox.push(v),
+        }
+    }
+    if r.link.ended || r.link.too_long { r.gone = true }
+}
+
+/// Waits for `fds` or the daemon, at most `ms`.
+fn Room.wait(mut r: Room, mut fds: Vec<bfazai.sys.PollFd>, ms: i32) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if !r.gone { fds.push(bfazai.sys.PollFd { fd: r.fd_in, events: bfazai.sys.POLLIN, revents: 0 }) }
+    let _ = bfazai.sys.wait(mut fds, ms)
+    r.hear()
+}
+
+/// Why the call that runs has to end, or "".
+fn Room.halted(r: Room, now: u64) -> str {
+    if r.gone { return "bfazai is gone" }
+    if r.cancelled { return "it was cancelled" }
+    if r.until != 0 && now >= r.until { "it took too long and was stopped" } else { "" }
+}
+
+fn Room.check(r: Room) needs { std.sys.Clock } fails { No } {
+    let why: str = r.halted(std.sys.Clock.now())
+    if why != "" { fail No { why: .Halt, msg: why } }
+}
+
+/// Asks the daemon and waits for its answer.
+fn Room.request(mut r: Room, line: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    r.answer = .None
+    r.send(line)
+    loop {
+        if std.mem.take(mut r.answer) is .Some(a) { return a.clone() }
+        r.check()?
+        let fds: Vec<bfazai.sys.PollFd> = []
+        r.wait(mut fds, 100)
+    }
+}
+
+fn Room.keeper(r: Room) -> bfazai.keeper.Starter { if r.stand_in == "" { .Bfazai } else { .Test(r.stand_in.clone()) } }
+
+/// Keeps a careless message from leaking a secret; it can't stop a plugin that means to.
+fn Room.scrub(r: Room, s: str) -> str {
+    let out: str = s.clone()
+    for v in r.seen { out = out.replace(v, "•••") }
+    out
+}
+
+fn Room.log(mut r: Room, s: str) needs { bfazai.sys.Sys } {
+    r.logged += 1
+    if r.logged <= 200 { r.send("{\"op\":\"log\",\"text\":${json_text(clean_line(r.scrub(s), 2000))}}") }
+}
+
+// ---- what the plugin calls ----
+
+layer Api(room: view std.sync.Shared<std.sync.Mutex<Room>>): lua.Host needs { bfazai.sys.Sys, std.sys.Host } {
+    fn call(name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+        std.sync.Shared.with_mutex<Room, Vec<lua.Value>>(room, { mut r => r.serve_call(name[1..name.len()].clone(), args)? })
+    }
+    fn print(line: str) { std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.log(line) }) }
+}
+
+/// How a function is named to the plugin.
+fn shown_name(name: str) -> str {
+    for p in ["store_", "settings_", "json_"] { if name.starts_with(p) { return "fazai.${name.replace("_", ".")}" } }
+    if name == "time" || name == "date" || name == "clock" { "os.$name" } else { "fazai.$name" }
+}
+
+fn Room.serve_call(mut r: Room, name: str, args: [lua.Value]) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { lua.Error } {
+    let full: str = shown_name(name)
+    try {
+        r.allowed(name, full)?
+        r.check()?
+        r.perform(name, args)?
+    } catch { No { why, msg } => {
+        if why == .Denied { r.files.refused = true }
+        if why == .Halt { fail lua.Error { kind: .Limit, message: msg } }
+        fail lua.Error.host(if msg.starts_with("fazai.") { msg } else { "$full: $msg" })
+    } }
+}
+
+fn Room.allowed(r: Room, name: str, full: str) fails { No } {
+    let place: str = match r.mode { .Load => "while the plugin loads", .Context => "in fazai.context", .Event => "in an event", _ => "here" }
+    match name {
+        "tool" | "phrase" | "context" | "guidance" | "on" => if r.mode != .Load { fail No { msg: "it can only be used while main.lua loads" } },
+        "every" | "call" | "allow" | "run" | "http" | "write" | "edit" | "remove" | "show" | "close" | "post" | "ask" | "notify" | "sleep" | "store_set" => {
+            if r.mode == .Pure { fail No { msg: "it can't be used in title, detail or match" } }
+            if (name == "run" || name == "http") && (r.mode == .Load || r.mode == .Context) || (name == "call" || name == "allow") && r.mode != .Tool && r.mode != .Phrase { fail No { msg: "it can't be used $place" } }
+        },
+        _ => {},
+    }
+    if full == "" { fail No { msg: "?" } }
+}
+
+fn arg(args: [lua.Value], i: u64) -> lua.Value { if i < args.len() { args[i].clone() } else { .Nil } }
+
+fn arg_text(args: [lua.Value], i: u64) -> str fails { No } {
+    let v: lua.Value = arg(args, i)
+    if v is .Str(b) { return std.text.from_utf8_lossy(b) }
+    text_in(v) ?? fail No { msg: "argument ${i + 1} must be text, not ${kind_name(v)}" }
+}
+
+fn arg_table(args: [lua.Value], i: u64) -> lua.Value fails { No } {
+    let v: lua.Value = arg(args, i)
+    if v is .Table(_) { v } else { fail No { msg: "argument ${i + 1} must be a table, not ${kind_name(v)}" } }
+}
+
+fn arg_seconds(v: lua.Value, fallback: f64, most: f64) -> f64 fails { No } {
+    if v.is_nil() && fallback > 0.0 { return fallback }
+    let n: f64 = v.as_num() ?? fail No { msg: "the seconds must be a number, not ${kind_name(v)}" }
+    if !(n >= 0.0) { fail No { msg: "the seconds must be 0 or more" } }
+    if n > most { fail No { msg: "at most ${bfazai.num(most)} seconds" } }
+    n
+}
+
+fn entry(name: str, move value: lua.Value) -> lua.Entry { lua.Entry { key: lua.Value.from_str(name), value } }
+
+fn list_value(list: Vec<str>) -> lua.Value {
+    let out: Vec<lua.Entry> = []
+    for s in list { out.push(lua.Entry { key: .Num((out.len() + 1).to_f64()), value: lua.Value.from_str(s) }) }
+    .Table(out)
+}
+
+fn marks_value(marks: Vec<Mark>) -> lua.Value {
+    let out: Vec<lua.Entry> = []
+    for m in marks {
+        let path: Vec<lua.Entry> = []
+        for k in m.path { path.push(lua.Entry { key: .Num((path.len() + 1).to_f64()), value: k.clone() }) }
+        out.push(lua.Entry { key: .Num((out.len() + 1).to_f64()), value: .Table([entry("path", .Table(path)), entry("null", .Bool(m.null))]) })
+    }
+    .Table(out)
+}
+
+fn from_json(text: str) -> Vec<lua.Value> fails { No } {
+    let v: std.json.Value = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail No { msg: "json: it isn't valid JSON" } }
+    let marks: Vec<Mark> = []
+    let out: lua.Value = to_lua(v, mut marks)?
+    [out, marks_value(marks)]
+}
+
+fn file_value(f: Listed) -> lua.Value { .Table([entry("name", lua.Value.from_str(f.name)), entry("dir", .Bool(f.folder)), entry("size", .Num(f.size.to_f64())), entry("modified", .Num(f.modified.to_f64()))]) }
+
+fn Room.perform(mut r: Room, name: str, args: [lua.Value]) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    match name {
+        "about" => {
+            let out: Vec<lua.Entry> = [entry("id", lua.Value.from_str(r.manifest.id)), entry("data_dir", lua.Value.from_str(r.files.data)), entry("home", lua.Value.from_str(r.files.home)), entry("os", lua.Value.from_str(match std.os.target() { .Windows => "windows", .MacOs => "darwin", _ => "linux" }))]
+            if r.files.code != "" { out.push(entry("plugin_dir", lua.Value.from_str(r.files.code))) }
+            [.Table(out)]
+        },
+        "tool" => {
+            let t: Tool = tool_of(r.manifest.id, arg_table(args, 0)?)?
+            if r.tools.len() >= TOOLS_MOST { fail No { msg: "more than $TOOLS_MOST tools" } }
+            if r.tools.any({ o => o.full == t.full }) { fail No { msg: "the tool ${t.full} is registered twice" } }
+            r.tools.push(t)
+            [.Num(r.tools.len().to_f64())]
+        },
+        "phrase" => {
+            let p: Phrase = phrase_of(arg_table(args, 0)?)?
+            if r.phrases.len() >= PHRASES_MOST { fail No { msg: "more than $PHRASES_MOST phrases" } }
+            r.phrases.push(p)
+            [.Num(r.phrases.len().to_f64())]
+        },
+        "context" => {
+            if !(arg(args, 0) is .Function) { fail No { msg: "argument 1 must be a function" } }
+            if r.context { fail No { msg: "it can be set once" } }
+            r.context = true
+            []
+        },
+        "guidance" => {
+            let s: str = clean("${r.guidance}\n${arg_text(args, 0)?}", true).trim().clone()
+            if s.len() > GUIDANCE_MOST { fail No { msg: "the text is longer than ${GUIDANCE_MOST / 1024} KB" } }
+            r.guidance = s
+            []
+        },
+        "on" => {
+            let event: str = arg_text(args, 0)?
+            if !(arg(args, 1) is .Function) { fail No { msg: "argument 2 must be a function" } }
+            if !has(EVENTS, event) { fail No { msg: "there is no event ${bfazai.quote(cut(event, 40))}; there are turn_started, turn_done, turn_failed, step_done, message, view, html_changed, settings" } }
+            for h in mut r.handlers {
+                if h.0 != event { continue }
+                if event == "message" { fail No { msg: "only one function can answer messages" } }
+                if h.1 >= HANDLERS_MOST { fail No { msg: "more than $HANDLERS_MOST functions for $event" } }
+                h.1 += 1
+                return []
+            }
+            r.handlers.push((event, 1))
+            []
+        },
+        "every" => {
+            let s: f64 = arg_seconds(arg(args, 0), 0.0, 604800.0)?
+            if s < 1.0 { fail No { msg: "at least 1 second" } }
+            if !(arg(args, 1) is .Function) { fail No { msg: "argument 2 must be a function" } }
+            if r.timers.len() >= TIMERS_MOST { fail No { msg: "more than $TIMERS_MOST timers at a time" } }
+            let every: u64 = (s * 1.0e9).to_u64()
+            r.timers.push(Timer { id: r.next_timer, every, due: std.sys.Clock.now() + every })
+            r.next_timer += 1
+            [.Num((r.next_timer - 1).to_f64())]
+        },
+        "call" => r.tool_call(arg_text(args, 0)?, arg(args, 1))?,
+        "allow" => r.allow(arg_text(args, 0)?, arg(args, 1))?,
+        "tool_name" => {
+            let s: str = arg_text(args, 0)?
+            if !small_name(s) { fail No { msg: "a tool's name is a-z, 0-9 and _" } }
+            [lua.Value.from_str(full_name(r.manifest.id, s))]
+        },
+        "language" => [lua.Value.from_str(if r.said_language != "" { r.said_language } else { r.language })],
+        "run" => {
+            let q: Run = Run { argv: texts_in(arg_table(args, 0)?, RUN_ARGS)? }
+            let o: lua.Value = arg(args, 1)
+            if !o.is_nil() {
+                let f: Fields = Fields { what: "options" }
+                let _ = arg_table(args, 1)?
+                q.seconds = arg_seconds(f.get(o, "timeout"), 30.0, 600.0) catch { No { why, msg } => fail No { why, msg: "timeout: $msg" } }
+                q.stdin = bytes_in(mut f, o, "stdin")
+                q.cwd = f.text(o, "cwd")
+                if q.stdin.len() > BODY_MOST { f.no("stdin is larger than ${BODY_MOST / 1048576} MB") }
+                f.done(o)?
+            }
+            let got: Ran = r.run(q)?
+            let out: Vec<lua.Entry> = [entry("code", .Num(got.code.to_f64())), entry("stdout", .Str(got.out.view_of().to_vec())), entry("stderr", .Str(got.err.view_of().to_vec()))]
+            if !got.ended.is_empty() { out.push(entry("ended", lua.Value.from_str(std.text.join(got.ended, ", ")))) }
+            if got.cut { out.push(entry("truncated", .Bool(true))) }
+            [.Table(out)]
+        },
+        "which" => {
+            let p: str = r.which(arg_text(args, 0)?)
+            [if p == "" { .Nil } else { lua.Value.from_str(p) }]
+        },
+        "http" => r.http(arg_table(args, 0)?)?,
+        "secret" => {
+            let n: str = arg_text(args, 0)?
+            if !r.manifest.permissions.secrets.contains(n) { fail denied("${clean_line(n, 60)} is not in permissions.secrets") }
+            for s in r.secrets {
+                if s.0 != n { continue }
+                // Replacing a short one would garble ordinary text.
+                if s.1.len() >= 4 && !r.seen.contains(s.1) { r.seen.push(s.1.clone()) }
+                return [lua.Value.from_str(s.1)]
+            }
+            [.Nil]
+        },
+        "read" => [.Str(std.bytes.Bytes.into_vec(r.files.read(arg_text(args, 0)?)?))],
+        "write" => {
+            let v: lua.Value = arg(args, 1)
+            let path: str = arg_text(args, 0)?
+            let _ = if v is .Str(b) { r.files.write(path, b)? } else { r.files.write(path, std.bytes.of_str(arg_text(args, 1)?))? }
+            []
+        },
+        "edit" => {
+            let (path, old, new) = (arg_text(args, 0)?, arg_text(args, 1)?, arg_text(args, 2)?)
+            if old == "" { fail No { msg: "the text to replace is empty" } }
+            let raw: std.bytes.Bytes = r.files.read(path)?
+            let text: str = raw.to_str() catch { std.Malformed { .. } => fail No { msg: "$path isn't text" } }
+            let at: u64 = text.find(old) ?? fail No { msg: "the text to replace is not in $path" }
+            if (try text.find_from(old, at + 1)) is .Ok(_) { fail No { msg: "the text to replace is in $path more than once" } }
+            let _ = r.files.write(path, std.bytes.of_str("${text[0..at]}$new${text[at + old.len()..text.len()]}"))?
+            []
+        },
+        "list" => {
+            let out: Vec<lua.Entry> = []
+            for f in r.files.list(arg_text(args, 0)?)? { out.push(lua.Entry { key: .Num((out.len() + 1).to_f64()), value: file_value(f) }) }
+            [.Table(out)]
+        },
+        "stat" => {
+            let path: str = arg_text(args, 0)?
+            if r.files.exists(path)? { [file_value(r.files.stat(path)?)] } else { [.Nil] }
+        },
+        "exists" => [.Bool(r.files.exists(arg_text(args, 0)?)?)],
+        "remove" => {
+            r.files.remove(arg_text(args, 0)?)?
+            []
+        },
+        "show" => r.show(arg_table(args, 0)?)?,
+        "close" => {
+            let id: str = if arg(args, 0).is_nil() { "" } else { arg_text(args, 0)? }
+            if r.view != "" && (id == "" || id == r.view) {
+                r.send("{\"op\":\"close\",\"id\":${json_text(r.view)}}")
+                r.view = ""
+            }
+            []
+        },
+        "view" => [if r.view == "" { .Nil } else { lua.Value.from_str(r.view) }],
+        "html" => {
+            let why: str = r.pages_off()
+            if why == "" { [.Bool(true)] } else { [.Bool(false), lua.Value.from_str(why)] }
+        },
+        "post" => {
+            let id: str = arg_text(args, 0)?
+            if !r.manifest.permissions.html { fail denied("permissions.html is not set") }
+            let data: str = to_json(arg(args, 1), MESSAGE_MOST)?
+            if r.dry { return [] }
+            r.pace(100)?
+            if id == r.view { r.send("{\"op\":\"post\",\"id\":${json_text(id)},\"data\":${json_text(data)}}") }
+            []
+        },
+        "ask" => {
+            let s: str = clean(arg_text(args, 0)?, true).trim().clone()
+            if !r.manifest.permissions.ask { fail denied("permissions.ask is not set") }
+            if !r.may_ask { fail No { msg: "it can only be used once, while handling something the user did in this plugin's view" } }
+            if s == "" { fail No { msg: "the text is empty" } }
+            if s.len() > ASK_MOST { fail No { msg: "the text is longer than ${ASK_MOST / 1024} KB" } }
+            let now: u64 = std.sys.Clock.now()
+            if r.dry || r.from_page && r.last_page_ask != 0 && now - r.last_page_ask < 10 * SECOND { return [.Bool(false)] }
+            let ok: bool = flag_of(r.request("{\"op\":\"ask\",\"text\":${json_text(s)}}")?, "ok")
+            r.may_ask = !ok
+            if ok && r.from_page { r.last_page_ask = now }
+            [.Bool(ok)]
+        },
+        "notify" => {
+            let s: str = bfazai.clip(clean_line(r.scrub(arg_text(args, 0)?), 100_000), 200)
+            let now: u64 = std.sys.Clock.now()
+            r.notified.retain { t => now - t < 10 * SECOND }
+            if s != "" && !r.dry && r.notified.len() < 20 {
+                r.notified.push(now)
+                r.send("{\"op\":\"notify\",\"text\":${json_text(s)}}")
+            }
+            []
+        },
+        "sleep" => {
+            let s: f64 = arg_seconds(arg(args, 0), 0.0, 60.0)?
+            r.pause(std.sys.Clock.now() + (s * 1.0e9).to_u64())?
+            []
+        },
+        "log" => {
+            let parts: Vec<str> = []
+            for v in args { parts.push(text_in(v) ?? if v is .Table(_) { to_json(v, 4096) ?? "a table" } else if v is .Bool(b) { "$b" } else { kind_name(v) }) }
+            r.log(std.text.join(parts, " "))
+            []
+        },
+        "store_get" => {
+            let key: str = arg_text(args, 0)?
+            for s in r.store { if s.0 == key { return from_json(s.1)? } }
+            [.Nil]
+        },
+        "store_set" => {
+            let v: lua.Value = arg(args, 1)
+            r.store_set(arg_text(args, 0)?, if v.is_nil() { "" } else { to_json(v, STORE_MOST)? })?
+            []
+        },
+        "store_keys" => {
+            let keys: Vec<str> = r.store.map { s => s.0.clone() }
+            keys.sort()
+            [list_value(keys)]
+        },
+        "settings_get" => {
+            let key: str = arg_text(args, 0)?
+            for v in r.values {
+                if v.0 != key { continue }
+                return [match v.1 { .Flag(b) => .Bool(b), .Num(n) => .Num(n), .Text(s) => lua.Value.from_str(s), .Paths(list) => list_value(list) }]
+            }
+            fail No { msg: "plugin.json declares no setting ${bfazai.quote(cut(key, 40))}" }
+        },
+        "json_encode" => [lua.Value.from_str(to_json(arg(args, 0), BODY_MOST)?)],
+        "json_decode" => {
+            let s: str = arg_text(args, 0)?
+            if s.len() > BODY_MOST { fail No { msg: "larger than ${BODY_MOST / 1048576} MB" } }
+            from_json(s)?
+        },
+        "time" => {
+            let t: lua.Value = arg(args, 0)
+            if t.is_nil() { return [.Num((std.sys.Clock.wall().ns / 1_000_000_000).to_f64())] }
+            let f: Fields = Fields { what: "os.time" }
+            let _ = arg_table(args, 0)?
+            let n: Vec<i64> = []
+            let parts: Vec<(str, f64)> = [("year", -1.0), ("month", -1.0), ("day", -1.0), ("hour", 12.0), ("min", 0.0), ("sec", 0.0)]
+            for k in parts {
+                let x: f64 = f.number(t, k.0, k.1)
+                if !whole(x) || x < 0.0 || x > 1.0e6 { fail No { msg: "field '${k.0}' is missing or isn't a whole number" } }
+                n.push(x.to_i64())
+            }
+            if f.wrong != "" { fail No { msg: f.wrong } }
+            [.Num(bfazai.sys.make_time(n).to_f64())]
+        },
+        "date" => {
+            let form: str = if arg(args, 0).is_nil() { "%c" } else { arg_text(args, 0)? }
+            let t: lua.Value = arg(args, 1)
+            let secs: i64 = if t.is_nil() { std.sys.Clock.wall().ns / 1_000_000_000 } else {
+                let n: f64 = t.as_num() ?? fail No { msg: "argument 2 must be a number, not ${kind_name(t)}" }
+                if !whole(n) || n < -1.0e12 || n > 1.0e12 { fail No { msg: "the time isn't one a date can have" } }
+                n.to_i64()
+            }
+            let utc: bool = form.starts_with("!")
+            if utc { form = form[1..form.len()].clone() }
+            if form.starts_with("*t") {
+                let d: Vec<i64> = bfazai.sys.split_time(secs, utc)
+                let out: Vec<lua.Entry> = []
+                let i: u64 = 0
+                for k in ["year", "month", "day", "hour", "min", "sec", "wday", "yday"] {
+                    out.push(entry(k, .Num(d[i].to_f64())))
+                    i += 1
+                }
+                out.push(entry("isdst", .Bool(d[8] > 0)))
+                return [.Table(out)]
+            }
+            [lua.Value.from_str(bfazai.sys.format_time(form, secs, utc) ?? fail No { msg: "the format has something os.date doesn't know, or is too long" })]
+        },
+        "clock" => [.Num(std.sys.Clock.now().to_f64() / 1.0e9)],
+        _ => fail No { msg: "there is no such function" },
+    }
+}
+
+fn bytes_in(mut f: Fields, t: lua.Value, name: str) -> Vec<u8> {
+    let v: lua.Value = f.get(t, name)
+    if v is .Str(b) { return b.clone() }
+    if v.is_nil() { return [] }
+    std.bytes.of_str(text_in(v) ?? {
+        f.no("$name must be text, not ${kind_name(v)}")
+        ""
+    })
+}
+
+/// Waits until `end`, hearing the daemon.
+fn Room.pause(mut r: Room, end: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    loop {
+        r.check()?
+        let now: u64 = std.sys.Clock.now()
+        if now >= end { return }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        r.wait(mut fds, std.num.min((end - now) / bfazai.MS + 1, 100).to_i32())
+    }
+}
+
+/// Slows down a plugin that draws or sends more than `most` times a second.
+fn Room.pace(mut r: Room, most: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    let now: u64 = std.sys.Clock.now()
+    if now - r.paced_from >= SECOND {
+        r.paced_from = now
+        r.paced = 0
+    }
+    if r.paced >= most {
+        r.pause(r.paced_from + SECOND)?
+        r.paced_from = std.sys.Clock.now()
+        r.paced = 0
+    }
+    r.paced += 1
+}
+
+fn Room.pages_off(r: Room) -> str {
+    if !r.manifest.permissions.html { return "permissions.html is not set" }
+    if !r.manifest.permissions.ui { return "permissions.ui is not set" }
+    if r.dry { "the plugin is only being checked" } else { r.html_off.clone() }
+}
+
+fn Room.show(mut r: Room, t: lua.Value) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    if !r.manifest.permissions.ui { fail denied("permissions.ui is not set") }
+    let (v, problems) = view_of(mut r.files, t)?
+    if v.html != "" {
+        if !r.manifest.permissions.html { fail denied("permissions.html is not set") }
+        let why: str = r.pages_off()
+        if why != "" && !r.dry { fail No { msg: "HTML pages can't be shown: $why" } }
+    }
+    if r.dry { return [list_value(problems)] }
+    r.pace(30)?
+    // Drawing the same view again counts as the user's doing only when it is.
+    let a: std.json.Value = r.request("{\"op\":\"show\",\"user\":${r.mode == .Tool || r.mode == .Phrase},\"view\":${v.json()}}")?
+    let why: str = text_of(a, "error")
+    if why != "" { fail No { msg: why } }
+    r.view = v.id
+    [list_value(problems)]
+}
+
+fn Room.tool_call(mut r: Room, name: str, args: lua.Value) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    if name == "plugin_create" || name == "plugin_folder" { fail denied("a plugin can't use $name") }
+    if r.tools.any({ t => t.full == name }) { fail No { msg: "a plugin can't call its own tools; use a Lua function for what they share" } }
+    let listed: Vec<str> = r.manifest.permissions.tools.clone()
+    // The daemon knows whose a tool is.
+    if !listed.contains(name) && !listed.contains("*") && !listed.any({ t => t.starts_with(PLUGIN_TOOLS) }) { fail denied("${clean_line(name, 60)} is not in permissions.tools") }
+    if !args.is_nil() && !(args is .Table(_)) { fail No { msg: "argument 2 must be a table, not ${kind_name(args)}" } }
+    let raw: str = if args.is_nil() { "{}" } else { to_json(args, ARGS_MOST)? }
+    if name == "open_file" && args.get_view("path") is .Some(p) { r.files.check_opened(p.to_str() ?? "")? }
+    r.calling = true
+    let got: Result<std.json.Value, No> = try r.request("{\"op\":\"call\",\"tool\":${json_text(name)},\"args\":${if raw == "[]" { "{}" } else { raw }}}")
+    r.calling = false
+    let a: std.json.Value = got?
+    if text_of(a, "denied") != "" { fail denied(text_of(a, "denied")) }
+    let text: str = cut_bytes(text_of(a, "text"), MESSAGE_MOST)
+    let kind: str = text_of(a, "kind")
+    if kind == "" { [lua.Value.from_str(text)] } else { [lua.Value.from_str(if text == "" { "it failed" } else { text }), lua.Value.from_str(kind)] }
+}
+
+fn Room.allow(mut r: Room, path: str, mode: lua.Value) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let m: str = if mode.is_nil() { "read" } else { text_in(mode) ?? "" }
+    if m != "read" && m != "write" { fail No { msg: "the second argument is \"read\" or \"write\"" } }
+    let write: bool = m == "write"
+    let refused: bool = r.files.refused
+    let ok: bool = if write { (try r.files.find(path, true)) is .Ok(_) } else { (try r.files.stat(path)) is .Ok(_) }
+    r.files.refused = refused
+    if ok { return [.Bool(true)] }
+    let full: str = r.files.expand(path)
+    // A file stands for the folder it is in.
+    if off_limits(r.files.home, r.files.private, full) == "" && try { bfazai.sys.at_path(full)? } is .Ok(i) && i.what != .Folder { full = std.path.parent(full) ?? "/" }
+    let f: Result<UserFolder, No> = try {
+        let f: UserFolder = check_user_path(r.files.home, r.files.private, full)?
+        r.files.check_grant(f.path, f.real)?
+        if write { r.files.check_target(f.real)? }
+        f
+    }
+    match f {
+        .Err(e) => [.Nil, lua.Value.from_str(match e.why { .Denied => "off_limits", .Missing => "missing", _ => "failed" }), lua.Value.from_str(e.msg)],
+        .Ok(f) => {
+            if r.dry { return [.Bool(false), lua.Value.from_str("refused")] }
+            r.calling = true
+            let got: Result<std.json.Value, No> = try r.request("{\"op\":\"allow\",\"path\":${json_text(f.path)},\"real\":${json_text(f.real)},\"write\":$write}")
+            r.calling = false
+            let a: std.json.Value = got?
+            let kind: str = text_of(a, "kind")
+            if kind == "" { return [.Bool(true)] }
+            if kind == "refused" { return [.Bool(false), lua.Value.from_str(kind)] }
+            [.Nil, lua.Value.from_str(kind), lua.Value.from_str(text_of(a, "text"))]
+        },
+    }
+}
+
+/// Names and texts of a table, for headers and forms.
+fn pairs_in(v: lua.Value, what: str) -> Vec<(str, str)> fails { No } {
+    let out: Vec<(str, str)> = []
+    if v is .Table(list) {
+        for e in list {
+            let k: str = if e.key is .Str(_) { e.key.to_str() ?? "" } else { fail No { msg: "$what: the names must be text" } }
+            out.push((k.clone(), text_in(e.value) ?? if e.value is .Bool(b) { "$b" } else { fail No { msg: "$what: ${cut(k, 60)} must be text, not ${kind_name(e.value)}" } }))
+        }
+    }
+    out
+}
+
+fn percent(s: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(s) { if b < 0x80 && is_letter(b.to_u32()) || b == '-' || b == '_' || b == '.' || b == '~' { out.push_scalar(b.to_u32()) } else if b == ' ' { out.push("+") } else { out.push("%${std.enc.hex_str([b])}") } }
+    out
+}
+
+fn Room.http(mut r: Room, t: lua.Value) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let f: Fields = Fields { what: "options" }
+    let q: Fetch = Fetch { url: f.text(t, "url"), method: "" }
+    for c in f.text(t, "method").chars() { q.method.push_scalar(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    q.seconds = arg_seconds(f.get(t, "timeout"), 30.0, 600.0) catch { No { why, msg } => fail No { why, msg: "timeout: $msg" } }
+    q.headers = pairs_in(f.table(t, "headers"), "headers")?
+    let kind: str = ""
+    let bodies: u64 = 0
+    if t.get_view("body") is .Some(_) { bodies += 1 }
+    q.body = bytes_in(mut f, t, "body")
+    let json: lua.Value = f.get(t, "json")
+    if !json.is_nil() {
+        bodies += 1
+        kind = "application/json"
+        q.body = std.bytes.of_str(to_json(json, BODY_MOST)?)
+    }
+    let form: lua.Value = f.table(t, "form")
+    if !form.is_nil() {
+        bodies += 1
+        kind = "application/x-www-form-urlencoded"
+        q.body = std.bytes.of_str(std.text.join(pairs_in(form, "form")?.map { p => "${percent(p.0)}=${percent(p.1)}" }, "&"))
+    }
+    q.has_body = bodies > 0
+    q.save_to = f.text(t, "save_to")
+    if bodies > 1 { f.no("body, json and form can't be used together") }
+    if q.body.len() > BODY_MOST { f.no("the body is larger than ${BODY_MOST / 1048576} MB") }
+    if q.url == "" { f.no("url is missing") }
+    f.done(t)?
+    if q.method == "" { q.method = if q.has_body { "POST" } else { "GET" } }
+    if kind != "" && !q.headers.any({ h => ascii_low(h.0) == "content-type" }) { q.headers.push(("Content-Type", kind)) }
+    let saved: bool = q.save_to != ""
+    let got: Fetched = r.fetch(move q)?
+    let headers: Vec<lua.Entry> = []
+    for h in got.headers { headers.push(entry(h.0, lua.Value.from_str(h.1))) }
+    let out: Vec<lua.Entry> = [entry("status", .Num(got.status.to_f64())), entry("headers", .Table(headers))]
+    out.push(if saved { entry("path", lua.Value.from_str(got.path)) } else { entry("body", .Str(std.bytes.Bytes.into_vec(got.body))) })
+    [.Table(out)]
+}
+
+// ---- fazai.store ----
+
+fn Room.store_set(mut r: Room, key: str, json: str) fails { No } {
+    if key == "" || key.len() > 256 || !plain(key) { fail No { msg: "the key must be 1 to 256 characters of text" } }
+    let size: u64 = 0
+    let old: u64 = 0
+    for s in r.store {
+        size += s.0.len() + s.1.len()
+        if s.0 == key {
+            if s.1 == json { return }
+            old = s.0.len() + s.1.len()
+        }
+    }
+    let after: u64 = size - old + if json == "" { 0 } else { key.len() + json.len() }
+    if after > STORE_MOST && after > size { fail No { msg: "the stored values would be larger than ${STORE_MOST / 1048576} MB in all" } }
+    if json == "" && old == 0 { return }
+    r.store.retain { s => s.0 != key }
+    if json != "" { r.store.push((key.clone(), json.clone())) }
+    r.store_dirty = true
+}
+
+fn Room.open_store(mut r: Room, path: str) needs { std.sys.Fs } fails { No } {
+    r.store_path = path.clone()
+    if path == "" || !(std.sys.Fs.exists(path) ?? false) { return }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 2 * STORE_MOST) catch { _ => fail No { msg: "can't read the plugin's stored values" } }
+    let v: std.json.Value = std.json.Value.parse_bytes(raw.view_of()) ?? .Null
+    let .Object { keys, values } = v else { fail No { msg: "the plugin's stored values are damaged: $path" } }
+    for i in 0..keys.len() { r.store.push((keys[i].clone(), values[i].encode())) }
+}
+
+fn Room.save_store(mut r: Room) needs { bfazai.sys.Sys, std.sys.Fs } {
+    if !r.store_dirty || r.store_path == "" { return }
+    let out: Vec<str> = r.store.map { s => "${json_text(s.0)}:${s.1}" }
+    let old: u32 = bfazai.sys.private_umask(true, 0)
+    let ok: bool = try { std.sys.Fs.write_atomic(r.store_path, "{${std.text.join(out, ",")}}")?; true } catch { std.sys.IoError { .. } => false }
+    let _ = bfazai.sys.private_umask(false, old)
+    if ok { r.store_dirty = false } else { r.log("the plugin's data was not saved") }
+}
+
+// ---- crossing from the daemon ----
+
+pub fn access_json(a: Access) -> str {
+    let out: Vec<str> = []
+    for g in a.grants { out.push("{\"path\":${json_text(g.path)},\"shown\":${json_text(g.shown)},\"from\":\"${match g.from { .User => "user", .Setting => "setting", .Permissions => "" }}\",\"write\":${g.write},\"file\":${g.file},\"user\":${g.user},\"real\":${json_text(g.real)}}") }
+    "\"grants\":[${std.text.join(out, ",")}],\"off\":${json_list(a.off)}"
+}
+
+fn access_from(v: std.json.Value) -> Access {
+    let a: Access = Access { off: if v.get_view("off") is .Some(l) { texts(l) ?? [] } else { [] } }
+    if v.get_view("grants") is .Some(l) && l is .List { items } {
+        for i in 0..items.len() {
+            let x: view std.json.Value = items[i]
+            a.grants.push(Grant { path: text_of(x, "path"), shown: text_of(x, "shown"), from: match text_of(x, "from") { "user" => .User, "setting" => .Setting, _ => .Permissions }, write: flag_of(x, "write"), file: flag_of(x, "file"), user: flag_of(x, "user"), real: text_of(x, "real") })
+        }
+    }
+    a
+}
+
+pub fn values_json(values: Vec<(str, Set)>) -> str {
+    let out: Vec<str> = values.map { v => "${json_text(v.0)}:${match v.1 { .Flag(b) => "$b", .Num(n) => number_text(n), .Text(s) => json_text(s), .Paths(l) => json_list(l) }}" }
+    "{${std.text.join(out, ",")}}"
+}
+
+fn values_from(m: Manifest, v: std.json.Value) -> Vec<(str, Set)> { if v.get_view("values") is .Some(x) { m.values(x) } else { m.values(.Null) } }

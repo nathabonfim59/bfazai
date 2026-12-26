@@ -1,0 +1,315 @@
+/// Requests of a plugin to the hosts it lists. `curl` does the talking, since Blood's own TLS isn't audited
+/// yet. Names are looked up here and curl gets the address, so a name that points into the user's network
+/// reaches nothing there.
+namespace bfazai.plugin
+
+const BODY_MOST: u64 = 8 * 1024 * 1024
+const SAVE_MOST: u64 = 512 * 1024 * 1024
+const URL_MOST: u64 = 8192
+const HEADERS_MOST: u64 = 100
+const HEADER_BYTES: u64 = 65536
+const REDIRECTS: u64 = 5
+const METHODS: [str; 7] = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]
+/// They change how the request is framed or where it goes.
+const FORBIDDEN_HEADERS: [str; 11] = ["host", "content-length", "transfer-encoding", "connection", "upgrade", "te", "trailer", "keep-alive", "proxy-authorization", "proxy-connection", "expect"]
+
+pub struct Fetch {
+    pub url: str
+    pub method: str
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+    pub has_body: bool = false
+    pub seconds: f64 = 30.0
+    pub save_to: str = ""
+}
+
+pub struct Fetched {
+    pub status: u64 = 0
+    pub headers: Vec<(str, str)> = []
+    pub body: std.bytes.Bytes
+    /// Where the body went with `save_to`.
+    pub path: str = ""
+}
+
+/// An address split into what matters and put together again, so that curl can't read it differently.
+struct Url {
+    scheme: str
+    host: str
+    port: u64
+    /// Path and query.
+    rest: str
+}
+
+fn url_of(s: str) -> Url fails { No } {
+    if s.len() > URL_MOST { fail No { msg: "the address is longer than ${URL_MOST / 1024} KB" } }
+    // It may have a key in it: not repeated.
+    let bad: str = "the address isn't valid"
+    for c in s.chars() { if c <= 0x20 || c == 0x7f || c == '\\' || is_hidden(c) { fail No { msg: bad } } }
+    let at: u64 = s.find("://") ?? fail No { msg: "the address must start with https://" }
+    let scheme: str = ascii_low(s[0..at])
+    if scheme != "https" && scheme != "http" { fail No { msg: "the address must start with https://" } }
+    let rest: str = s[at + 3..s.len()].clone()
+    let end: u64 = 0
+    while end < rest.len() && rest.byte(end) != '/' && rest.byte(end) != '?' && rest.byte(end) != '#' { end += 1 }
+    let host: str = ascii_low(rest[0..end])
+    if host.contains("@") { fail No { msg: "the address can't have a user name or password; send a header instead" } }
+    let port: u64 = if scheme == "https" { 443 } else { 80 }
+    if try { host.find(":")? } is .Ok(c) {
+        port = port_of(host[c + 1..host.len()]) catch { bfazai.Fail { .. } => fail No { msg: bad } }
+        host = host[0..c].clone()
+    }
+    if host == "" { fail No { msg: bad } }
+    for c in host.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') { fail No { msg: bad } } }
+    let path: str = rest[end..rest.len()].clone()
+    if try { path.find("#")? } is .Ok(h) { path = path[0..h].clone() }
+    if !path.starts_with("/") { path = "/$path" }
+    // Text beyond ASCII travels as bytes.
+    let plain_path: str = ""
+    for i in 0..path.len() {
+        let b: u8 = path.byte(i)
+        if b < 0x80 { plain_path.push_scalar(b.to_u32()) } else { plain_path.push("%${std.enc.hex_str([b])}") }
+    }
+    Url { scheme, host, port, rest: plain_path }
+}
+
+fn Url.text(u: Url) -> str { "${u.scheme}://${u.host}:${u.port}${u.rest}" }
+
+/// Where a redirect leads, seen from `u`.
+fn Url.follow(u: Url, to: str) -> Url fails { No } {
+    if to.contains("://") { return url_of(to)? }
+    let base: str = "${u.scheme}://${u.host}:${u.port}"
+    if to.starts_with("//") { return url_of("${u.scheme}:$to")? }
+    if to.starts_with("/") { return url_of("$base$to")? }
+    let path: str = if try { u.rest.find("?")? } is .Ok(q) { u.rest[0..q].clone() } else { u.rest.clone() }
+    if to.starts_with("?") { return url_of("$base$path$to")? }
+    let cut: u64 = (try { std.text.rfind(path, "/")? } catch { std.NotFound { .. } => 0 }) + 1
+    url_of("$base${path[0..std.num.min(cut, path.len())]}$to")?
+}
+
+/// Whether an address of any kind belongs to the open internet.
+pub fn public_text(a: str) -> bool {
+    if ipv4(a) is .Some(b) { return is_public(b) }
+    let v6: std.sys.Ipv6Addr = std.sys.Ipv6Addr.parse(a) catch { _ => return false }
+    let four: u64 = 0
+    if v6.hi == 0x0064_ff9b_0000_0000 && v6.lo >> 32 == 0 { four = v6.lo } else if v6.hi >> 48 == 0x2002 { four = v6.hi >> 16 } else {
+        return v6.hi >> 61 == 1 && v6.hi >> 41 != 0x100080 && v6.hi >> 32 != 0x2001_0db8 && v6.hi >> 44 != 0x3fff0
+    }
+    is_public([(four >> 24 & 0xff).to_u8(), (four >> 16 & 0xff).to_u8(), (four >> 8 & 0xff).to_u8(), (four & 0xff).to_u8()])
+}
+
+fn Room.rule_for(r: Room, u: Url) -> HostRule fails { No } {
+    for s in r.manifest.permissions.http { if try { host_rule(s)? } is .Ok(h) && h.allows(u.scheme, u.host, u.port) { return h } }
+    fail denied("${u.scheme}://${clean_line(u.host, 100)}${if u.port == 443 || u.port == 80 { "" } else { ":${u.port}" }} is not in permissions.http")
+}
+
+/// The address to connect to.
+fn Room.address(r: Room, u: Url) -> str needs { std.sys.Dns } fails { No } {
+    if r.rule_for(u)?.local { return "127.0.0.1" }
+    if ipv4(u.host) is .Some(_) { return u.host.clone() }
+    let all: Vec<str> = std.sys.Dns.resolve(u.host) catch { _ => fail No { msg: "can't find ${u.host}" } }
+    if all.is_empty() { fail No { msg: "can't find ${u.host}" } }
+    let good: Vec<str> = all.filter { a => public_text(a) }
+    if good.is_empty() { fail denied("${u.host} points to an address on a private network") }
+    std.text.join(good.map { a => if a.contains(":") { "[$a]" } else { a.clone() } }, ",")
+}
+
+fn check_headers(list: Vec<(str, str)>) fails { No } {
+    if list.len() > HEADERS_MOST { fail No { msg: "more than $HEADERS_MOST headers" } }
+    let size: u64 = 0
+    for h in list {
+        size += h.0.len() + h.1.len()
+        let ok: bool = h.0 != ""
+        for c in h.0.chars() { if !(c < 0x80 && is_letter(c) || "!#$$%&'*+-.^_`|~".contains(std.text.from_scalar(c))) { ok = false } }
+        if !ok { fail No { msg: "the header name ${bfazai.quote(cut(h.0, 40))} isn't allowed" } }
+        for c in h.1.chars() { if c < 0x20 && c != '\t' || c == 0x7f { fail No { msg: "the value of the header ${h.0} has a line break or control character" } } }
+        if has(FORBIDDEN_HEADERS, ascii_low(h.0)) { fail No { msg: "the header ${h.0} can't be set" } }
+    }
+    if size > HEADER_BYTES { fail No { msg: "the headers are larger than ${HEADER_BYTES / 1024} KB" } }
+}
+
+/// A line of curl's configuration.
+fn option(name: str, value: str) -> str { "$name = \"${value.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")}\"\n" }
+
+fn header_in(list: Vec<(str, str)>, name: str) -> str {
+    for h in list { if h.0 == name { return h.1.clone() } }
+    ""
+}
+
+fn Room.fetch(mut r: Room, move q: Fetch) -> Fetched needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    if !has(METHODS, q.method) { fail No { msg: "the method ${bfazai.quote(cut(q.method, 20))} isn't one of ${bfazai.list(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])}" } }
+    check_headers(q.headers)?
+    if q.save_to != "" { let _ = r.files.find(q.save_to, true) catch { No { why, msg } => fail No { why, msg: "save_to: $msg" } } }
+    let u: Url = url_of(q.url)?
+    let _ = r.rule_for(u)?
+    let until: u64 = std.sys.Clock.now() + (q.seconds * 1.0e9).to_u64()
+    for hop in 0..REDIRECTS + 1 {
+        let got: Fetched = r.fetch_one(u, q, until)?
+        let to: str = header_in(got.headers, "location")
+        if !(got.status == 301 || got.status == 302 || got.status == 303 || got.status == 307 || got.status == 308) || to == "" { return got }
+        if hop == REDIRECTS { break }
+        let next: Url = u.follow(to)?
+        let _ = r.rule_for(next) catch { No { why, msg } => fail No { why, msg: "redirected: $msg" } }
+        if u.scheme == "https" && next.scheme == "http" { fail denied("redirected from the internet to this computer") }
+        if got.status == 303 && q.method != "HEAD" || got.status < 303 && q.method == "POST" {
+            q.method = "GET"
+            q.has_body = false
+            q.body = []
+            q.headers.retain { h => ascii_low(h.0) != "content-type" }
+        }
+        // Another host gets none of the plugin's keys.
+        if next.host != u.host || next.port != u.port { q.headers.retain { h => has(["accept", "user-agent", "content-type"], ascii_low(h.0)) } }
+        u = next
+    }
+    fail No { msg: "more than $REDIRECTS redirects" }
+}
+
+/// One request, without following where it leads.
+fn Room.fetch_one(mut r: Room, u: Url, q: Fetch, until: u64) -> Fetched needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let address: str = r.address(u)?
+    let curl: str = find_program(r.files.home, "curl")
+    if curl == "" { fail No { msg: "curl isn't installed, and bfazai needs it for this" } }
+    let left: u64 = until - std.num.min(until, std.sys.Clock.now())
+    if left < bfazai.MS { fail No { msg: "${u.host} didn't answer within ${bfazai.num(q.seconds)} seconds" } }
+    let c: str = "silent\nshow-error\ninclude\ngloboff\nno-buffer\npath-as-is\n"
+    c.push(option("url", u.text()))
+    c.push(option("proto", "=${u.scheme}"))
+    c.push(option("noproxy", "*"))
+    c.push(option("resolve", "${u.host}:${u.port}:$address"))
+    c.push(option("connect-timeout", "10"))
+    c.push(option("max-time", bfazai.num(left.to_f64() / 1.0e9)))
+    if q.method == "HEAD" { c.push("head\n") } else { c.push(option("request", q.method)) }
+    let agent: bool = false
+    for h in q.headers {
+        // An empty value would take the header out.
+        c.push(option("header", if h.1.trim() == "" { "${h.0};" } else { "${h.0}: ${h.1}" }))
+        if ascii_low(h.0) == "user-agent" { agent = true }
+    }
+    if !agent { c.push(option("user-agent", "bfazai-plugin")) }
+    if header_in(q.headers.map { h => (ascii_low(h.0), h.1.clone()) }, "content-type") == "" && q.has_body { c.push("header = \"Content-Type:\"\n") }
+    let body: str = ""
+    if q.has_body {
+        body = r.files.write(".request-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}", q.body)?
+        c.push(option("header", "Expect:"))
+        c.push(option("data-binary", "@$body"))
+    }
+    let got: Result<Fetched, No> = try {
+        if q.save_to == "" { r.talk(curl, c, u, -1)? } else {
+            let ok: Fetched = Fetched { body: std.bytes.Bytes.new() }
+            let first: Option<No> = .None
+            let moved: bool = false
+            // The file is only replaced by an answer that came whole and isn't a redirect.
+            let path: Result<str, No> = try r.save(q.save_to, curl, c, u, mut ok, mut first, mut moved)
+            if first is .Some(e) { fail e.clone() }
+            if !moved { ok.path = path? }
+            ok
+        }
+    }
+    if body != "" { let _ = std.sys.Fs.remove(body) catch { _ => () } }
+    got?
+}
+
+fn Room.save(mut r: Room, path: str, curl: str, config: str, u: Url, mut into: Fetched, mut failed: Option<No>, mut moved: bool) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let tmp: str = ".download-${std.enc.hex_str(std.sys.Random.bytes(8) ?? [])}"
+    let part: str = r.files.write(tmp, [])?
+    let fd: i32 = bfazai.sys.open_append(part)
+    let got: Result<Fetched, No> = if fd < 0 { Result.Err(No { msg: "can't write the download" }) } else { try r.talk(curl, config, u, fd) }
+    bfazai.sys.close(fd)
+    let out: str = ""
+    match got {
+        .Err(e) => failed = .Some(e),
+        .Ok(f) => {
+            moved = f.status >= 300 && f.status < 400 && header_in(f.headers, "location") != ""
+            into = f
+        },
+    }
+    let done: Result<str, No> = if failed is .Some(_) || moved { Result.Ok("") } else { try r.files.take_file(tmp, path) }
+    let _ = try r.files.remove(tmp)
+    done?
+}
+
+/// Runs curl with `config` and reads the answer; the body goes to `save` when that is a descriptor.
+fn Room.talk(mut r: Room, curl: str, config: str, u: Url, save: i32) -> Fetched needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [curl.clone(), "-q", "--config", "-"], env: r.environment(), cwd: "/", stdin: true }) catch { e => fail No { msg: "can't run curl: ${e.text()}" } }
+    let text: Vec<u8> = std.bytes.of_str(config)
+    let sent: u64 = 0
+    let (raw, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let out: Fetched = Fetched { body: std.bytes.Bytes.new() }
+    let head: bool = true
+    let size: u64 = 0
+    let why: Option<No> = .None
+    let most: u64 = if save >= 0 { SAVE_MOST } else { BODY_MOST }
+    loop {
+        if c.stdin >= 0 {
+            match bfazai.sys.write_some(c.stdin, text.view_of()[sent..text.len()]) {
+                .Some(n) => sent += n,
+                .None => sent = text.len(),
+            }
+            if sent >= text.len() {
+                bfazai.sys.close(c.stdin)
+                c.stdin = -1
+            }
+        }
+        let _ = drain(c.stderr, mut err)
+        let got: bfazai.sys.Got = bfazai.sys.read_some(c.stdout, mut raw, 262144)
+        if head { while take_head(mut raw, mut out) is .Some(last) { if last { head = false; break } } }
+        if head && raw.len() > 262144 { why = .Some(No { msg: "${u.host}: its headers are too large" }) }
+        if !head && !raw.is_empty() {
+            size += raw.len()
+            if size > most { why = .Some(No { msg: "${u.host}: the answer is larger than ${most / 1048576} MB" }) } else if save >= 0 {
+                if try { bfazai.sys.write_all(save, raw.view_of())? } is .Err(e) { why = .Some(No { msg: e.text() }) }
+            } else { out.body.push_bytes(raw.view_of()) }
+            raw.clear()
+        }
+        let halted: str = r.halted(std.sys.Clock.now())
+        if halted != "" { why = .Some(No { why: .Halt, msg: halted }) }
+        if why is .Some(_) || got == .Closed { break }
+        let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: c.stdout, events: bfazai.sys.POLLIN, revents: 0 }]
+        if c.stdin >= 0 { fds.push(bfazai.sys.PollFd { fd: c.stdin, events: bfazai.sys.POLLOUT, revents: 0 }) }
+        if got == .Empty { r.wait(mut fds, 100) }
+    }
+    let _ = drain(c.stderr, mut err)
+    let exit: bfazai.sys.Exit = c.try_wait()
+    let end: u64 = std.sys.Clock.now() + 1000 * bfazai.MS
+    while exit == .Running && why is .None && std.sys.Clock.now() < end {
+        bfazai.sys.nap(2)
+        exit = c.try_wait()
+    }
+    if exit == .Running {
+        let _ = c.kill_group()
+        bfazai.sys.nap(5)
+        let _ = c.try_wait()
+    }
+    c.close_pipes()
+    if why is .Some(e) { fail e.clone() }
+    if !(exit is .Code(n) && n == 0) {
+        let said: str = std.text.from_utf8_lossy(err.view_of()).trim().clone()
+        if try { said.find(") ")? } is .Ok(at) && said.starts_with("curl: (") { said = said[at + 2..said.len()].clone() }
+        fail No { msg: "${u.host}: ${if said == "" { "the request failed" } else { clean_line(said, 300) }}" }
+    }
+    if out.status == 0 { fail No { msg: "${u.host}: it didn't answer in HTTP" } }
+    out
+}
+
+/// Takes one block of headers off the front; answers whether it was the last one, `.None` when it isn't all
+/// there yet.
+fn take_head(mut raw: std.bytes.Bytes, mut out: Fetched) -> Option<bool> {
+    let b: [u8] = raw.view_of()
+    let end: u64 = 0
+    while end + 3 < b.len() && !(b[end] == '\r' && b[end + 1] == '\n' && b[end + 2] == '\r' && b[end + 3] == '\n') { end += 1 }
+    if end + 3 >= b.len() { return .None }
+    let text: str = std.text.from_utf8_lossy(b[0..end])
+    raw.consume(end + 4)
+    let lines: Vec<str> = text.split("\r\n")
+    let first: Vec<str> = lines[0].split(" ")
+    out.status = if first.len() > 1 { std.num.parse_u64(first[1]) ?? 0 } else { 0 }
+    out.headers = []
+    for i in 1..lines.len() {
+        let at: u64 = lines[i].find(":") ?? continue
+        let name: str = ascii_low(lines[i][0..at])
+        let value: str = lines[i][at + 1..lines[i].len()].trim().clone()
+        let known: bool = false
+        for h in mut out.headers { if h.0 == name { h.1.push(", $value"); known = true } }
+        if !known { out.headers.push((name, value)) }
+    }
+    .Some(out.status >= 200 || out.status == 0 || out.status == 101)
+}

@@ -1,0 +1,166 @@
+/// The programs a plugin starts: found once, in folders only the user and the system can write to, and
+/// started by their full path, so what was checked is what runs. What one leaves running ends with it.
+namespace bfazai.plugin
+
+const RUN_OUTPUT: u64 = 8 * 1024 * 1024
+const RUN_ARGS: u64 = 1000
+const RUN_BYTES: u64 = 128 * 1024
+
+pub struct Run {
+    pub argv: Vec<str>
+    pub stdin: Vec<u8> = []
+    /// "" is the plugin's data folder.
+    pub cwd: str = ""
+    pub seconds: f64 = 30.0
+}
+
+pub struct Ran {
+    pub code: i32
+    pub out: std.bytes.Bytes
+    pub err: std.bytes.Bytes
+    pub ended: Vec<str>
+    pub cut: bool
+}
+
+/// The folders of PATH and those the user's programs are usually in: a daemon started by the desktop often
+/// lacks them.
+pub fn program_folders(home: str) -> Vec<str> needs { std.sys.Env } {
+    let out: Vec<str> = []
+    let all: Vec<str> = (std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin").split(":")
+    for d in ["$home/.local/bin", "/usr/local/bin", "/opt/homebrew/bin"] { all.push(d.clone()) }
+    for d in all {
+        let n: str = std.path.normalize(d)
+        if d.starts_with("/") && !out.contains(n) { out.push(n) }
+    }
+    out
+}
+
+/// Whether only root and the user may put files there.
+fn trusted(d: str) -> bool needs { bfazai.sys.Sys } {
+    let i: bfazai.sys.Info = bfazai.sys.at_path(d) catch { _ => return false }
+    i.what == .Folder && i.mode & 0o002 == 0 && (i.uid == 0 || i.uid == bfazai.sys.my_uid())
+}
+
+/// Finds a program, or "".
+pub fn find_program(home: str, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env } {
+    for d in program_folders(home) {
+        if !trusted(d) { continue }
+        if try { bfazai.sys.at_path("$d/$name")? } is .Ok(i) && i.what == .File && i.mode & 0o111 != 0 { return "$d/$name" }
+    }
+    ""
+}
+
+fn Room.program(r: Room, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { No } {
+    let p: str = find_program(r.files.home, name)
+    if p == "" { fail No { msg: "$name isn't installed, or isn't in a folder of PATH bfazai trusts" } }
+    // A link called "notes" to bash is still bash, and a program the plugin could have written itself is
+    // not the one the user agreed to.
+    let real: str = std.sys.Fs.resolve(p) catch { _ => fail No { msg: "can't tell what $name is" } }
+    let base: str = std.path.file_name_in(std.path.host_flavor(), real) ?? name
+    let why: str = forbidden(base)
+    if why != "" && base != "busybox" && base != "toybox" { fail denied("$name is really $base, and $why") }
+    let mine: Vec<str> = [r.files.data.clone()]
+    // Switched off or not: it may have written there before.
+    for g in r.files.now.grants { if g.write { mine.push(g.path.clone()) } }
+    for d in mine { if inside(real_path(d), real) || inside(d, p) { fail denied("$name is in a folder this plugin can write to") } }
+    p
+}
+
+fn Room.listed(r: Room, argv: Vec<str>) fails { No } {
+    if argv.is_empty() || argv[0] == "" { fail No { msg: "the command is empty" } }
+    if argv.len() > RUN_ARGS { fail No { msg: "the command has more than $RUN_ARGS arguments" } }
+    let size: u64 = 0
+    for a in argv {
+        if a.contains("\0") { fail No { msg: "an argument isn't valid text" } }
+        size += a.len()
+    }
+    if size > RUN_BYTES { fail No { msg: "the command is longer than ${RUN_BYTES / 1024} KB; use stdin for long text" } }
+    for rule in r.manifest.permissions.commands { if command_allows(rule, argv) { return } }
+    fail denied("“${clean_line(std.text.join(argv, " "), 120)}” doesn't start like any command listed in permissions.commands")
+}
+
+/// The path of a program named in permissions.commands, or "".
+fn Room.which(r: Room, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } {
+    for rule in r.manifest.permissions.commands { if rule.split(" ")[0] == name { return r.program(name) ?? "" } }
+    ""
+}
+
+/// The environment for a plugin's programs: never what could hold a key, and a PATH of trusted folders.
+fn Room.environment(r: Room) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Env } {
+    let dirs: Vec<str> = program_folders(r.files.home).filter { d => trusted(d) }
+    let out: Vec<str> = bfazai.tools.clean_env().filter { v => !v.starts_with("PATH=") }
+    out.push("PATH=${std.text.join(dirs, ":")}")
+    if r.mark != "" { out.push("${bfazai.origin.MARK}=${r.mark}") }
+    out
+}
+
+fn Room.run(mut r: Room, q: Run) -> Ran needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    r.listed(q.argv)?
+    let path: str = r.program(q.argv[0])?
+    r.files.make_data()?
+    let cwd: str = r.files.folder(if q.cwd == "" { "." } else { q.cwd }) catch { No { why, msg } => fail No { why, msg: "cwd: $msg" } }
+    let argv: Vec<str> = q.argv.clone()
+    argv[0] = path.clone()
+    let now: u64 = std.sys.Clock.now()
+    let until: u64 = now + (q.seconds * 1.0e9).to_u64()
+    let k: bfazai.keeper.Kept = bfazai.keeper.start(r.keeper(), bfazai.sys.Spawn { argv, env: r.environment(), cwd, stdin: true }) catch { e => fail No { msg: "can't run ${q.argv[0]}: ${e.text()}" } }
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let cut: bool = false
+    let sent: u64 = 0
+    let why: str = ""
+    let state: bfazai.keeper.State = .Running
+    loop {
+        if sent < q.stdin.len() {
+            match bfazai.sys.write_some(k.child.stdin, q.stdin.view_of()[sent..q.stdin.len()]) {
+                .Some(n) => sent += n,
+                .None => sent = q.stdin.len(),
+            }
+        }
+        if sent >= q.stdin.len() && k.child.stdin >= 0 {
+            bfazai.sys.close(k.child.stdin)
+            k.child.stdin = -1
+        }
+        // Read before asking the keeper: once it says it is over, all is written.
+        state = k.look(std.sys.Clock.now())
+        cut = drain(k.child.stdout, mut out) || cut
+        cut = drain(k.child.stderr, mut err) || cut
+        if !(state is .Running) { break }
+        let t: u64 = std.sys.Clock.now()
+        if why == "" {
+            why = r.halted(t)
+            if why == "" && t >= until { why = "${q.argv[0]} didn't finish within ${bfazai.num(q.seconds)} seconds and was stopped" }
+            if why != "" { k.stop(t) }
+        }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        for fd in [k.ready_fd(), k.child.stdout, k.child.stderr] { if fd >= 0 { fds.push(bfazai.sys.PollFd { fd, events: bfazai.sys.POLLIN, revents: 0 }) } }
+        if k.child.stdin >= 0 { fds.push(bfazai.sys.PollFd { fd: k.child.stdin, events: bfazai.sys.POLLOUT, revents: 0 }) }
+        r.wait(mut fds, 100)
+    }
+    k.child.close_pipes()
+    let _ = k.child.try_wait()
+    r.check()?
+    if why != "" { fail No { msg: why } }
+    match state {
+        .Over(report) => {
+            if report.error != "" { fail No { msg: "can't run ${q.argv[0]}: ${report.error}" } }
+            Ran { code: report.code, out, err, ended: report.ended.clone(), cut }
+        },
+        _ => fail No { msg: "${q.argv[0]} was lost, and may still run" },
+    }
+}
+
+/// Reads what is there and keeps the first 8 MB; answers whether some was dropped.
+fn drain(fd: i32, mut into: std.bytes.Bytes) -> bool needs { bfazai.sys.Sys } {
+    let dropped: bool = false
+    if fd < 0 { return false }
+    for _ in 0..64 {
+        match bfazai.sys.read_some(fd, mut into, 65536) {
+            .Data(_) => if into.len() > RUN_OUTPUT {
+                into.truncate(RUN_OUTPUT)
+                dropped = true
+            },
+            _ => return dropped,
+        }
+    }
+    dropped
+}

@@ -1,0 +1,390 @@
+/// The main loop of a plugin's process: what the daemon asks is done one after the other, with timers in
+/// between.
+namespace bfazai.plugin
+
+const LOAD_TIME: u64 = 5 * SECOND
+const CONTEXT_TIME: u64 = SECOND
+const EVENT_TIME: u64 = 10 * SECOND
+const MATCH_TIME: u64 = SECOND
+const PURE_TIME: u64 = 2 * SECOND
+const ERROR_MOST: u64 = 2000
+const CONTEXT_MOST: u64 = 8192
+
+/// One call into the plugin. `n` is the daemon's number for it, 0 for none.
+struct Entering {
+    what: str
+    mode: Mode
+    time: u64 = 0
+    n: u64 = 0
+    index: lua.Value = .Nil
+    a: lua.Value = .Nil
+    marks: Vec<Mark> = []
+    b: lua.Value = .Nil
+    may_ask: bool = false
+    page: bool = false
+}
+
+/// Runs the plugin until the daemon goes away. `stand_in` is the number of the test that runs, "" outside of
+/// tests.
+pub fn serve(stand_in: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    bfazai.sys.set_nonblocking(0)
+    let link: bfazai.sys.Lines = bfazai.sys.lines(LINE_MOST)
+    let first: Option<std.json.Value> = .None
+    while first is .None {
+        link.fill(0)
+        if link.next() is .Some(line) { first = .Some(std.json.Value.parse_bytes(line) ?? .Null) } else {
+            if link.ended || link.too_long { return }
+            let _ = bfazai.sys.wait_one(0, bfazai.sys.POLLIN, 60000)
+        }
+    }
+    let v: std.json.Value = first ?? .Null
+    let made: Result<Room, No> = try room_of(v, move link, stand_in)
+    match made {
+        .Err(e) => {
+            let out: bfazai.sys.Lines = bfazai.sys.lines(1024)
+            out.put("{\"op\":\"failed\",\"msg\":${json_text(e.msg)}}")
+            let _ = out.flush(1)
+        },
+        .Ok(r) => {
+            let room: std.sync.Shared<std.sync.Mutex<Room>> = std.sync.Shared.new_mutex<Room>(r)
+            let why: str = try { live(room, v)?; "" } catch { No { msg, .. } => msg }
+            if why != "" { std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.send("{\"op\":\"failed\",\"msg\":${json_text(clean_block(r.scrub(why), ERROR_MOST))}}") }) }
+            std.sync.Shared.release_mutex(move room)
+        },
+    }
+}
+
+fn list_of(v: std.json.Value, key: str) -> Vec<str> { if v.get_view(key) is .Some(l) { texts(l) ?? [] } else { [] } }
+
+fn room_of(v: std.json.Value, move link: bfazai.sys.Lines, stand_in: str) -> Room needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let m: Manifest = manifest(text_of(v, "manifest"), flag_of(v, "own")) catch { bfazai.Fail { msg } => fail No { msg } }
+    let home: str = text_of(v, "home")
+    let files: Reach = Reach { home, data: text_of(v, "data"), code: text_of(v, "code"), now: access_from(v), private: list_of(v, "private"), protected: list_of(v, "protected"), programs: program_folders(home), links: list_of(v, "links"), only: text_of(v, "only") }
+    let r: Room = Room { manifest: m, files, link, stand_in: stand_in.clone(), language: text_of(v, "language"), html_off: text_of(v, "html"), dry: flag_of(v, "dry"), mark: text_of(v, "mark") }
+    r.values = values_from(r.manifest, v)
+    if v.get_view("secrets") is .Some(s) && s is .Object { keys, values } { for i in 0..keys.len() { r.secrets.push((keys[i].clone(), values[i].as_str() ?? "")) } }
+    r.open_store(text_of(v, "store"))?
+    r
+}
+
+/// "lib.text" of "lib/text.lua".
+fn module_name(file: str) -> str {
+    let out: str = file[0..file.len() - 4].clone()
+    out = out.replace("/", ".")
+    out
+}
+
+fn lua_wrong(e: lua.Error) -> No { No { why: if e.kind == .Limit { .Halt } else { .Failed }, msg: e.message.clone() } }
+
+fn live(room: view std.sync.Shared<std.sync.Mutex<Room>>, v: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let vm: lua.Vm = lua.Vm.with_limits(lua.Limits { max_steps: STEPS, max_tables: 1_000_000, max_mem_bytes: MEMORY }) catch { e => fail lua_wrong(e) }
+    try {
+        for n in NAMES { vm.register_fn("_$n")? }
+        let _ = vm.eval(PRELUDE)?
+        vm.set_global("_host_names", list_value(NAMES.to_vec().map { n => n.clone() }))?
+        let _ = vm.eval("_modules = {}")?
+    } catch { e => fail lua_wrong(e) }
+    let main: str = std.sync.Shared.with_mutex<Room, str>(room, { mut r => r.manifest.main.clone() })
+    let there: bool = false
+    if v.get_view("files") is .Some(all) && all is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if !keys[i].ends_with(".lua") { continue }
+            if keys[i] == main { there = true }
+            let name: str = module_name(keys[i])
+            // A chunk of its own for each: a mistake is in one file, on its own line.
+            let _ = vm.eval(older("_modules[${json_text(name)}] = function(fazai, require, os) ${values[i].as_str() ?? ""}\nend")) catch { e => fail No { msg: "${keys[i]}: ${e.message}" } }
+        }
+    }
+    if !there { fail No { msg: "there is no $main in the plugin" } }
+    let _ = try { provide { Api(room) } { vm.eval_with_host(HOST)? } } catch { e => fail lua_wrong(e) }
+    let _ = enter(mut vm, room, Entering { what: "main", mode: .Load, time: LOAD_TIME, index: lua.Value.from_str(module_name(main)) })?
+    std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.send(r.loaded()) })
+    settle(mut vm, room)
+    loop {
+        let next: Option<std.json.Value> = std.sync.Shared.with_mutex<Room, Option<std.json.Value>>(room, { mut r => r.next_job() })
+        if next is .Some(job) {
+            if job.is_null() { return }
+            work(mut vm, room, job)
+            settle(mut vm, room)
+            continue
+        }
+        tick(mut vm, room)
+    }
+}
+
+/// What the plugin registered.
+fn Room.loaded(r: Room) -> str {
+    let tools: Vec<str> = r.tools.map { t => "{\"name\":${json_text(t.full)},\"description\":${json_text(t.description)},\"schema\":${t.schema()},\"approval\":\"${t.approval}\",\"title\":${json_text(t.title)},\"asks\":${t.title_fn || t.detail_fn},\"html\":${t.needs_html}}" }
+    let events: Vec<str> = r.handlers.map { h => h.0.clone() }
+    "{\"op\":\"loaded\",\"tools\":[${std.text.join(tools, ",")}],\"guidance\":${json_text(r.guidance)},\"context\":${r.context},\"events\":${json_list(events)},\"timers\":${r.timers.len()}}"
+}
+
+/// The next thing to do, `.Null` when the daemon is gone and `.None` when a timer is due.
+fn Room.next_job(mut r: Room) -> Option<std.json.Value> needs { bfazai.sys.Sys, std.sys.Clock } {
+    loop {
+        r.hear()
+        if r.gone { return .Some(.Null) }
+        if !r.inbox.is_empty() { return .Some(r.inbox.remove(0) ?? .Null) }
+        let now: u64 = std.sys.Clock.now()
+        let ms: i32 = 60000
+        for t in r.timers {
+            if t.due <= now { return .None }
+            ms = std.num.min(ms.to_i64(), ((t.due - now) / bfazai.MS + 1).to_i64()).to_i32()
+        }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        r.wait(mut fds, ms)
+    }
+}
+
+/// Calls into Lua. What the plugin does wrong is `.Failed`; `.Halt` when the call was stopped.
+fn enter(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, move c: Entering) -> lua.Value needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    std.sync.Shared.with_mutex<Room, ()>(room, { mut r =>
+        r.mode = c.mode
+        r.until = if c.time == 0 { 0 } else { std.sys.Clock.now() + c.time }
+        r.now_call = c.n
+        r.cancelled = false
+        r.may_ask = c.may_ask
+        r.from_page = c.page
+        r.logged = 0
+        r.files.refused = false
+    })
+    let out: Result<lua.Value, lua.Error> = provide { Api(room) } { try vm.call_with_host("_enter", [lua.Value.from_str(c.what), c.index.clone(), c.a.clone(), marks_value(c.marks), c.b.clone()]) }
+    let halted: str = std.sync.Shared.with_mutex<Room, str>(room, { mut r =>
+        let why: str = r.halted(std.sys.Clock.now())
+        r.now_call = 0
+        r.until = 0
+        r.may_ask = false
+        why
+    })
+    match out {
+        .Err(e) => fail if halted != "" { No { why: .Halt, msg: halted } } else if e.kind == .Limit { No { why: .Halt, msg: "it did too much at once and was stopped (${e.message})" } } else { No { msg: e.message } },
+        .Ok(v) => {
+            let ok: bool = false
+            let value: lua.Value = .Nil
+            if v is .Table(list) { for e in list { if e.key is .Num(n) { if n == 1.0 { ok = e.value.as_bool() ?? false } else { value = e.value.clone() } } } }
+            if ok { value } else { fail No { msg: if (text_in(value) ?? "") == "" { "the plugin failed without saying why" } else { text_in(value) ?? "" } } }
+        },
+    }
+}
+
+/// Saves the store and asks the functions given as match for their phrases again.
+fn settle(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>) needs { bfazai.sys.Sys, std.sys.Host } {
+    let all: Vec<Phrase> = std.sync.Shared.with_mutex<Room, Vec<Phrase>>(room, { mut r =>
+        r.save_store()
+        r.phrases.map { p => p.clone() }
+    })
+    let out: Vec<str> = []
+    let index: u64 = 0
+    for p in all {
+        index += 1
+        let list: Vec<str> = if !p.match_fn { p.fixed.clone() } else {
+            let i: lua.Value = .Num(index.to_f64())
+            try { matches_of(enter(mut vm, room, Entering { what: "match", mode: .Pure, time: MATCH_TIME, index: i })?)? } catch { No { msg, .. } => {
+                note(room, "a phrase: $msg")
+                []
+            } }
+        }
+        for s in list {
+            if out.len() >= PHRASE_TEXTS_MOST {
+                note(room, "more than $PHRASE_TEXTS_MOST phrases: the rest is left out")
+                break
+            }
+            out.push("{\"n\":$index,\"text\":${json_text(s)},\"view\":${p.view},\"language\":${json_text(p.language)}}")
+        }
+    }
+    vm.collect()
+    std.sync.Shared.with_mutex<Room, ()>(room, { mut r =>
+        let line: str = "{\"op\":\"phrases\",\"list\":[${std.text.join(out, ",")}]}"
+        if line != r.last_phrases {
+            r.send(line)
+            r.last_phrases = line
+        }
+    })
+}
+
+fn note(room: view std.sync.Shared<std.sync.Mutex<Room>>, s: str) needs { bfazai.sys.Sys } { std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.log(s) }) }
+
+fn text_result(v: lua.Value, what: str) -> str fails { No } {
+    if v.is_nil() { return "" }
+    text_in(v) ?? fail No { msg: "$what must return text or nil, not ${kind_name(v)}" }
+}
+
+fn work(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, job: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } {
+    let op: str = text_of(job, "op")
+    let n: u64 = number_in(job, "n").to_u64()
+    match op {
+        "event" => return handle(mut vm, room, text_of(job, "name"), job),
+        "settings" => {
+            for k in list_of(job, "keys") { handle(mut vm, room, "settings", std.json.Value.parse("{\"fields\":{\"key\":${json_text(k)}}}") ?? .Null) }
+            return
+        },
+        "html" => return handle(mut vm, room, "html_changed", std.json.Value.parse("{\"fields\":{\"available\":${text_of(job, "why") == ""}}}") ?? .Null),
+        "language" => return std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.language = text_of(job, "language") }),
+        _ => {},
+    }
+    let answer: str = try {
+        match op {
+            "prepare" => prepare(mut vm, room, job)?,
+            "tool" => run_tool(mut vm, room, job)?,
+            "phrase" => run_phrase(mut vm, room, job)?,
+            "context" => {
+                let on: bool = std.sync.Shared.with_mutex<Room, bool>(room, { mut r => r.context && r.bad_context < FAILURES_MOST })
+                if !on { return say_done(room, n, "\"text\":\"\"") }
+                let got: Result<str, No> = try text_result(enter(mut vm, room, Entering { what: "context", mode: .Context, time: CONTEXT_TIME, n, a: lua.Value.from_str(text_of(job, "text")) })?, "fazai.context")
+                std.sync.Shared.with_mutex<Room, str>(room, { mut r =>
+                    r.bad_context = if got is .Ok(_) { 0 } else { r.bad_context + 1 }
+                    if r.bad_context == FAILURES_MOST { r.log("fazai.context failed too often; it is off until the plugin loads again") }
+                    "\"text\":${json_text(cut_bytes(clean(r.scrub(got?), true), CONTEXT_MOST).trim())}"
+                })
+            },
+            "message" => {
+                let fields: lua.Value = .Table([entry("text", lua.Value.from_str(text_of(job, "text")))])
+                let out: str = text_result(enter(mut vm, room, Entering { what: "on", mode: .Event, time: EVENT_TIME, n, index: lua.Value.from_str("message"), a: fields, b: .Num(1.0) })?, "the message handler")?
+                if out.len() > MESSAGE_MOST { fail No { msg: "the answer is larger than ${MESSAGE_MOST / 1048576} MB" } }
+                "\"text\":${json_text(std.sync.Shared.with_mutex<Room, str>(room, { mut r => r.scrub(out) }))}"
+            },
+            _ => return,
+        }
+    } catch { No { why, msg } => {
+        let text: str = std.sync.Shared.with_mutex<Room, str>(room, { mut r => clean_block(r.scrub(msg), ERROR_MOST) })
+        "\"error\":${json_text(text)},\"stopped\":${why == .Halt}"
+    } }
+    say_done(room, n, answer)
+}
+
+fn say_done(room: view std.sync.Shared<std.sync.Mutex<Room>>, n: u64, fields: str) needs { bfazai.sys.Sys } { std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.send("{\"op\":\"done\",\"n\":$n,$fields}") }) }
+
+/// The tool a job names, its place and the arguments as sent, checked.
+fn tool_for(room: view std.sync.Shared<std.sync.Mutex<Room>>, job: std.json.Value) -> (Tool, lua.Value, std.json.Value) fails { No } {
+    let (d, i) = std.sync.Shared.with_mutex<Room, (Tool, u64)>(room, { mut r =>
+        let i: u64 = 0
+        while i < r.tools.len() && r.tools[i].full != text_of(job, "tool") { i += 1 }
+        if i == r.tools.len() { fail No { msg: "there is no tool ${bfazai.quote(cut(text_of(job, "tool"), 60))}" } }
+        (r.tools[i].clone(), i + 1)
+    })
+    let args: std.json.Value = d.args(text_of(job, "args"))?
+    (d, .Num(i.to_f64()), args)
+}
+
+/// What the user sees before the tool runs.
+fn prepare(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, job: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let n: u64 = number_in(job, "n").to_u64()
+    let (d, index, args) = tool_for(room, job)?
+    let marks: Vec<Mark> = []
+    let a: lua.Value = to_lua(args, mut marks)?
+    let title: str = d.title.clone()
+    if d.title_fn { title = text_result(enter(mut vm, room, Entering { what: "title", mode: .Pure, time: PURE_TIME, n, index: index.clone(), a: a.clone(), marks: marks.clone() })?, "title")? }
+    let detail: str = ""
+    if d.detail_fn { detail = text_result(enter(mut vm, room, Entering { what: "detail", mode: .Pure, time: PURE_TIME, n, index, a, marks })?, "detail")? }
+    std.sync.Shared.with_mutex<Room, str>(room, { mut r =>
+        let name: str = clean_line(r.manifest.name, 60)
+        title = clean_line(r.scrub(title), TITLE_MOST)
+        if title == "" { title = "Using $name" }
+        detail = clean_block(r.scrub(detail), DETAIL_MOST)
+        if d.approval != "never" {
+            if detail == "" { fail No { msg: "${d.full}: detail returned nothing to show the user" } }
+            // The plugin wrote the text above; this line is bfazai's own.
+            detail = "$detail\n\n(${d.full}, from the plugin $name, with ${clean_line(r.scrub(args.encode()), 1000)})"
+        }
+        "\"title\":${json_text(title)},\"detail\":${json_text(detail)}"
+    })
+}
+
+fn run_tool(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, job: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let (_, index, args) = tool_for(room, job)?
+    let marks: Vec<Mark> = []
+    let a: lua.Value = to_lua(args, mut marks)?
+    let got: lua.Value = enter(mut vm, room, Entering { what: "run", mode: .Tool, n: number_in(job, "n").to_u64(), index, a, marks })?
+    let image: str = ""
+    let text: str = if got is .Table(_) {
+        let f: Fields = Fields { what: "what run returned" }
+        let t: str = f.text(got, "text")
+        image = f.text(got, "image")
+        f.done(got)?
+        t
+    } else { if got.is_nil() { "" } else { text_in(got) ?? fail No { msg: "run must return text, nil or { text = …, image = … }, not ${kind_name(got)}" } } }
+    std.sync.Shared.with_mutex<Room, str>(room, { mut r =>
+        if image != "" { image = r.files.picture(image) catch { No { why, msg } => fail No { why, msg: "image: $msg" } } }
+        text = cut_bytes(r.scrub(text), RESULT_MOST)
+        if text == "" && image == "" { text = "Done." }
+        "\"text\":${json_text(text)},\"image\":${json_text(image)}"
+    })
+}
+
+fn run_phrase(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, job: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let index: u64 = number_in(job, "index").to_u64()
+    std.sync.Shared.with_mutex<Room, ()>(room, { mut r =>
+        if index == 0 || index > r.phrases.len() { fail No { msg: "the plugin has no such phrase" } }
+        if r.phrases[index - 1].language != "" { r.said_language = r.phrases[index - 1].language.clone() }
+    })
+    let captures: lua.Value = .Table([])
+    let marks: Vec<Mark> = []
+    if job.get_view("captures") is .Some(c) { captures = to_lua(c, mut marks)? }
+    let got: lua.Value = enter(mut vm, room, Entering { what: "phrase", mode: .Phrase, n: number_in(job, "n").to_u64(), index: .Num(index.to_f64()), a: captures, b: lua.Value.from_str(text_of(job, "text")) })?
+    let ask: str = ""
+    let say: str = ""
+    if got is .Table(_) {
+        let f: Fields = Fields { what: "what run returned" }
+        ask = f.text(got, "ask").trim().clone()
+        if ask == "" { f.no("ask is missing") }
+        if ask.len() > ASK_MOST { f.no("ask is longer than ${ASK_MOST / 1024} KB") }
+        f.done(got)?
+    } else if !got.is_nil() { say = text_in(got) ?? fail No { msg: "run must return text, nil or { ask = … }, not ${kind_name(got)}" } }
+    std.sync.Shared.with_mutex<Room, str>(room, { mut r => "\"say\":${json_text(clean_block(r.scrub(say), SAY_MOST))},\"ask\":${json_text(clean(r.scrub(ask), true))}" })
+}
+
+fn handle(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, name: str, job: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } {
+    let many: u64 = std.sync.Shared.with_mutex<Room, u64>(room, { mut r =>
+        let k: u64 = 0
+        for h in r.handlers { if h.0 == name { k = h.1 } }
+        k
+    })
+    for i in 0..many {
+        try {
+            let marks: Vec<Mark> = []
+            let fields: lua.Value = if job.get_view("fields") is .Some(f) { to_lua(f, mut marks)? } else { .Table([]) }
+            let _ = enter(mut vm, room, Entering { what: "on", mode: .Event, time: EVENT_TIME, index: lua.Value.from_str(name), a: fields, marks, b: .Num((i + 1).to_f64()), may_ask: flag_of(job, "may_ask"), page: flag_of(job, "page") })?
+        } catch { No { msg, .. } => note(room, "the event $name: $msg") }
+    }
+}
+
+/// Runs the timers that are due.
+fn tick(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>) needs { bfazai.sys.Sys, std.sys.Host } {
+    let now: u64 = std.sys.Clock.now()
+    let due: Vec<u64> = std.sync.Shared.with_mutex<Room, Vec<u64>>(room, { mut r => r.timers.filter({ t => t.due <= now }).map { t => t.id } })
+    for id in due {
+        let got: Result<lua.Value, No> = try enter(mut vm, room, Entering { what: "timer", mode: .Event, time: EVENT_TIME, index: .Num(id.to_f64()) })
+        if got is .Err(e) { note(room, "a timer: ${e.msg}") }
+        let over: bool = std.sync.Shared.with_mutex<Room, bool>(room, { mut r =>
+            let over: bool = got is .Ok(v) && v is .Bool(b) && !b
+            for t in mut r.timers {
+                if t.id != id { continue }
+                t.failures = if got is .Ok(_) { 0 } else { t.failures + 1 }
+                // From the end of this run: a slow one never overlaps the next.
+                t.due = std.sys.Clock.now() + t.every
+                if t.failures >= FAILURES_MOST { over = true }
+            }
+            if over { r.timers.retain { t => t.id != id } }
+            over
+        })
+        if over { let _ = vm.call("_forget", [.Num(id.to_f64())]) ?? .Nil }
+        settle(mut vm, room)
+    }
+}
+
+// ---- for tests ----
+
+/// For a test, which begins with `if stood_in() { return }`: what to start as the plugin's process.
+pub fn pretend() -> Vec<str> needs { std.sys.Env } {
+    let args: Vec<str> = std.os.args()
+    ["$ROOM test", if args.is_empty() { "0" } else { args[0].clone() }]
+}
+
+/// Whether this process was started by `pretend`, as a plugin's or as the keeper of what one runs.
+pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    if bfazai.keeper.stood_in() { return true }
+    if bfazai.sys.own_name() != "$ROOM test" { return false }
+    let args: Vec<str> = std.os.args()
+    serve(if args.is_empty() { "0" } else { args[0].clone() })
+    true
+}

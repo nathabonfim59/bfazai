@@ -4,9 +4,10 @@ namespace bfazai.plugin
 
 pub const USER_FOLDERS_MOST: u64 = 100
 
-/// Why something didn't happen. `Denied` is a refusal by permission, `Missing` a file that isn't there.
+/// Why something didn't happen. `Denied` is a refusal by permission, `Missing` a file that isn't there and
+/// `Halt` the end of the whole call, which the plugin can't catch.
 @derive(Copy, Eq)
-pub enum Why { Denied, Missing, Failed }
+pub enum Why { Denied, Missing, Failed, Halt }
 
 pub struct No {
     pub why: Why = .Failed

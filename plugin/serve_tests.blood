@@ -1,0 +1,187 @@
+/// The plugin's process, for real: the test starts itself again as one and talks to it.
+namespace bfazai.plugin
+
+struct Side {
+    child: bfazai.sys.Child
+    link: bfazai.sys.Lines
+    /// Everything it said that no test asked for yet.
+    said: Vec<std.json.Value> = []
+}
+
+fn Side.tell(mut s: Side, line: str) needs { bfazai.sys.Sys } {
+    s.link.put(line)
+    while s.link.pending() && s.link.flush(s.child.stdin) { if s.link.pending() { let _ = bfazai.sys.wait_one(s.child.stdin, bfazai.sys.POLLOUT, 100) } }
+}
+
+/// Waits up to ten seconds for a line with this `op`, `done` with this number.
+fn Side.hear(mut s: Side, op: str, n: u64) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Clock } {
+    let end: u64 = std.sys.Clock.now() + 10 * SECOND
+    loop {
+        for i in 0..s.said.len() { if text_of(s.said[i], "op") == op && (n == 0 || number_in(s.said[i], "n") == n.to_f64()) { return s.said.remove(i) ?? .Null } }
+        s.link.fill(s.child.stdout)
+        while s.link.next() is .Some(line) { s.said.push(std.json.Value.parse_bytes(line) ?? .Null) }
+        if std.sys.Clock.now() > end || s.link.ended && s.said.is_empty() { return .Null }
+        let _ = bfazai.sys.wait_one(s.child.stdout, bfazai.sys.POLLIN, 20)
+    }
+}
+
+/// A tool's answer, or its error after "error: ".
+fn Side.use(mut s: Side, n: u64, tool: str, args: str) -> str needs { bfazai.sys.Sys, std.sys.Clock } {
+    s.tell("{\"op\":\"tool\",\"n\":$n,\"tool\":${json_text(tool)},\"args\":${json_text(args)}}")
+    let v: std.json.Value = s.hear("done", n)
+    if text_of(v, "error") == "" { text_of(v, "text") } else { "error: ${text_of(v, "error")}" }
+}
+
+fn Side.end(mut s: Side) needs { bfazai.sys.Sys } {
+    s.child.close_pipes()
+    for _ in 0..200 {
+        if s.child.try_wait() != .Running { return }
+        bfazai.sys.nap(5)
+    }
+    let _ = s.child.kill_group()
+}
+
+fn Side.complaint(mut s: Side) -> str needs { bfazai.sys.Sys } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = bfazai.sys.read_some(s.child.stderr, mut b, 4096)
+    std.text.from_utf8_lossy(b.view_of())
+}
+
+fn started(load: str) -> Side needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    let env: Vec<str> = bfazai.tools.clean_env()
+    let s: Side = Side { child: bfazai.sys.spawn(bfazai.sys.Spawn { argv: pretend(), env, cwd: "/", stdin: true, program: bfazai.sys.own_program() })?, link: bfazai.sys.lines(LINE_MOST) }
+    s.tell(load)
+    s
+}
+
+fn load_line(dir: str, manifest: str, files: str, more: str) -> str { "{\"op\":\"load\",\"manifest\":${json_text(manifest)},\"own\":true,\"files\":$files,\"home\":${json_text("$dir/home")},\"data\":${json_text("$dir/data")},\"store\":${json_text("$dir/store.json")},\"language\":\"en\"$more}" }
+
+fn small(dir: str, permissions: str, code: str) -> str { load_line(dir, "{\"id\":\"small\",\"name\":\"Small\",\"version\":\"1\",\"description\":\"For a test.\",\"api\":1,\"permissions\":$permissions}", "{\"main.lua\":${json_text(code)},\"lib/more.lua\":\"return { n = 41 }\"}", "") }
+
+test "every bundled plugin loads in its process" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-room")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/home")?
+        let ids: Vec<str> = []
+        for f in BUNDLED { if f.0.ends_with("/plugin.json") { ids.push(f.0.replace("/plugin.json", "")) } }
+        for id in ids {
+            let raw: str = ""
+            let files: Vec<str> = []
+            for f in BUNDLED {
+                if f.0 == "$id/plugin.json" { raw = f.1.clone() }
+                if f.0.starts_with("$id/") && f.0.ends_with(".lua") { files.push("${json_text(f.0[id.len() + 1..f.0.len()])}:${json_text(f.1)}") }
+            }
+            if files.is_empty() { continue }
+            let s: Side = started(load_line(dir, raw, "{${std.text.join(files, ",")}}", ""))?
+            let v: std.json.Value = s.hear("loaded", 0)
+            if v.is_null() { std.sys.Stdio.eprintln("$id: ${text_of(s.hear("failed", 0), "msg")} ${s.complaint()}") }
+            assert text_of(v, "op") == "loaded"
+            assert text_of(s.hear("phrases", 0), "op") == "phrases"
+            s.end()
+        }
+    }
+}
+
+test "a plugin runs programs, keeps files and values, and stays within its permissions" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-room")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/home")?
+        let s: Side = started(small(dir, "{\"commands\":[\"echo\",\"sleep\",\"cat\"]}", """
+            local more = require("lib.more")
+            local function tool(name, run) fazai.tool { name = name, description = "d", params = { a = { type = "string", description = "d" } }, run = run } end
+            tool("add", function() return tostring(more.n + 1) end)
+            tool("echo", function(t) local r = fazai.run({ "echo", t.a }) return r.code .. ":" .. r.stdout end)
+            tool("feed", function(t) return fazai.run({ "cat" }, { stdin = t.a }).stdout end)
+            tool("long", function() fazai.run({ "sleep", "20" }) return "over" end)
+            tool("caught", function() local ok, e = pcall(fazai.run, { "ls" }) return tostring(ok) .. e end)
+            tool("late", function() local ok, e = pcall(fazai.run, { "sleep", "20" }, { timeout = 0.2 }) return e end)
+            tool("keep", function(t)
+              fazai.write("sub/a.txt", t.a)
+              fazai.store.set("k", { list = fazai.json.array(), none = fazai.json.null, a = t.a })
+              return fazai.read("sub/a.txt") .. #fazai.list("sub") .. fazai.json.encode(fazai.store.get("k").list) .. tostring(fazai.store.get("k").none == fazai.json.null)
+            end)
+            tool("out", function(t) return fazai.read(t.a) end)
+            tool("spin", function() while true do pcall(function() while true do end end) end end)
+            tool("when", function() return os.date("!%Y-%m-%d", 86400) .. os.date("!*t", 0).year .. type(os.time()) end)
+            tool("call", function(t) local ok, e = pcall(fazai.call, "screenshot") return type(e) .. e end)
+            fazai.phrase { match = "say {words}", run = function(c, text) return c.words .. "/" .. text end }
+            fazai.on("message", function(m) return "got " .. m.text end)
+            """))?
+        let v: std.json.Value = s.hear("loaded", 0)
+        if v.is_null() { std.sys.Stdio.eprintln(text_of(s.hear("failed", 0), "msg")) }
+        assert text_of(v, "op") == "loaded"
+        assert s.use(1, "small_add", "{}") == "42"
+        assert s.use(2, "small_echo", "{\"a\":\"hi; ls\"}") == "0:hi; ls\n"
+        assert s.use(3, "small_feed", "{\"a\":\"through\"}") == "through"
+        let caught: str = s.use(4, "small_caught", "{}")
+        assert caught.starts_with("falsefazai.run: ") && caught.contains("permissions.commands")
+        assert s.use(5, "small_late", "{}").contains("didn't finish within 0.2 seconds")
+        assert s.use(6, "small_keep", "{\"a\":\"é\"}") == "é1[]true"
+        assert std.sys.Fs.read_text("$dir/store.json")?.contains("\"none\":null")
+        assert s.use(7, "small_out", "{\"a\":\"/etc/passwd\"}").starts_with("error: fazai.read: ")
+        assert s.use(8, "small_when", "{}") == "1970-01-021970number"
+        assert s.use(9, "small_add", "{\"b\":1}").contains("there is no argument")
+        let refused: str = s.use(10, "small_call", "{}")
+        assert refused.starts_with("stringfazai.call: ") && refused.contains("permissions.tools")
+        // Lua that never ends is stopped, also when it catches errors.
+        assert s.use(11, "small_spin", "{}").contains("too much at once")
+        assert s.use(12, "small_add", "{}") == "42"
+        // Cancelling ends the program at once.
+        let begun: u64 = std.sys.Clock.now()
+        s.tell("{\"op\":\"tool\",\"n\":13,\"tool\":\"small_long\",\"args\":\"{}\"}")
+        bfazai.sys.nap(200)
+        s.tell("{\"op\":\"cancel\",\"n\":13}")
+        let over: std.json.Value = s.hear("done", 13)
+        assert flag_of(over, "stopped") && std.sys.Clock.now() - begun < 6 * SECOND
+        s.tell("{\"op\":\"phrase\",\"n\":14,\"index\":1,\"captures\":{\"words\":\"a b\"},\"text\":\"say a b\"}")
+        assert text_of(s.hear("done", 14), "say") == "a b/say a b"
+        s.tell("{\"op\":\"message\",\"n\":15,\"text\":\"it\"}")
+        assert text_of(s.hear("done", 15), "text") == "got it"
+        s.end()
+    }
+}
+
+test "timers, calls to other tools and a plugin that can't load" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-room")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/home")?
+        let s: Side = started(small(dir, "{\"tools\":[\"screenshot\"]}", """
+            local n = 0
+            fazai.every(1, function() n = n + 1; fazai.notify("tick " .. n); return n < 2 end)
+            fazai.tool { name = "shot", description = "d", run = function()
+              local text = fazai.call("screenshot", { of = "all" })
+              local ok, e = pcall(fazai.call, "screenshot")
+              return text .. "|" .. e.kind .. "|" .. tostring(e)
+            end }
+            """))?
+        assert text_of(s.hear("loaded", 0), "op") == "loaded"
+        s.tell("{\"op\":\"tool\",\"n\":1,\"tool\":\"small_shot\",\"args\":\"\"}")
+        let asked: std.json.Value = s.hear("call", 0)
+        assert text_of(asked, "tool") == "screenshot"
+        s.tell("{\"op\":\"answer\",\"text\":\"a picture\",\"kind\":\"\"}")
+        let _ = s.hear("call", 0)
+        // Used from inside its own call.
+        s.tell("{\"op\":\"tool\",\"n\":2,\"tool\":\"small_shot\",\"args\":\"\"}")
+        assert text_of(s.hear("done", 2), "error").contains("waiting for another tool")
+        s.tell("{\"op\":\"answer\",\"text\":\"no\",\"kind\":\"refused\"}")
+        assert text_of(s.hear("done", 1), "text") == "a picture|refused|no"
+        assert text_of(s.hear("notify", 0), "text") == "tick 1"
+        assert text_of(s.hear("notify", 0), "text") == "tick 2"
+        s.end()
+        let bad: Side = started(small(dir, "{}", "local a = 1\nfazai.run({ 'ls' })"))?
+        assert text_of(bad.hear("failed", 0), "msg").contains("while the plugin loads")
+        bad.end()
+        let worse: Side = started(small(dir, "{}", "local = 1"))?
+        assert text_of(worse.hear("failed", 0), "msg").starts_with("main.lua: ")
+        worse.end()
+    }
+}
