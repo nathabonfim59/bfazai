@@ -32,7 +32,11 @@ pub fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bf
     let rest: Vec<str> = args.slice(1, args.len())
     // The window ends what it runs by closing its input, and is gone when that closes by itself.
     if what == "window" {
-        for_window(rest, 0)?
+        let why: str = try { for_window(rest, 0)?; "" } catch {
+            bfazai.Fail { msg } => msg,
+            std.sys.IoError { .. } => "can't write the output",
+        }
+        print(if why == "" { "ok\n" } else { "! ${plain(why)}\n" })?
         return
     }
     let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => fail wrong("can't watch for signals") }
@@ -243,13 +247,16 @@ fn for_window(args: Vec<str>, stop: i32) needs { bfazai.sys.Sys, std.sys.Host } 
     match what {
         "list local" => {
             let e: Engine = engine(.Local)
-            print("${voices_json(Voices { list: local_voices(), problem: e.local.problem() }, e.local.model.dir != own_model().dir)}\n")?
+            let why: str = e.local.problem()
+            // A model that is missing beside a program that is too isn't worth its download yet.
+            let model: str = if why.starts_with(NOT_DOWNLOADED) { "absent" } else if e.local.model.problem() != "" { "" } else if e.local.model.dir == own_model().dir { "here" } else { "borrowed" }
+            print("${voices_json(Voices { list: local_voices(), problem: why }, model)}\n")?
         },
         "list system" => {
             let e: Engine = engine(.System)
             let v: Voices = system_voices(mut e, stop)
             finish(mut e)
-            print("${voices_json(v, false)}\n")?
+            print("${voices_json(v, "")}\n")?
         },
         "try en" => try_voice("en", stop)?,
         "try pt" => try_voice("pt", stop)?,
@@ -259,12 +266,12 @@ fn for_window(args: Vec<str>, stop: i32) needs { bfazai.sys.Sys, std.sys.Host } 
     }
 }
 
-fn voices_json(v: Voices, borrowed: bool) -> str {
+fn voices_json(v: Voices, model: str) -> str {
     let o: bfazai.Obj = bfazai.obj()
     o.text("problem", v.problem)
     o.raw("hidden", "${v.hidden}")
-    // The model is fazai's copy, which bfazai uses but doesn't remove.
-    o.flag("borrowed", borrowed)
+    // The local model: "here", "absent", or "borrowed" for fazai's copy, which bfazai doesn't remove.
+    o.text("model", model)
     let all: Vec<str> = []
     for x in v.list {
         let one: bfazai.Obj = bfazai.obj()

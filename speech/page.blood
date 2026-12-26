@@ -1,0 +1,327 @@
+/// The Voice group of the window's Settings page: what it holds, what its buttons do, and its rows.
+/// What it asks for is done by `bfazai voice window`, so the window never waits.
+namespace bfazai.pages
+
+/// What a button of the group does.
+@derive(Copy, Eq)
+pub enum Voicing {
+    /// Ask the engine again.
+    Look
+    UseSystem
+    Download
+    Cancel
+    Remove
+    /// Say a line with the voice of a language, 0 for English and 1 for Portuguese, or silence it.
+    Try(u64)
+    Quiet
+}
+
+pub struct Panel {
+    /// The engine `voices` and `problem` are about, "" for none.
+    looked: str = ""
+    voices: Vec<bfazai.speech.Voice> = []
+    hidden: u64 = 0
+    /// Why the engine can't speak, or "".
+    problem: str = ""
+    /// The local model: "here", "borrowed" when it is fazai's copy, "absent", or "" for unknown.
+    model: str = ""
+    /// The language being tried, and why the last trial didn't work.
+    trying: Option<u64> = .None
+    tried: u64 = 0
+    trial_error: str = ""
+    downloading: bool = false
+    cancelling: bool = false
+    removing: bool = false
+    done: u64 = 0
+    total: u64 = 0
+    model_error: str = ""
+}
+
+/// The settings of the group, by the number `Do` knows them by.
+const SPEAK_STEPS: u64 = 9
+const SPEAK_REPLIES: u64 = 10
+const ENGINE: u64 = 11
+const VOICE_EN: u64 = 12
+const VOICE_PT: u64 = 13
+const SPEED: u64 = 14
+const VOLUME: u64 = 15
+const ENGINES: [str; 2] = ["local", "system"]
+const LANGS: [str; 2] = ["en", "pt"]
+const SPEEDS: [u64; 4] = [75, 100, 125, 150]
+const VOLUMES: [u64; 4] = [40, 60, 80, 100]
+/// The groups of the keyboard for the buttons, after those of the settings.
+const VOICE_BUTTONS: u64 = 100
+
+fn megabytes(n: u64) -> u64 { (n + 500_000) / 1_000_000 }
+
+/// The voices of a language, 0 for English and 1 for Portuguese.
+fn Panel.of(v: Panel, k: u64) -> Vec<bfazai.speech.Voice> { v.voices.filter { x => std.text.ascii_lower_str(x.lang).starts_with(LANGS[k]) } }
+
+fn chosen_voice(s: bfazai.config.Settings, k: u64) -> str { if k == 0 { s.speak_voice_en.clone() } else { s.speak_voice_pt.clone() } }
+
+/// The engine whose voices are still to be looked for, or "". Nothing is asked while speech is off.
+pub fn Pages.unheard(p: Pages) -> str { if p.settings.speak_engine != p.voice.looked && bfazai.speech.on(p.settings) { p.settings.speak_engine.clone() } else { "" } }
+
+fn voice_fields(p: Pages) -> Vec<Field> {
+    let s: bfazai.config.Settings = p.settings.clone()
+    let icon: str = bfazai.icons.SPEAKER.clone()
+    let speed: u64 = if s.speak_speed == 0 { 100 } else { s.speak_speed }
+    let volume: u64 = if s.speak_volume == 0 { 80 } else { s.speak_volume }
+    [
+        Field { title: "Say what bfazai is doing", hint: "Reads the capsule's steps aloud, with the names of buttons and windows. Text it types and commands are never read. All of it stays on this computer.", icon, options: ["On", "Off"], at: yes(s.speak_steps), flag: true },
+        Field { title: "Read the start of the answer", hint: "The first sentence only. The whole answer is on the screen.", icon: bfazai.icons.CHAT, options: ["On", "Off"], at: yes(s.speak_replies), flag: true },
+        Field { title: "Voice engine", hint: if s.speak_engine == "" { "Choose one. bfazai stays silent until then." } else { "bfazai never changes this by itself." }, icon: bfazai.icons.MODEL, options: ["Local model", "System voice"], at: index(ENGINES.to_vec(), s.speak_engine), other: "Not chosen" },
+        p.voice_field(0),
+        p.voice_field(1),
+        Field { title: "Speed", hint: "", icon: bfazai.icons.EFFORT, options: ["Slow", "Normal", "Fast", "Faster"], at: SPEEDS.to_vec().find_index({ x => x == speed }) ?? 4, other: "$speed%" },
+        Field { title: "Volume", hint: "", icon: bfazai.icons.SPEAKER, options: ["40%", "60%", "80%", "100%"], at: VOLUMES.to_vec().find_index({ x => x == volume }) ?? 4, other: "$volume%" },
+    ]
+}
+
+fn Pages.voice_field(p: Pages, k: u64) -> Field {
+    let all: Vec<bfazai.speech.Voice> = p.voice.of(k)
+    let id: str = chosen_voice(p.settings, k)
+    let names: Vec<str> = ["Default voice"]
+    let at: u64 = if id == "" { 0 } else { all.len() + 1 }
+    for i in 0..all.len() {
+        names.push("${all[i].name} (${all[i].lang})")
+        if all[i].id == id { at = i + 1 }
+    }
+    let hint: str = if p.voice.looked != p.settings.speak_engine { "Looking for voices…" } else if all.is_empty() { if k == 0 { "No English voice was found, so the steps aren't read. espeak-ng and RHVoice have English voices." } else { "No Portuguese voice was found, so answers in Portuguese aren't read. espeak-ng and RHVoice have Portuguese voices." } } else if at > all.len() { "The chosen voice isn't on this computer any more. Choose another." } else if k == 0 { "Reads the steps, and answers in English." } else { "Reads answers in Portuguese." }
+    Field { title: if k == 0 { "English voice" } else { "Portuguese voice" }, hint, icon: bfazai.icons.SPEAKER, options: names, at, other: bfazai.speech.name_of(id), menu: true }
+}
+
+fn Pages.set_voice(mut p: Pages, field: u64, at: u64) {
+    match field {
+        9 => p.settings.speak_steps = at == 0,
+        10 => p.settings.speak_replies = at == 0,
+        11 => if at < 2 && p.settings.speak_engine != ENGINES[at] {
+            p.settings.speak_engine = ENGINES[at].clone()
+            // No two engines name their voices alike.
+            p.settings.speak_voice_en = ""
+            p.settings.speak_voice_pt = ""
+            p.voice.trial_error = ""
+        },
+        12 => p.settings.speak_voice_en = p.voice_id(0, at),
+        13 => p.settings.speak_voice_pt = p.voice_id(1, at),
+        14 => if at < 4 { p.settings.speak_speed = SPEEDS[at] },
+        15 => if at < 4 { p.settings.speak_volume = VOLUMES[at] },
+        _ => {},
+    }
+}
+
+/// The voice behind an option, "" for the default.
+fn Pages.voice_id(p: Pages, k: u64, at: u64) -> str {
+    let all: Vec<bfazai.speech.Voice> = p.voice.of(k)
+    if at == 0 || at > all.len() { "" } else { all[at - 1].id.clone() }
+}
+
+/// A button of the group was pressed.
+fn Pages.voicing(mut p: Pages, a: Voicing) -> Job {
+    let busy: bool = p.voice.downloading || p.voice.removing
+    match a {
+        .Look => {
+            p.voice.looked = ""
+            return .List
+        },
+        .UseSystem => {
+            p.set_voice(ENGINE, 1)
+            return .Save
+        },
+        .Download => if !busy {
+            p.voice.downloading = true
+            p.voice.done = 0
+            p.voice.total = bfazai.speech.model_size()
+            p.voice.model_error = ""
+            if p.focus == .Some(.Voice(.Download)) { p.focus = .Some(.Voice(.Cancel)) }
+            return .Voice(a)
+        },
+        .Cancel => if p.voice.downloading && !p.voice.cancelling {
+            p.voice.cancelling = true
+            return .Voice(a)
+        },
+        .Remove => if !busy {
+            p.voice.removing = true
+            p.voice.model_error = ""
+            return .Voice(a)
+        },
+        .Try(k) => {
+            if p.voice.trying is .Some(_) { return .Voice(.Quiet) }
+            p.voice.trying = .Some(k)
+            p.voice.tried = k
+            p.voice.trial_error = ""
+            return .Voice(a)
+        },
+        .Quiet => {},
+    }
+    .Nothing
+}
+
+/// What `bfazai voice window` is run with for a button, or "" when a running one ends instead.
+pub fn Voicing.words(a: Voicing) -> str {
+    match a {
+        .Download => "download",
+        .Remove => "remove",
+        .Try(k) => "try ${LANGS[k]}",
+        _ => "",
+    }
+}
+
+/// How far the download is, from the last whole line it printed; answers whether that is news.
+pub fn Pages.progress(mut p: Pages, said: str) -> bool {
+    let all: Vec<str> = said.split("\n")
+    if all.len() < 2 { return false }
+    let two: Vec<str> = all[all.len() - 2].split(" ")
+    if two.len() != 2 { return false }
+    let (done, total) = try { (std.num.parse_u64(two[0])?, std.num.parse_u64(two[1])?) } catch { _ => return false }
+    if total == 0 || done == p.voice.done { return false }
+    p.voice.done = std.num.min(done, total)
+    p.voice.total = total
+    true
+}
+
+/// What a finished `bfazai voice window` with these words said. Its last line is "ok", or "! " and why not.
+pub fn Pages.voiced(mut p: Pages, words: str, said: str) {
+    let last: str = ""
+    for l in said.lines() { if l != "" { last = l.clone() } }
+    let why: str = if last == "ok" { "" } else if last.starts_with("! ") { last[2..last.len()].clone() } else { "bfazai's own helper ended unexpectedly" }
+    match words {
+        "download" => {
+            p.voice.model_error = if p.voice.cancelling { "" } else { why.clone() }
+            p.voice.downloading = false
+            p.voice.cancelling = false
+            p.voice.looked = ""
+        },
+        "remove" => {
+            p.voice.model_error = why.clone()
+            p.voice.removing = false
+            p.voice.looked = ""
+        },
+        "list local" => p.looked("local", said.lines(), why),
+        "list system" => p.looked("system", said.lines(), why),
+        _ => {
+            p.voice.trying = .None
+            p.voice.trial_error = why.clone()
+        },
+    }
+}
+
+/// Takes in the voices of an engine, unless another one was chosen meanwhile.
+fn Pages.looked(mut p: Pages, engine: str, said: Vec<str>, why: str) {
+    if p.settings.speak_engine != engine { return }
+    p.voice.looked = engine.clone()
+    p.voice.voices = []
+    p.voice.hidden = 0
+    p.voice.model = ""
+    p.voice.problem = why.clone()
+    if why != "" { return }
+    let v: std.json.Value = std.json.Value.parse(said[0]) catch { std.json.Bad { .. } => std.json.Value.Null }
+    p.voice.problem = word(v, "problem")
+    p.voice.model = word(v, "model")
+    p.voice.hidden = if v.get_view("hidden") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+    let i: u64 = 0
+    while try { let x: std.json.Value = v.get("voices")?.at(i)?; p.voice.voices.push(bfazai.speech.Voice { id: word(x, "id"), name: word(x, "name"), lang: word(x, "lang") }); true } catch { NotFound { .. } => false } { i += 1 }
+}
+
+fn word(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+// ---- its rows ----
+
+/// The text with a capital first letter.
+fn capital(s: str) -> str {
+    let n: u64 = s.floor_char_boundary(1)
+    let first: str = s[0..n].clone()
+    let rest: str = s[n..s.len()].clone()
+    "${std.text.ascii_upper_str(first)}$rest"
+}
+
+/// The rows of the group. While nothing is read aloud there are only the two switches.
+fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f64) -> Vec<Line> {
+    let v: Panel = p.voice.clone()
+    let s: bfazai.config.Settings = p.settings.clone()
+    let all: Vec<Field> = fields(p)
+    let rows: Vec<Line> = []
+    let shown: Vec<u64> = if bfazai.speech.on(s) { [SPEAK_STEPS, SPEAK_REPLIES, ENGINE] } else { [SPEAK_STEPS, SPEAK_REPLIES] }
+    for i in shown {
+        let f: Field = all[i].clone()
+        rows.push(Line { icon: f.icon.clone(), tone: k.icon, title: f.title.clone(), hint: f.hint.clone(), hint_tone: k.muted, control: p.control_of(t, i, f, w) })
+    }
+    if !bfazai.speech.on(s) { return rows }
+    if s.speak_engine == "" {
+        rows.push(Line { icon: bfazai.icons.INFO, tone: k.icon, title: "Local model (suggested)", hint: "English only, ${megabytes(bfazai.speech.model_size())} MB, downloaded once from ${bfazai.speech.MODEL_SOURCE}.", hint_tone: k.muted })
+        rows.push(Line { icon: bfazai.icons.INFO, tone: k.icon, title: "System voice", hint: "The voices this computer already has, in English and Portuguese.", hint_tone: k.muted })
+        return rows
+    }
+    let local: bool = s.speak_engine == "local"
+    let known: bool = v.looked == s.speak_engine
+    // A model that is only missing has its own row, with the download.
+    let wrong: bool = known && v.problem != "" && v.model != "absent"
+    if wrong {
+        rows.push(Line {
+            icon: bfazai.icons.WARN, tone: k.warn, title: "It can't speak", hint: "${capital(v.problem)}.", hint_tone: k.warn,
+            fix: if local { "" } else { "The system voice needs speech-dispatcher and a voice such as espeak-ng or RHVoice. Install them with your package manager, then look again." },
+            control: .Push("Look again", .Voice(.Look)),
+        })
+        if local { rows.push(Line { icon: bfazai.icons.SPEAKER, tone: k.icon, title: "System voice", hint: "The voices this computer already has, in English and Portuguese.", hint_tone: k.muted, control: .Push("Use the system voice", .Voice(.UseSystem)) }) }
+    }
+    if local { p.model_rows(k, known, wrong, mut rows) } else if !wrong {
+        for i in 0..2 {
+            let f: Field = all[VOICE_EN + i].clone()
+            let gone: bool = known && f.at > f.options.len() - 1
+            let error: str = if v.trial_error != "" && v.tried == i { "The test didn't work: ${v.trial_error}." } else { "" }
+            rows.push(Line { icon: f.icon.clone(), tone: k.icon, title: f.title.clone(), hint: f.hint.clone(), hint_tone: if gone { k.warn } else { k.muted }, fix: error, control: if known && f.options.len() > 1 { .Voices(VOICE_EN + i, i) } else { .Nothing } })
+        }
+        if v.hidden > 0 { rows.push(Line { icon: bfazai.icons.INFO, tone: k.icon, title: "Voices left out", hint: "${bfazai.speech.hidden_text(v.hidden)}.", hint_tone: k.muted }) }
+    }
+    for i in [SPEED, VOLUME] {
+        let f: Field = all[i].clone()
+        rows.push(Line { icon: f.icon.clone(), tone: k.icon, title: f.title.clone(), hint: "", hint_tone: k.muted, control: p.control_of(t, i, f, w) })
+    }
+    rows
+}
+
+/// The local model: what it is, how far its download is, and a test.
+fn Pages.model_rows(p: Pages, k: bfazai.theme.Theme, known: bool, wrong: bool, mut rows: Vec<Line>) {
+    let v: Panel = p.voice.clone()
+    let here: bool = v.model == "here" || v.model == "borrowed"
+    let busy: bool = v.downloading || v.removing
+    // An engine that can't work offers no download, only what is there already.
+    if wrong && !here && !busy { return }
+    let licence: str = "${bfazai.speech.MODEL_LICENCE} licence."
+    let hint: str = if v.removing { "Removing the model…" } else if v.cancelling { "Cancelling…" } else if v.downloading { "${megabytes(v.done)} of ${megabytes(v.total)} MB" } else if !known { "Looking for voices…" } else if v.model == "borrowed" { "On this computer, downloaded by fazai. English only: answers in Portuguese aren't read. $licence" } else if here { "On this computer. English only: answers in Portuguese aren't read. $licence" } else { "${megabytes(bfazai.speech.model_size())} MB from ${bfazai.speech.MODEL_SOURCE}. English only. $licence" }
+    let control: Control = if v.cancelling || v.removing { .Nothing } else if v.downloading { .Progress } else if v.model == "here" && known { .Push("Remove the model", .Voice(.Remove)) } else if v.model == "absent" && known { .Push("Download", .Voice(.Download)) } else { .Nothing }
+    rows.push(Line { icon: bfazai.icons.MODEL, tone: k.icon, title: bfazai.speech.MODEL_NAME.clone(), hint, hint_tone: k.muted, fix: if v.model_error == "" { "" } else { "That didn't work: ${v.model_error}." }, control })
+    if !here || busy || wrong || !known { return }
+    rows.push(Line { icon: bfazai.icons.SPEAKER, tone: k.icon, title: "Test the local model", hint: if v.trial_error == "" { "Says a line with the speed and volume below." } else { "The test didn't work: ${v.trial_error}." }, hint_tone: if v.trial_error == "" { k.muted } else { k.warn }, control: .Push(p.test_name(0), .Voice(.Try(0))) })
+}
+
+fn Pages.test_name(p: Pages, k: u64) -> str { if p.voice.trying == .Some(k) { "Stop" } else { "Test" } }
+
+/// How wide a voice's test button is, with the gap before it.
+fn Pages.test_width(p: Pages, t: bfazai.paint.Type, k: u64) -> f64 { button_width(t, p.test_name(k)) + 16.0 }
+
+/// A button at the end of a row.
+fn Pages.push(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, s: str, what: Do, right: f64, middle: f64) {
+    let w: f64 = button_width(t, s)
+    let r: bfazai.Rect = box(right - w, middle - 14.0, w, bfazai.theme.BUTTON_H)
+    b.plate(r, bfazai.theme.BUTTON_R, if p.hover == .Some(what) { b.k.button_hover } else { b.k.button }, b.k.button_line)
+    b.write(mut t, s, r.x + 12.0, middle, bfazai.theme.STRONG, b.k.text)
+    let group: u64 = match what {
+        .Voice(.Try(k)) => VOICE_BUTTONS + 10 + k,
+        .Voice(.Look) => VOICE_BUTTONS,
+        .Voice(.UseSystem) => VOICE_BUTTONS + 1,
+        _ => VOICE_BUTTONS + 2,
+    }
+    p.reach(mut b, r, bfazai.theme.BUTTON_R, what, group, true)
+}
+
+const BAR_W: f64 = 96.0
+
+/// The download's bar, before its Cancel button.
+fn Pages.bar(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, right: f64, middle: f64) {
+    p.push(mut b, mut t, "Cancel", .Voice(.Cancel), right, middle)
+    let r: bfazai.Rect = box(right - button_width(t, "Cancel") - 16.0 - BAR_W, middle - 3.0, BAR_W, 6.0)
+    b.plate(r, 3.0, b.k.track, b.k.line)
+    let part: f64 = p.voice.done.to_f64() / std.num.max(p.voice.total, 1).to_f64()
+    if part > 0.0 { b.fill(box(r.x, r.y, (BAR_W * part.min(1.0)).max(6.0), r.h), 3.0, b.k.accent) }
+}

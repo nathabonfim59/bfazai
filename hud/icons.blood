@@ -29,6 +29,7 @@ pub const EDGE: str = "R 3 4 18 16 2 M 8 8 L 16 8"
 pub const THEME: str = "M 20.95 12.89 A 12 12 9 5.7 264.3 M 20.95 12.89 A 16.5 7.5 7 50.5 219.5"
 pub const KEYBOARD: str = "R 2 5 20 14 2 M 6 9 L 6.1 9 M 10 9 L 10.1 9 M 14 9 L 14.1 9 M 18 9 L 18.1 9 M 6 12 L 6.1 12 M 10 12 L 10.1 12 M 14 12 L 14.1 12 M 18 12 L 18.1 12 M 8 15.5 L 16 15.5"
 pub const MIC: str = "R 9 3 6 11 3 M 5.5 11 L 5.5 11.5 A 12 11.5 6.5 180 0 M 12 18 L 12 21 M 8.5 21 L 15.5 21"
+pub const SPEAKER: str = "M 4 9.5 L 8 9.5 L 13 5 L 13 19 L 8 14.5 L 4 14.5 L 4 9.5 M 15.5 9 A 13.5 12 3.6 -56 56 M 17.5 6 A 13.5 12 7.2 -56 56"
 pub const PENCIL: str = "M 4 20 L 5 15.5 L 16 4.5 L 19.5 8 L 8.5 19 L 4 20 M 13.5 7 L 17 10.5"
 /// The mark of design/logo: a drop with the pointer cut out.
 pub const MARK: str = "F M 12 1 L 14 5.2 L 18 9.3 L 20 12.3 A 12 14.8 8.4 -18 198 L 4 12.3 L 6 9.3 L 10 5.2 L 12 1 X M 8.6 8.5 L 8.6 19.6 L 11.2 17.2 L 13 21 L 15 20.1 L 13.2 16.3 L 16.8 16 L 8.6 8.5"

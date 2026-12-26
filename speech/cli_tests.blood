@@ -19,7 +19,7 @@ test "voices are listed, and the hidden ones counted" {
     let v: Voices = Voices { list: [Voice { id: "rhvoice/Letícia", name: "Letícia", lang: "pt-BR" }], hidden: 2 }
     assert voice_lines(v) == "  pt-BR   Letícia                        rhvoice/Letícia\n  2 voices aren't listed because bfazai can't tell that they work offline\n"
     assert voice_lines(Voices {}) == "  none\n"
-    assert voices_json(v, false) == r#"{"problem":"","hidden":2,"borrowed":false,"voices":[{"id":"rhvoice/Letícia","name":"Letícia","lang":"pt-BR"}]}"#
+    assert voices_json(v, "here") == r#"{"problem":"","hidden":2,"model":"here","voices":[{"id":"rhvoice/Letícia","name":"Letícia","lang":"pt-BR"}]}"#
 }
 
 test "the download tells how far it is, and a stop ends it" {

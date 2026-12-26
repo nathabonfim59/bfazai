@@ -18,12 +18,13 @@ pub enum Do {
     Shut
     Edit
     Check
+    Voice(Voicing)
     /// Something that only covers what is under it.
     Still
 }
 
 /// What the window has to carry out.
-pub enum Job { Nothing, Save, Forget(str), Check, List }
+pub enum Job { Nothing, Save, Forget(str), Check, List, Voice(Voicing) }
 
 /// Something the keyboard can reach. Tab goes from group to group, the arrows within one.
 @derive(Copy)
@@ -56,6 +57,8 @@ pub struct Pages {
     /// The models of an agent that has its own list, and the agent they belong to.
     pub models: Vec<str> = []
     pub models_of: str = ""
+    /// The Voice group of the settings.
+    pub voice: Panel = Panel {}
     /// The desktop prefers light windows.
     pub light: bool = false
     /// The setting whose menu is open, the option the keyboard is on, and how far it is scrolled.
@@ -157,7 +160,7 @@ fn fields(p: Pages) -> Vec<Field> {
     }
     let within: u64 = 5
     for i in 0..5 { if WINDOWS[i] * MINUTE == s.continue_within { within = i } }
-    [
+    let all: Vec<Field> = [
         Field { title: "Agent", hint: "Runs the conversation, with your own login", icon: bfazai.icons.AGENT, options: AGENT_NAMES.to_vec(), at: index(AGENTS.to_vec(), agent_of(s)) },
         p.model_field(),
         Field { title: "Effort", hint: "How long the agent thinks before acting", icon: bfazai.icons.EFFORT, options: ["Default", "Low", "Medium", "High", "X-high", "Max"], at: index(EFFORTS.to_vec(), s.effort), menu: true },
@@ -168,6 +171,8 @@ fn fields(p: Pages) -> Vec<Field> {
         Field { title: "Capsule position", hint: "The edge of the screen the capsule appears on", icon: bfazai.icons.EDGE, options: ["Top", "Bottom"], at: if s.hud_edge == "bottom" { 1 } else { 0 } },
         Field { title: "Theme", hint: "How this window looks. The capsule is always dark", icon: bfazai.icons.THEME, options: ["System", "Light", "Dark"], at: index(THEMES.to_vec(), s.theme) },
     ]
+    for f in voice_fields(p) { all.push(f.clone()) }
+    all
 }
 
 /// Whether the window is light: as chosen, else as the desktop is.
@@ -177,6 +182,10 @@ pub fn Pages.is_light(p: Pages) -> bool { if p.settings.theme == "" { p.light } 
 const GROUPS: [(str, u64, u64); 3] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 9)]
 
 fn Pages.set(mut p: Pages, field: u64, at: u64) {
+    if field >= SPEAK_STEPS {
+        p.set_voice(field, at)
+        return
+    }
     let models: Vec<str> = p.choices()
     let s: bfazai.config.Settings = p.settings.clone()
     match field {
@@ -309,6 +318,7 @@ fn Pages.act(mut p: Pages, what: Do) -> Job {
         },
         .Edit => p.edit = .Some(p.settings.model.clone()),
         .Check => return .Check,
+        .Voice(a) => return p.voicing(a),
         _ => {},
     }
     .Nothing

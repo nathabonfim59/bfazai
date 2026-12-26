@@ -63,6 +63,9 @@ pub fn model() -> Model needs { std.sys.Host } {
     if own.problem() != "" && other.problem() == "" { other } else { own }
 }
 
+/// How many bytes the pinned model has, for whoever asks before downloading it.
+pub fn model_size() -> u64 { Model { dir: "", pieces: pinned() }.size() }
+
 /// How many bytes a download fetches in all.
 pub fn Model.size(m: Model) -> u64 {
     let n: u64 = 0
