@@ -5,7 +5,8 @@ namespace bfazai.stage
 /// in the picture, nor take a click meant for what is under it.
 const PATIENCE: u64 = 1_000 * bfazai.MS
 const LAST_WORDS: u64 = 1_000 * bfazai.MS
-const HEARD_MOST: u64 = 1048576
+/// A message of a page and what is around it.
+const HEARD_MOST: u64 = 2 * PAGE_MESSAGE
 const BETWEEN: f64 = 12.0
 
 struct Show {
@@ -13,6 +14,8 @@ struct Show {
     key: u64
     id: str
     mode: str
+    /// An HTML page.
+    page: bool = false
     child: bfazai.sys.Child
     link: bfazai.sys.Lines
     h: f64 = 0.0
@@ -29,6 +32,8 @@ pub enum Happened {
     Closed { key: u64, id: str, broke: bool }
     /// It covers the capsule now.
     Mapped
+    /// HTML pages can't be shown here after all.
+    Cannot(str)
 }
 
 pub struct Stages {
@@ -57,7 +62,7 @@ pub fn Stages.show(mut s: Stages, key: u64, json: std.json.Value) needs { bfazai
     let v: bfazai.plugin.View = tidied(bfazai.plugin.view_from(json))
     let line: str = "{\"op\":\"show\",\"view\":${json.encode()}}"
     let old: Option<u64> = s.all.find_index { x => x.key == key }
-    if old is .Some(i) && s.all[i].mode == v.mode && !s.all[i].dead {
+    if old is .Some(i) && s.all[i].mode == v.mode && s.all[i].page == (v.html != "") && !s.all[i].dead {
         s.all[i].id = v.id.clone()
         s.all[i].tell(line)
         return
@@ -65,8 +70,8 @@ pub fn Stages.show(mut s: Stages, key: u64, json: std.json.Value) needs { bfazai
     if s.exe == "" { fail bfazai.Fail { msg: "there is no screen to show it on" } }
     let env: Vec<str> = []
     for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
-    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["bfazai", ROOM.clone()], program: s.exe.clone(), env, cwd: "/", stdin: true }) catch { e => fail bfazai.Fail { msg: "can't open a view: ${e.text()}" } }
-    let n: Show = Show { key, id: v.id.clone(), mode: v.mode.clone(), child, link: bfazai.sys.lines(HEARD_MOST) }
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["bfazai", if v.html == "" { ROOM.clone() } else { WEB_ROOM.clone() }], program: s.exe.clone(), env, cwd: "/", stdin: true }) catch { e => fail bfazai.Fail { msg: "can't open a view: ${e.text()}" } }
+    let n: Show = Show { key, id: v.id.clone(), mode: v.mode.clone(), page: v.html != "", child, link: bfazai.sys.lines(HEARD_MOST) }
     n.tell("{\"op\":\"edge\",\"low\":${s.low},\"still\":${s.still}}")
     n.tell("{\"op\":\"away\",\"on\":${s.away}}")
     if s.hidden { n.tell("{\"op\":\"hide\"}") }
@@ -85,6 +90,12 @@ fn Stages.end(mut s: Stages, i: u64) needs { bfazai.sys.Sys, std.sys.Clock } {
 
 /// Closes a plugin's view without an event.
 pub fn Stages.close_of(mut s: Stages, key: u64) needs { bfazai.sys.Sys, std.sys.Clock } { if s.all.find_index({ x => x.key == key }) is .Some(i) { s.end(i) } }
+
+/// Hands JSON to a plugin's page, if it is still the one on the screen.
+pub fn Stages.post(mut s: Stages, key: u64, id: str, data: str) needs { bfazai.sys.Sys } { for x in mut s.all { if x.key == key && x.id == id && x.page { x.tell("{\"op\":\"post\",\"data\":${bfazai.plugin.json_text(data)}}") } } }
+
+/// The plugins whose view is a page.
+pub fn Stages.pages(s: Stages) -> Vec<(u64, str)> { s.all.filter({ x => x.page }).map { x => (x.key, x.id.clone()) } }
 
 /// Puts the panels below each other, the oldest at the edge.
 fn Stages.arrange(mut s: Stages) needs { bfazai.sys.Sys } {
@@ -194,6 +205,7 @@ fn Stages.hear(mut s: Stages) needs { bfazai.sys.Sys } {
             match bfazai.plugin.text_of(v, "op") {
                 "done" => s.all[i].waits = false,
                 "mapped" => s.news.push(.Mapped),
+                "cannot" => s.news.push(.Cannot(bfazai.plugin.text_of(v, "why"))),
                 "size" => {
                     if v.get_view("h") is .Some(h) { s.all[i].h = h.as_f64() ?? 0.0 }
                     sized = true

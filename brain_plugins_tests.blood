@@ -162,3 +162,50 @@ test "a phrase runs without the agent, which hears of it later with what plugins
         assert got.split("</bfazai_context>").len() == 2
     }
 }
+
+/// Asks for something about plugins as a command that runs, or as the user, and waits until it is answered or asked about.
+fn ordered(mut b: Brain, id: u64, ours: bool, what: str, params: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.json.Bad } {
+    b.order(Caller { conn: 9, id }, bfazai.origin.Origin { ours, command: if ours { "m1" } else { "" } }, what, std.json.Value.parse(params)?)
+}
+
+fn answered(b: Brain, id: u64) -> str {
+    for a in b.answers { if a.to.conn == 9 && a.to.id == id { return if a.error != "" { "!${a.error}" } else { "ok" } } }
+    ""
+}
+
+test "what a command asks for about plugins is asked about, and what only takes away isn't" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-turns")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let b: Brain = helped(dir, "sleep 60", .Yolo)?
+        defer over(mut b)
+        // Nobody to ask for a command whose request is over.
+        ordered(mut b, 1, true, "enable", "{\"ID\":\"helper\"}")?
+        assert wait_until(mut b, { x => answered(x, 1) != "" })
+        std.r#test.assert_eq("no request", answered(b, 1).starts_with("!a command asked for this"), true)
+        ready(mut b)
+        b.commands.begin("m1", "npm test")
+        // Off is free, on is not, and neither is a folder; also in yolo.
+        ordered(mut b, 2, true, "disable", "{\"ID\":\"helper\"}")?
+        assert wait_until(mut b, { x => answered(x, 2) == "ok" }) && b.plugins.owner("helper_echo") == ""
+        ordered(mut b, 3, true, "enable", "{\"ID\":\"helper\"}")?
+        assert until(mut b, .Waiting) && answered(b, 3) == ""
+        std.r#test.assert_eq("title", asking(b).title.contains("Turning on the plugin Helper") || asking(b).detail.contains("Turning on the plugin Helper"), true)
+        assert b.decide(false) && wait_until(mut b, { x => answered(x, 3) != "" })
+        std.r#test.assert_eq("a no", answered(b, 3), "!the user didn't agree to it")
+        assert b.plugins.owner("helper_echo") == ""
+        ordered(mut b, 4, true, "enable", "{\"ID\":\"helper\"}")?
+        assert until(mut b, .Waiting) && b.decide(true) && wait_until(mut b, { x => answered(x, 4) == "ok" })
+        assert wait_until(mut b, { x => x.plugins.owner("helper_echo") == "helper" })
+        ordered(mut b, 5, true, "folder", "{\"ID\":\"helper\",\"Path\":\"~/docs\",\"On\":true}")?
+        assert until(mut b, .Waiting) && b.plugins.choices_of("helper").folders.is_empty()
+        assert b.decide(true) && wait_until(mut b, { x => answered(x, 5) == "ok" }) && b.plugins.choices_of("helper").folders.len() == 1
+        // The user's own word needs no question.
+        ordered(mut b, 6, false, "folder", "{\"ID\":\"helper\",\"Path\":\"~/docs\",\"On\":false}")?
+        assert wait_until(mut b, { x => answered(x, 6) == "ok" }) && b.plugins.choices_of("helper").folders.is_empty()
+        ordered(mut b, 7, false, "enable", "{\"ID\":\"nobody\"}")?
+        assert answered(b, 7).starts_with("!")
+    }
+}

@@ -105,3 +105,46 @@ test "what the user does in a view arrives, and closing it ends it" {
         assert s.open().is_empty()
     }
 }
+
+test "a page gets its messages, what it sends comes back, and another kind of view is another process" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, r#"echo "{\"op\":\"event\",\"fields\":{\"kind\":\"$1\"}}"
+while read -r l; do
+  case "$l" in
+    *'"post"'*) echo '{"op":"event","fields":{"kind":"message","data":'"$(echo "$l" | tr -dc 0-9)"'}}';;
+  esac
+done"#)?
+        defer s.close()
+        s.show(1, std.json.Value.parse("{\"id\":\"p\",\"mode\":\"window\",\"html\":\"<p>\"}")?)?
+        assert s.pages() == [(1, "p")]
+        s.post(1, "other", "5")
+        s.post(2, "p", "6")
+        s.post(1, "p", "7")
+        let got: Vec<Happened> = until(mut s, 2)
+        assert got.len() == 2 && got[0] is .Did { fields: a, .. } && bfazai.plugin.text_of(a, "kind") == WEB_ROOM && got[1] is .Did { fields: b, .. } && bfazai.plugin.number_in(b, "data") == 7.0
+        s.show(1, sample("p", "window")?)?
+        assert s.pages().is_empty() && s.open() == [(1, "p")]
+        assert until(mut s, 1)[0] is .Did { fields: c, .. } && bfazai.plugin.text_of(c, "kind") == ROOM
+    }
+}
+
+test "where pages can't be shown the reason comes back" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, "echo '{\"op\":\"cannot\",\"why\":\"no sandbox\"}'")?
+        defer s.close()
+        s.show(1, std.json.Value.parse("{\"id\":\"p\",\"mode\":\"window\",\"html\":\"<p>\"}")?)?
+        let got: Vec<Happened> = until(mut s, 2)
+        assert got.len() == 2 && got[0] is .Cannot(why) && why == "no sandbox" && got[1] is .Closed { broke: true, .. }
+    }
+}
+
+test "keys that copy open the clipboard, others don't" {
+    for k in [0x63u32, 0x43, 0x78, 0xff63] { assert copies(k, CONTROL) && !copies(k, 0) }
+    assert copies(0xffff, SHIFT) && !copies(0xffff, CONTROL) && !copies(0x76, CONTROL)
+}

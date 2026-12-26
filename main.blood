@@ -31,6 +31,11 @@ BFAZAI_TRACE_DIR=<dir> makes the daemon write the times of its steps there
 pub fn main() -> u8 {
     provide { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host } {
         let args: Vec<str> = std.os.args()
+        if args.len() == 1 && args[0] == bfazai.stage.WEB_ROOM {
+            // The only one with the system's web engine, and so with calls that Blood can't check.
+            provide { std.Unsafe } { provide { bfazai.stage.Lib } { bfazai.stage.serve_page() } }
+            return 0
+        }
         let why: str = try { command(args)?; "" } catch {
             Fail { msg } => msg,
             std.sys.IoError { .. } => "can't write the output",

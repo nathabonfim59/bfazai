@@ -9,6 +9,7 @@ Package {
             "posix_spawnp", "posix_spawn_file_actions_*", "posix_spawnattr_*", "signal",
             "socket", "socketpair", "connect", "bind", "listen", "accept4", "getsockopt", "umask", "localtime_r", "gmtime_r", "mktime", "strftime", "syscall", "statx",
             "readlinkat", "mkdirat", "unlinkat", "renameat", "fchmod", "getpid", "getppid", "clock_gettime", "prctl",
+            "dlopen", "dlsym", "calloc", "free", "bfazai_web_*", "@indirect",
             "signalfd", "sigprocmask", "fork", "setpgid", "dup2", "execvp", "_exit",
         ]
     }

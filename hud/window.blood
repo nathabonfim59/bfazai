@@ -53,6 +53,7 @@ struct Window {
     seat: u32 = 0
     pointer: u32 = 0
     keyboard: u32 = 0
+    activation: u32 = 0
     shapes: u32 = 0
     shape: u32 = 0
     outputs: Map<u32, i32>
@@ -109,6 +110,7 @@ fn Window.global(mut w: Window, name: u32, iface: str, version: u32) {
         "xdg_wm_base" => w.base = w.bind(name, iface, 1),
         "zxdg_decoration_manager_v1" => w.decor = w.bind(name, iface, 1),
         "wp_cursor_shape_manager_v1" => w.shapes = w.bind(name, iface, 1),
+        "xdg_activation_v1" => w.activation = w.bind(name, iface, 1),
         "wl_seat" => if w.seat == 0 { w.seat = w.bind(name, iface, std.num.min(version, 4)) },
         "wl_output" => {
             let o: u32 = w.bind(name, iface, std.num.min(version, 2))
@@ -488,6 +490,7 @@ fn Window.heard(mut w: Window, errand: Errand, said: str, code: i32) needs { bfa
             // The state comes first, then why a change failed.
             let all: Vec<str> = said.trim().lines()
             w.pages.starting = false
+            w.pages.pages_missing = bfazai.stage.pages_missing()
             w.pages.startup = if all.is_empty() { .None } else { bfazai.autostart.read(all[0]) }
             w.pages.startup_bad = if w.pages.startup is .None { if said.trim() == "" { "no answer" } else { said.trim() } } else { std.text.join(all.slice(1, all.len()), " ") }
         },
@@ -557,17 +560,40 @@ fn Window.read_history(mut w: Window) needs { std.sys.Host } {
 }
 
 /// Opens the window on a page: "conversations", "settings", "setup" or "" for the first.
-pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let tab: u64 = match page {
-        "" => 0,
-        "window" => 0,
-        "conversations" => 0,
-        "settings" => 1,
-        "setup" => 2,
-        "plugins" => bfazai.pages.PLUGINS,
-        _ => fail bfazai.Fail { msg: "there is no page ${bfazai.quote(page)}; the pages are conversations, settings, plugins and setup" },
+/// The page of a name.
+fn tab_of(page: str) -> Option<u64> {
+    match page {
+        "" => .Some(0),
+        "window" => .Some(0),
+        "conversations" => .Some(0),
+        "settings" => .Some(1),
+        "setup" => .Some(2),
+        "plugins" => .Some(bfazai.pages.PLUGINS),
+        _ => .None,
     }
+}
+
+/// Somebody opened the window again: shows the page they named, and comes to the front.
+fn Window.again_wanted(mut w: Window, x: bfazai.single.Wanted) needs { bfazai.sys.Sys, std.sys.Host } {
+    if x.page != "" && x.page != "window" && tab_of(x.page) is .Some(t) && t != w.pages.tab {
+        w.do(w.pages.go(t))
+        w.dirty = true
+    }
+    if x.token != "" && w.activation != 0 { w.conn.send(w.activation, 2, bfazai.wl.args().text(x.token).u32(w.surface)) }
+    // Without that word some compositors only mark it as urgent, but the user's own tools may.
+    let s: bfazai.windows.Session = bfazai.windows.find()
+    let all: Vec<bfazai.windows.Window> = s.windows() catch { bfazai.Fail { .. } => return }
+    for v in all { if v.pid == bfazai.sys.my_pid().to_i64() || v.pid == 0 && v.app == "bfazai" && v.title == "bfazai" {
+        s.focus(v.id) catch { bfazai.Fail { .. } => {} }
+        return
+    } }
+}
+
+pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let tab: u64 = tab_of(page) ?? fail bfazai.Fail { msg: "there is no page ${bfazai.quote(page)}; the pages are conversations, settings, plugins and setup" }
     bfazai.sys.ignore_sigpipe()
+    let place: str = bfazai.single.path()
+    if bfazai.single.asked(place, page, std.sys.Env.var("XDG_ACTIVATION_TOKEN") ?? "") { return }
     let exe: str = std.sys.Process.self_path() catch { _ => fail bfazai.Fail { msg: "can't find my own program file" } }
     let faces: Vec<bfazai.font.Font> = bfazai.font.load()
     if faces.is_empty() { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
@@ -576,6 +602,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
         keys: bfazai.typing.keyboard((std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_CTYPE") ?? std.sys.Env.var("LANG") ?? "").starts_with("pt")),
         letters: bfazai.paint.typeface(move faces), feed: bfazai.feed.open(bfazai.ipc.socket_path()), clip: bfazai.clip.none(), reader: bfazai.atspi.open(),
     }
+    let door: bfazai.single.Door = bfazai.single.open(place)
     w.registry = w.conn.new_id()
     w.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(w.registry))
     w.round()?
@@ -593,6 +620,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
         for r in w.runs { fds.push(bfazai.sys.PollFd { fd: if r.quiet { -1 } else { r.child.stdout }, events: bfazai.sys.POLLIN, revents: 0 }) }
         w.scheme.watch(mut fds)
         w.feed.watch(mut fds)
+        door.watch(mut fds)
         w.reader.watch(mut fds)
         let rest: i32 = if !w.spots.is_empty() || !w.jobs.is_empty() { 0 } else if w.held is .Some(_) { 40 } else if w.spin_at != 0 { 100 } else { 60000 }
         if w.runs.any({ r => r.quiet }) { rest = std.num.min(rest, 20) }
@@ -630,6 +658,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
             w.dirty = true
         }
         w.listen()
+        for x in door.pump() { w.again_wanted(x) }
         if w.spin_at != 0 && now >= w.spin_at {
             w.spin_at = now + SPIN
             w.pages.spin = (w.pages.spin + 1) % 8
@@ -641,6 +670,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
         w.reader.pump()
         if w.reader.on() && w.shown is .Some(_) { w.reader.tell(.Some(w.pages.spoken(w.front))) }
     }
+    door.close()
     w.leave()
     w.reader.close()
     w.feed.close()

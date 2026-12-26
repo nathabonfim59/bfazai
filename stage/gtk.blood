@@ -1,0 +1,296 @@
+/// GTK 4 and WebKitGTK 6, opened while the program runs: only the process that shows an HTML page has them
+/// in it, and bfazai starts without them. Every function is found by its name when it is called.
+namespace bfazai.stage
+
+/// What code of theirs calls here can't be handed anything but a number, so what it needs is in a block of
+/// words outside of Blood's memory. These are the words.
+const W_QUEUE: u64 = 0
+/// The address the page may load, once.
+const W_WANTED: u64 = 1
+/// The user pressed the keys for copying: one write to the clipboard may pass before then.
+const W_COPY: u64 = 2
+/// How often somebody tried to write to the clipboard.
+const W_CLAIMS: u64 = 3
+/// What wrote to the clipboard before we came.
+const W_REAL: u64 = 4
+/// The clipboard of the keys. The other one is that of the middle button.
+const W_BOARD: u64 = 5
+/// The page's own address, to compare with.
+const W_URI: u64 = 6
+/// Whether the page may have keys.
+const W_KEYS: u64 = 7
+/// What wrote to the clipboard of the middle button before we came.
+const W_REAL_OTHER: u64 = 8
+const WORDS: u64 = 16
+
+/// What happened, in the order it did.
+@derive(Copy, Eq)
+enum Heard { None, Loaded, LoadFailed, Gone, Answers, Message, Request, Escape, Close, Called, Painted, Flood }
+
+const HEARD: [Heard; 11] = [.Loaded, .LoadFailed, .Gone, .Answers, .Message, .Request, .Escape, .Close, .Called, .Painted, .Flood]
+
+/// Notes that wait at most. Only a page that floods leaves more.
+const NOTES_MOST: u64 = 4096
+/// Where a kind of clipboard keeps the function that takes it over: after GObject's part and one signal.
+const CLAIM: u64 = 144
+
+@derive(Copy)
+@repr(C)
+struct Out { word: u64 }
+
+/// A GValue: its type and two words.
+@derive(Copy)
+@repr(C)
+struct GVal { of: u64, a: u64, b: u64 }
+
+extern service Lib {
+    fn dlopen(name: std.ffi.CStr, how: i32) -> u64 = "dlopen";
+    fn dlsym(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym";
+    fn find(lib: u64, name: u64) -> u64 = "dlsym";
+    fn calloc(n: u64, size: u64) -> u64 = "calloc";
+    fn free(at: u64) = "free";
+    @indirect fn c0(f: u64) -> u64;
+    @indirect fn c1(f: u64, a: u64) -> u64;
+    @indirect fn c2(f: u64, a: u64, b: u64) -> u64;
+    @indirect fn c3(f: u64, a: u64, b: u64, c: u64) -> u64;
+    @indirect fn c4(f: u64, a: u64, b: u64, c: u64, d: u64) -> u64;
+    @indirect fn c5(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64) -> u64;
+    @indirect fn c6(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64) -> u64;
+    @indirect fn c9(f: u64, a: u64, b: u64, c: u64, d: u64, e: u64, g: u64, h: u64, i: u64, j: u64) -> u64;
+    @indirect fn real(f: u64, a: u64, x: f64) -> u64;
+    @indirect fn out1(f: u64, a: u64, mut o: Out) -> u64;
+    @indirect fn into(f: u64, @ptr mut to: [u8], from: u64, n: u64) -> u64;
+    @indirect fn from(f: u64, to: u64, @ptr bytes: [u8], n: u64) -> u64;
+    @indirect fn ask(f: u64, a: u64, name: std.ffi.CStr) -> u64;
+    @indirect fn tell(f: u64, a: u64, name: std.ffi.CStr, b: u64) -> u64;
+    @indirect fn init(f: u64, mut v: GVal, of: u64) -> u64;
+    @indirect fn bytes(f: u64, @ptr data: [u8], n: u64) -> u64;
+    @indirect fn value(f: u64, a: u64, name: u64, mut v: GVal) -> u64;
+    @c_symbol("bfazai_web_yes") fn at_yes() -> std.ffi.CFn<fn() -> i32>;
+    @c_symbol("bfazai_web_none") fn at_none() -> std.ffi.CFn<fn() -> u64>;
+    @c_symbol("bfazai_web_refuse") fn at_refuse() -> std.ffi.CFn<fn(u64, u64, u64) -> i32>;
+    @c_symbol("bfazai_web_policy") fn at_policy() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>;
+    @c_symbol("bfazai_web_load") fn at_load() -> std.ffi.CFn<fn(u64, i32, u64) -> ()>;
+    @c_symbol("bfazai_web_failed") fn at_failed() -> std.ffi.CFn<fn(u64, i32, u64, u64, u64) -> i32>;
+    @c_symbol("bfazai_web_gone") fn at_gone() -> std.ffi.CFn<fn(u64, i32, u64) -> ()>;
+    @c_symbol("bfazai_web_answers") fn at_answers() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("bfazai_web_message") fn at_message() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("bfazai_web_request") fn at_request() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @c_symbol("bfazai_web_called") fn at_called() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("bfazai_web_key") fn at_key() -> std.ffi.CFn<fn(u64, u32, u32, u32, u64) -> i32>;
+    @c_symbol("bfazai_web_close") fn at_close() -> std.ffi.CFn<fn(u64, u64) -> i32>;
+    @c_symbol("bfazai_web_painted") fn at_painted() -> std.ffi.CFn<fn(u64, u64) -> ()>;
+    @c_symbol("bfazai_web_tip") fn at_tip() -> std.ffi.CFn<fn(u64, u64, u64) -> ()>;
+    @c_symbol("bfazai_web_claim") fn at_claim() -> std.ffi.CFn<fn(u64, u64, i32, u64) -> i32>;
+}
+
+/// The function of this name, 0 for none. The libraries are open to all, and layer-shell's came first.
+fn named(name: std.ffi.CStr) -> u64 needs { Lib } { Lib.dlsym(0, name) }
+
+fn g0(f: std.ffi.CStr) -> u64 needs { Lib, std.Unsafe } { Lib.c0(named(f)) }
+fn g1(f: std.ffi.CStr, a: u64) -> u64 needs { Lib, std.Unsafe } { Lib.c1(named(f), a) }
+fn g2(f: std.ffi.CStr, a: u64, b: u64) -> u64 needs { Lib, std.Unsafe } { Lib.c2(named(f), a, b) }
+fn g3(f: std.ffi.CStr, a: u64, b: u64, c: u64) -> u64 needs { Lib, std.Unsafe } { Lib.c3(named(f), a, b, c) }
+
+/// The same for those that answer nothing worth having.
+fn d1(f: std.ffi.CStr, a: u64) needs { Lib, std.Unsafe } { let _ = Lib.c1(named(f), a) }
+fn d2(f: std.ffi.CStr, a: u64, b: u64) needs { Lib, std.Unsafe } { let _ = Lib.c2(named(f), a, b) }
+fn d3(f: std.ffi.CStr, a: u64, b: u64, c: u64) needs { Lib, std.Unsafe } { let _ = Lib.c3(named(f), a, b, c) }
+
+/// A gboolean or gint is the low half of what comes back.
+fn yes_of(x: u64) -> bool { x & 0xffff_ffff != 0 }
+
+fn word(at: u64, i: u64) -> u64 needs { std.Unsafe } { std.ffi.Ptr.from_raw<u64>(at + 8 * i).read() }
+fn set_word(at: u64, i: u64, v: u64) needs { std.Unsafe } { std.ffi.MutPtr.from_raw<u64>(at + 8 * i).write(v) }
+
+/// A C string of its own; whoever gets it calls `Lib.free`.
+fn given(s: str) -> u64 needs { Lib, std.Unsafe } {
+    let at: u64 = Lib.calloc(s.len() + 1, 1)
+    if at != 0 && !s.is_empty() { let _ = Lib.from(named(c"memcpy"), at, std.bytes.of_str(s), s.len()) }
+    at
+}
+
+/// Bytes at an address.
+fn taken(at: u64, n: u64) -> Vec<u8> needs { Lib, std.Unsafe } {
+    if at == 0 || n == 0 { return [] }
+    let b: Vec<u8> = Vec.filled<u8>(n, 0)
+    let _ = Lib.into(named(c"memcpy"), mut b, at, n)
+    b
+}
+
+fn said(at: u64) -> str needs { Lib, std.Unsafe } { if at == 0 { "" } else { std.text.from_utf8_lossy(taken(at, g1(c"strlen", at))) } }
+
+/// Leaves a note for the loop.
+fn note(words: u64, what: Heard, a: u64 = 0) needs { Lib, std.Unsafe } {
+    let n: u64 = Lib.calloc(2, 8)
+    if n == 0 { return }
+    for i in 0..HEARD.len() { if HEARD[i] == what { set_word(n, 0, i) } }
+    set_word(n, 1, a)
+    d2(c"g_async_queue_push", word(words, W_QUEUE), n)
+}
+
+/// The next note, `.None` when there is none.
+fn heard(words: u64) -> (Heard, u64) needs { Lib, std.Unsafe } {
+    let n: u64 = g1(c"g_async_queue_try_pop", word(words, W_QUEUE))
+    if n == 0 { return (.None, 0) }
+    let (what, a): (u64, u64) = (word(n, 0), word(n, 1))
+    Lib.free(n)
+    (HEARD[what], a)
+}
+
+fn connect(on: u64, signal: str, f: u64, data: u64) needs { Lib, std.Unsafe } {
+    let name: u64 = given(signal)
+    let _ = Lib.c6(named(c"g_signal_connect_data"), on, name, f, data, 0, 0)
+    Lib.free(name)
+}
+
+// ---- what they call ----
+
+/// For what a page asks for and doesn't get, where saying nothing more is enough.
+@c_fn("bfazai_web_yes")
+pub fn on_yes() -> i32 { 1 }
+
+/// No new window.
+@c_fn("bfazai_web_none")
+pub fn on_none() -> u64 { 0 }
+
+/// The same where the request has to be told; `data` is the function that does.
+@c_fn("bfazai_web_refuse")
+pub fn on_refuse(_view: u64, request: u64, data: u64) -> i32 {
+    // WEBKIT_PERMISSION_STATE_DENIED for the one that wants a second word; the others don't look.
+    provide { std.Unsafe } { provide { Lib } { let _ = Lib.c2(data, request, 1) } }
+    1
+}
+
+@c_fn("bfazai_web_policy")
+pub fn on_policy(_view: u64, decision: u64, kind: i32, words: u64) -> i32 {
+    provide { std.Unsafe } { provide { Lib } {
+        let ok: bool = false
+        if kind == 0 {
+            // A navigation, by the page or by us: one load of ours, and then nowhere, not even to itself.
+            let action: u64 = g1(c"webkit_navigation_policy_decision_get_navigation_action", decision)
+            let uri: u64 = g1(c"webkit_uri_request_get_uri", g1(c"webkit_navigation_action_get_request", action))
+            ok = word(words, W_WANTED) == 1 && !yes_of(g2(c"g_strcmp0", uri, word(words, W_URI)))
+            if ok { set_word(words, W_WANTED, 0) }
+        } else if kind == 2 {
+            // An answer; one WebKit can't show would become a download.
+            let uri: u64 = g1(c"webkit_uri_request_get_uri", g1(c"webkit_response_policy_decision_get_request", decision))
+            ok = uri != 0 && yes_of(g1(c"webkit_response_policy_decision_is_mime_type_supported", decision)) && yes_of(g2(c"g_str_has_prefix", uri, word(words, W_URI)))
+        }
+        d1(if ok { c"webkit_policy_decision_use" } else { c"webkit_policy_decision_ignore" }, decision)
+    } }
+    1
+}
+
+@c_fn("bfazai_web_load")
+pub fn on_load(_view: u64, event: i32, words: u64) { if event == 3 { provide { std.Unsafe } { provide { Lib } { note(words, .Loaded) } } } }
+
+/// Answers that it was dealt with, so there is no error page of WebKit's.
+@c_fn("bfazai_web_failed")
+pub fn on_failed(_view: u64, event: i32, uri: u64, _error: u64, words: u64) -> i32 {
+    if event != 3 { provide { std.Unsafe } { provide { Lib } { note(words, .LoadFailed, g1(c"g_strdup", uri)) } } }
+    1
+}
+
+@c_fn("bfazai_web_gone")
+pub fn on_gone(_view: u64, _why: i32, words: u64) { provide { std.Unsafe } { provide { Lib } { note(words, .Gone) } } }
+
+@c_fn("bfazai_web_answers")
+pub fn on_answers(view: u64, _spec: u64, words: u64) { provide { std.Unsafe } { provide { Lib } { note(words, .Answers, g1(c"webkit_web_view_get_is_web_process_responsive", view) & 0xffff_ffff) } } }
+
+@c_fn("bfazai_web_message")
+pub fn on_message(_content: u64, value: u64, words: u64) {
+    provide { std.Unsafe } { provide { Lib } {
+        let waiting: u64 = g1(c"g_async_queue_length", word(words, W_QUEUE)) & 0xffff_ffff
+        if waiting == NOTES_MOST { note(words, .Flood) }
+        if waiting < NOTES_MOST { note(words, .Message, if yes_of(g1(c"jsc_value_is_string", value)) { g1(c"jsc_value_to_string_as_bytes", value) } else { 0 }) }
+    } }
+}
+
+@c_fn("bfazai_web_request")
+pub fn on_request(request: u64, words: u64) { provide { std.Unsafe } { provide { Lib } { note(words, .Request, g1(c"g_object_ref", request)) } } }
+
+@c_fn("bfazai_web_called")
+pub fn on_called(view: u64, result: u64, words: u64) {
+    provide { std.Unsafe } { provide { Lib } {
+        let v: u64 = g3(c"webkit_web_view_call_async_javascript_function_finish", view, result, 0)
+        if v != 0 { d1(c"g_object_unref", v) }
+        note(words, .Called)
+    } }
+}
+
+const CONTROL: u32 = 4
+const SHIFT: u32 = 1
+
+/// Whether these keys copy: Ctrl with C, X or Insert, Shift with Delete, and the keys of that name.
+fn copies(key: u32, held: u32) -> bool {
+    let ctrl: bool = held & CONTROL != 0 && [0x63u32, 0x43, 0x78, 0x58, 0xff63, 0xff9e].any { k => k == key }
+    let shift: bool = held & SHIFT != 0 && (key == 0xffff || key == 0xff9f)
+    ctrl || shift || key == 0x1008_ff57 || key == 0x1008_ff58
+}
+
+/// Before the page has the key. Esc is ours.
+@c_fn("bfazai_web_key")
+pub fn on_key(_keys: u64, key: u32, _code: u32, held: u32, words: u64) -> i32 {
+    let ours: bool = false
+    provide { std.Unsafe } { provide { Lib } {
+        ours = key == 0xff1b || word(words, W_KEYS) == 0
+        if key == 0xff1b { note(words, .Escape) }
+        if copies(key, held) { set_word(words, W_COPY, g0(c"g_get_monotonic_time") + 1_000_000) }
+    } }
+    if ours { 1 } else { 0 }
+}
+
+@c_fn("bfazai_web_close")
+pub fn on_close(_window: u64, words: u64) -> i32 {
+    provide { std.Unsafe } { provide { Lib } { note(words, .Close) } }
+    1
+}
+
+@c_fn("bfazai_web_painted")
+pub fn on_painted(_clock: u64, words: u64) { provide { std.Unsafe } { provide { Lib } { note(words, .Painted) } } }
+
+/// A tooltip is a window of its own, so it could lie over the capsule with the page's words.
+@c_fn("bfazai_web_tip")
+pub fn on_tip(view: u64, _spec: u64, _data: u64) { provide { std.Unsafe } { provide { Lib } { if yes_of(g1(c"gtk_widget_get_has_tooltip", view)) { d2(c"gtk_widget_set_has_tooltip", view, 0) } } } }
+
+/// Takes the clipboard over for somebody. WebKit lets any script write to it during a click, and copies
+/// whatever a script selects to that of the middle button. No setting of WebKit's stops that. But the page's
+/// process has no clipboard: WebKit sets it here, in ours, and nothing else in this process ever does.
+@c_fn("bfazai_web_claim")
+pub fn on_claim(board: u64, formats: u64, local: i32, content: u64) -> i32 {
+    let done: i32 = 0
+    provide { std.Unsafe } { provide { Lib } {
+        let words: u64 = Lib.ask(named(c"g_object_get_data"), board, c"bfazai")
+        if words != 0 {
+            let main: bool = board == word(words, W_BOARD)
+            let real: u64 = word(words, if main { W_REAL } else { W_REAL_OTHER })
+            // Not local: another program has it now, which GDK has to know.
+            let pass: bool = local == 0
+            if !pass {
+                set_word(words, W_CLAIMS, word(words, W_CLAIMS) + 1)
+                pass = main && content != 0 && g0(c"g_get_monotonic_time") <= word(words, W_COPY)
+                set_word(words, W_COPY, 0)
+            }
+            if pass { done = (Lib.c4(real, board, formats, local.to_u32().to_u64(), content) & 0xffff_ffff).to_i32() }
+        }
+    } }
+    done
+}
+
+/// Puts us before the function that takes `board` over, and tries whether that holds. False when it
+/// doesn't: another GTK may keep it elsewhere.
+fn hold_board(words: u64, board: u64, real: u64) -> bool needs { Lib, std.Unsafe } {
+    if board == 0 { return false }
+    let slot: u64 = word(board, 0) + CLAIM
+    let was: u64 = std.ffi.Ptr.from_raw<u64>(slot).read()
+    // Both may be of one kind.
+    set_word(words, real, if was == Lib.at_claim().raw() { word(words, W_REAL) } else { was })
+    let _ = Lib.tell(named(c"g_object_set_data"), board, c"bfazai", words)
+    std.ffi.MutPtr.from_raw<u64>(slot).write(Lib.at_claim().raw())
+    let before: u64 = word(words, W_CLAIMS)
+    let empty: u64 = given("")
+    d2(c"gdk_clipboard_set_text", board, empty)
+    Lib.free(empty)
+    word(words, W_CLAIMS) == before + 1
+}

@@ -1,0 +1,709 @@
+/// The process that shows one HTML page: a full screen or a panel over the desktop, or a window. It speaks
+/// with the daemon as the one for the other views does. The page is drawn by WebKitGTK 6 in WebKit's own
+/// sandbox, and everything it could ask the system for is refused here.
+namespace bfazai.stage
+
+/// The hidden command that runs one.
+pub const WEB_ROOM: str = "web-room"
+const WEBKIT: str = "libwebkitgtk-6.0.so.4"
+const LAYER_SHELL: str = "libgtk4-layer-shell.so.0"
+const NO_SANDBOX: str = "WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"
+/// A page's height in a panel; what is in it can't say.
+const PANEL_PAGE_H: f64 = 270.0
+const FDS: u64 = 64
+/// How long the desktop may take to say whether it is light, and to paint once more.
+const SCHEME_TIME: u64 = 300 * bfazai.MS
+const PAINT_TIME: u64 = 300 * bfazai.MS
+
+/// Why pages can't be shown on this computer, or "". It only looks for files.
+pub fn pages_missing() -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var(NO_SANDBOX) is .Some(v) && v != "" && v != "0" { return "WebKit's sandbox is turned off in bfazai's environment ($NO_SANDBOX)" }
+    if !library(WEBKIT) { return "WebKitGTK 6 isn't installed (package webkitgtk-6.0)" }
+    if !library(LAYER_SHELL) { return "gtk4-layer-shell isn't installed" }
+    // Without these WebKit ends the whole program instead of reporting an error.
+    if !program("bwrap") { return "bubblewrap isn't installed, and pages run in its sandbox" }
+    if !program("xdg-dbus-proxy") { return "xdg-dbus-proxy isn't installed, and WebKit's sandbox needs it" }
+    ""
+}
+
+/// Looks for a library where the dynamic loader does.
+fn library(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let dirs: Vec<str> = (std.sys.Env.var("LD_LIBRARY_PATH") ?? "").split(":")
+    for d in ["/usr/lib", "/usr/lib64", "/lib64"] { dirs.push(d.clone()) }
+    for d in dirs { if d != "" && (std.sys.Fs.exists("$d/$name") ?? false) { return true } }
+    let cache: Vec<u8> = std.sys.Fs.read("/etc/ld.so.cache") catch { std.sys.IoError { .. } => return false }
+    std.text.from_utf8_lossy(cache).contains(name)
+}
+
+fn program(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for d in (std.sys.Env.var("PATH") ?? "").split(":") { if d.starts_with("/") && (std.sys.Fs.exists("$d/$name") ?? false) { return true } }
+    false
+}
+
+/// What is asked for, with the function that says no.
+const DENIED: [(str, str); 6] = [
+    ("permission-request", "webkit_permission_request_deny"), ("query-permission-state", "webkit_permission_state_query_finish"), ("script-dialog", "webkit_script_dialog_close"),
+    ("run-file-chooser", "webkit_file_chooser_request_cancel"), ("run-color-chooser", "webkit_color_chooser_request_cancel"), ("authenticate", "webkit_authentication_request_cancel"),
+]
+/// What needs no word but that it was dealt with.
+const IGNORED: [str; 4] = ["show-notification", "print", "context-menu", "enter-fullscreen"]
+const SETTINGS_OFF: [str; 19] = [
+    "enable-webrtc", "enable-media-stream", "enable-encrypted-media", "enable-mock-capture-devices", "enable-developer-extras", "enable-write-console-messages-to-stdout", "enable-fullscreen",
+    "enable-back-forward-navigation-gestures", "enable-page-cache", "enable-site-specific-quirks", "enable-hyperlink-auditing", "enable-dns-prefetching", "allow-modal-dialogs",
+    "javascript-can-access-clipboard", "javascript-can-open-windows-automatically", "allow-file-access-from-file-urls", "allow-universal-access-from-file-urls",
+    "allow-top-navigation-to-data-urls", "disable-web-security",
+]
+/// The policy and the settings close these doors already; this takes the doors out.
+const FEATURES_OFF: [str; 20] = [
+    "AsyncClipboardAPI", "BeaconAPI", "GeolocationAPI", "LinkPreconnect", "LinkPreconnectEarlyHints", "LinkPrefetch", "Notifications", "NotificationEvent", "PeerConnection", "PushAPI",
+    "ServiceWorkers", "SharedWorker", "SpeculationRulesPrefetch", "SpeechRecognition", "StorageAccessAPI", "WebShare", "WebSocket", "WebTransport", "DownloadAttribute", "MediaDevices",
+]
+/// Functions of the newest parts that are used; with these the others are there too.
+const NEEDED: [str; 10] = [
+    "webkit_network_session_new_ephemeral", "webkit_settings_get_all_features", "webkit_web_view_call_async_javascript_function", "webkit_memory_pressure_settings_set_kill_threshold",
+    "webkit_user_content_manager_register_script_message_handler", "webkit_permission_state_query_finish", "webkit_uri_scheme_request_get_http_method", "webkit_color_chooser_request_cancel",
+    "gtk_layer_init_for_window", "gdk_clipboard_set_text",
+]
+
+struct Web {
+    link: bfazai.sys.Lines
+    scheme: bfazai.scheme.Scheme
+    /// Where the functions that are called from outside look.
+    words: u64 = 0
+    context: u64 = 0
+    fds: u64 = 0
+    view: bfazai.plugin.View
+    page: Page = Page {}
+    files: Option<bfazai.sys.Root> = .None
+    window: u64 = 0
+    web: u64 = 0
+    content: u64 = 0
+    title: u64 = 0
+    subtitle: u64 = 0
+    hint: u64 = 0
+    over: u64 = 0
+    css: u64 = 0
+    light: bool = false
+    low: bool = false
+    away: bool = false
+    hidden: bool = false
+    at: f64 = PANEL_GAP
+    told_map: bool = false
+    painted: bool = false
+    /// What the note over the page says now.
+    told_state: PageState = .Working
+    closed: bool = false
+}
+
+pub fn serve_page() needs { bfazai.sys.Sys, std.sys.Host, std.Unsafe, Lib } {
+    bfazai.sys.ignore_sigpipe()
+    let w: Web = Web { link: bfazai.sys.lines(LINE_MOST), scheme: bfazai.scheme.open(), view: bfazai.plugin.view_from(.Null) }
+    bfazai.sys.set_nonblocking(0)
+    bfazai.sys.set_nonblocking(1)
+    let why: str = w.begin()
+    if why == "" { w.run() } else {
+        w.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text(why)}}")
+        // Said before the end, whatever the daemon is doing.
+        while w.link.pending() && bfazai.sys.wait_one(1, bfazai.sys.POLLOUT, 1000) { if !w.link.flush(1) { break } }
+    }
+    if w.web != 0 { d1(c"webkit_web_view_terminate_web_process", w.web) }
+    if w.files is .Some(r) { r.close() }
+}
+
+fn Web.say(mut w: Web, line: str) needs { bfazai.sys.Sys } {
+    w.link.put(line)
+    let _ = w.link.flush(1)
+}
+
+fn Web.event(mut w: Web, kind: str, more: str = "") needs { bfazai.sys.Sys } { w.say("{\"op\":\"event\",\"fields\":{\"view\":${bfazai.plugin.json_text(w.view.id)},\"kind\":\"$kind\"$more}}") }
+
+/// Opens the libraries. Answers why it can't, or "".
+fn Web.begin(mut w: Web) -> str needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    let missing: str = pages_missing()
+    if missing != "" { return missing }
+    // As WebKit starts its own processes. Some systems forbid user namespaces.
+    let tried: Option<str> = bfazai.doctor.output(["sh", "-c", "bwrap --unshare-all --die-with-parent --ro-bind / / --proc /proc --dev /dev true 2>&1 && echo fine"], bfazai.tools.clean_env())
+    if (tried ?? "").trim() != "fine" { return "WebKit's sandbox can't start here: ${bfazai.clip((tried ?? "it takes too long").trim(), 200)}" }
+    // RTLD_NOW | RTLD_GLOBAL. Layer-shell stands before the library of Wayland that GTK brings.
+    if Lib.dlopen(c"libgtk4-layer-shell.so.0", 0x102) == 0 { return "gtk4-layer-shell can't be loaded" }
+    if Lib.dlopen(c"libwebkitgtk-6.0.so.4", 0x101) == 0 { return "WebKitGTK 6 can't be loaded" }
+    for n in NEEDED { if by_name(n) == 0 { return "WebKitGTK 6 can't be loaded: it has no $n" } }
+    if !yes_of(g0(c"gtk_init_check")) { return "GTK can't reach the desktop" }
+    if !yes_of(g0(c"gtk_layer_is_supported")) { return "this compositor has no layer-shell" }
+    w.words = Lib.calloc(WORDS, 8)
+    w.fds = Lib.calloc(FDS + 1, 8)
+    set_word(w.words, W_QUEUE, g0(c"g_async_queue_new"))
+    set_word(w.words, W_URI, given(PAGE_URI))
+    w.context = g0(c"g_main_context_default")
+    if !yes_of(g1(c"g_main_context_acquire", w.context)) { return "GTK's loop can't be had" }
+    let screen: u64 = g0(c"gdk_display_get_default")
+    let board: u64 = g1(c"gdk_display_get_clipboard", screen)
+    set_word(w.words, W_BOARD, board)
+    let other: u64 = g1(c"gdk_display_get_primary_clipboard", screen)
+    if !hold_board(w.words, board, W_REAL) || !hold_board(w.words, other, W_REAL_OTHER) { return "the clipboard can't be kept from pages with this GTK" }
+    ""
+}
+
+/// The function of a name that is only known while running.
+fn by_name(name: str) -> u64 needs { Lib, std.Unsafe } {
+    let n: u64 = given(name)
+    let f: u64 = Lib.find(0, n)
+    Lib.free(n)
+    f
+}
+
+fn Web.run(mut w: Web) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    let until: u64 = std.sys.Clock.now() + SCHEME_TIME
+    while !w.scheme.known && std.sys.Clock.now() < until {
+        let fds: Vec<bfazai.sys.PollFd> = []
+        w.scheme.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, 50)
+        let _ = w.scheme.pump()
+    }
+    w.light = w.scheme.light
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        let next: u64 = w.page.watch(now)
+        w.tend()
+        w.turn(if next > now { std.num.min((next - now) / bfazai.MS + 1, 60000).to_i32() } else { 60000 })
+        while w.link.next() is .Some(line) { w.told(std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => continue }) }
+        if w.link.ended || w.link.too_long { return }
+        w.tend()
+    }
+}
+
+/// Waits once for GTK's descriptors and ours together, and lets GTK do what there is to do.
+fn Web.turn(mut w: Web, most: i32) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    let _ = w.link.flush(1)
+    let priority: Out = Out { word: 0 }
+    let ready: bool = yes_of(Lib.out1(named(c"g_main_context_prepare"), w.context, mut priority))
+    // The word before the descriptors is for the timeout.
+    set_word(w.fds, 0, 0)
+    let n: u64 = Lib.c5(named(c"g_main_context_query"), w.context, priority.word, w.fds, w.fds + 8, FDS) & 0xffff_ffff
+    if n > FDS { n = FDS }
+    let rest: i32 = half(word(w.fds, 0))
+    let fds: Vec<bfazai.sys.PollFd> = []
+    for i in 0..n {
+        let x: u64 = word(w.fds, i + 1)
+        fds.push(bfazai.sys.PollFd { fd: half(x), events: ((x >> 32) & 0x7fff).to_i16(), revents: 0 })
+    }
+    fds.push(bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 })
+    if w.link.pending() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
+    w.scheme.watch(mut fds)
+    let _ = bfazai.sys.wait(mut fds, if ready { 0 } else if rest < 0 || rest > most { most } else { rest })
+    for i in 0..n {
+        let x: u64 = word(w.fds, i + 1) & 0xffff_ffff_ffff
+        set_word(w.fds, i + 1, x | (fds[i].revents.to_i64() & 0xffff).to_u64() << 48)
+    }
+    if yes_of(Lib.c4(named(c"g_main_context_check"), w.context, priority.word, w.fds + 8, n)) || ready { d1(c"g_main_context_dispatch", w.context) }
+    w.link.fill(0)
+    if w.scheme.pump() && w.light != w.scheme.light {
+        w.light = w.scheme.light
+        w.dress()
+    }
+}
+
+/// The low half of a word as C's int.
+fn half(x: u64) -> i32 {
+    let low: i64 = (x & 0xffff_ffff).to_i64()
+    (if low >= 0x8000_0000 { low - 0x1_0000_0000 } else { low }).to_i32()
+}
+
+/// Does what the notes say.
+fn Web.tend(mut w: Web) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    loop {
+        let (what, a) = heard(w.words)
+        match what {
+            .None => break,
+            .Loaded => for m in w.page.finished() { w.hand(m) },
+            .LoadFailed => {
+                w.page.broke(said(a))
+                d1(c"g_free", a)
+            },
+            .Gone => w.page.gone(),
+            .Answers => w.page.responds(a != 0),
+            .Called => for m in w.page.called() { w.hand(m) },
+            .Message => w.got(a),
+            .Request => w.serve(a),
+            .Escape | .Close => if !w.closed {
+                w.closed = true
+                w.leave()
+                w.event("closed")
+            },
+            .Painted => w.painted = true,
+            .Flood => if w.page.state != .Failed { w.page.state = .Flooded },
+        }
+    }
+    if w.page.state != w.told_state {
+        w.told_state = w.page.state
+        if w.page.state == .Flooded { d1(c"webkit_web_view_terminate_web_process", w.web) }
+        let n: str = w.page.state.note()
+        w.label(w.over, n)
+        d2(c"gtk_widget_set_visible", w.over, if n == "" { 0 } else { 1 })
+        d2(c"gtk_widget_set_visible", w.web, if w.page.state == .Working || w.page.state == .Hung { 1 } else { 0 })
+    }
+}
+
+/// What the page sent, a GBytes, or 0 for something that isn't from `fazai.send`.
+fn Web.got(mut w: Web, bytes: u64) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    let size: u64 = if bytes == 0 { 0 } else { g1(c"g_bytes_get_size", bytes) }
+    if w.page.takes(std.sys.Clock.now(), size) && size > 0 {
+        let raw: Vec<u8> = taken(g2(c"g_bytes_get_data", bytes, 0), size)
+        if try { std.json.Value.parse_bytes(raw)? } is .Ok(v) { w.event("message", ",\"data\":${v.encode()}") }
+    }
+    if bytes != 0 { d1(c"g_bytes_unref", bytes) }
+}
+
+/// Hands JSON to the page as an argument, never as part of a script.
+fn Web.hand(mut w: Web, data: str) needs { Lib, std.Unsafe } {
+    let (body, key, text): (u64, u64, u64) = (given("__fazaiReceive(data)"), given("data"), given(data))
+    let dict: u64 = g1(c"g_variant_dict_new", 0)
+    d3(c"g_variant_dict_insert_value", dict, key, g1(c"g_variant_new_string", text))
+    let args: u64 = g1(c"g_variant_dict_end", dict)
+    d1(c"g_variant_dict_unref", dict)
+    let _ = Lib.c9(named(c"webkit_web_view_call_async_javascript_function"), w.web, body, 0xffff_ffff_ffff_ffff, args, 0, 0, 0, Lib.at_called().raw(), w.words)
+    for x in [body, key, text] { Lib.free(x) }
+}
+
+/// Answers a request of the page's.
+fn Web.serve(mut w: Web, request: u64) needs { bfazai.sys.Sys, Lib, std.Unsafe } {
+    let input: u64 = 0
+    let size: u64 = 0
+    let kind: str = ""
+    match w.page.gives(said(g1(c"webkit_uri_scheme_request_get_http_method", request)), said(g1(c"webkit_uri_scheme_request_get_path", request))) {
+        .Itself => {
+            let b: u64 = Lib.bytes(named(c"g_bytes_new"), std.bytes.of_str(w.page.html), w.page.html.len())
+            input = g1(c"g_memory_input_stream_new_from_bytes", b)
+            d1(c"g_bytes_unref", b)
+            size = w.page.html.len()
+            kind = "text/html; charset=utf-8"
+        },
+        .File(name) => if w.files is .Some(r) {
+            let fd: i32 = r.read(name) catch { bfazai.sys.SysError { .. } => -1 }
+            if fd >= 0 {
+                size = if try { bfazai.sys.look_fd(fd)? } is .Ok(i) { i.size } else { 0 }
+                input = g2(c"g_unix_input_stream_new", fd.to_u64(), 1)
+                kind = kind_of(name)
+            }
+        },
+        .No => {},
+    }
+    if input != 0 {
+        let k: u64 = given(kind)
+        let _ = Lib.c4(named(c"webkit_uri_scheme_request_finish"), request, input, size, k)
+        Lib.free(k)
+        d1(c"g_object_unref", input)
+    } else {
+        let msg: u64 = given("not found")
+        // G_IO_ERROR_NOT_FOUND
+        let e: u64 = g3(c"g_error_new_literal", g0(c"g_io_error_quark"), 1, msg)
+        Lib.free(msg)
+        d2(c"webkit_uri_scheme_request_finish_error", request, e)
+        d1(c"g_error_free", e)
+    }
+    d1(c"g_object_unref", request)
+}
+
+/// Something the daemon says.
+fn Web.told(mut w: Web, v: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    match bfazai.plugin.text_of(v, "op") {
+        "show" => if v.get_view("view") is .Some(raw) { w.show(tidied(bfazai.plugin.view_from(raw))) },
+        "post" => for m in w.page.post(bfazai.plugin.text_of(v, "data")) { w.hand(m) },
+        "edge" => {
+            w.low = flag(v, "low")
+            w.anchor()
+        },
+        "away" => {
+            w.away = flag(v, "on")
+            if w.away { w.menus_off() }
+            w.anchor()
+        },
+        "at" => {
+            w.at = if v.get_view("y") is .Some(y) { y.as_f64() ?? PANEL_GAP } else { PANEL_GAP }
+            w.anchor()
+        },
+        "hide" => {
+            w.hidden = true
+            w.leave()
+            w.say("{\"op\":\"done\"}")
+        },
+        "back" => {
+            w.hidden = false
+            w.come()
+        },
+        "through" => {
+            w.through(flag(v, "on"))
+            w.say("{\"op\":\"done\"}")
+        },
+        _ => {},
+    }
+}
+
+/// Shows a view. One of the same text and folder stays as it is, so that a plugin can change the title
+/// without losing what the page has going on.
+fn Web.show(mut w: Web, v: bfazai.plugin.View) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    let first: bool = w.window == 0
+    w.view = v.clone()
+    if first { w.build() }
+    w.label(w.title, v.title)
+    w.label(w.subtitle, v.subtitle)
+    w.label(w.hint, v.hint)
+    d2(c"gtk_widget_set_visible", w.subtitle, if v.subtitle == "" { 0 } else { 1 })
+    let title: u64 = given(if v.title == "" { "bfazai" } else { v.title.clone() })
+    d2(c"gtk_window_set_title", w.window, title)
+    Lib.free(title)
+    if first || w.page.html != v.html || w.page.assets != v.assets {
+        if w.files is .Some(r) { r.close() }
+        w.files = if v.assets == "" { .None } else { (try bfazai.sys.root(v.assets)).ok() }
+        w.page.load(v.html, v.assets)
+        w.told_state = .Working
+        d2(c"gtk_widget_set_visible", w.over, 0)
+        d2(c"gtk_widget_set_visible", w.web, 1)
+        set_word(w.words, W_WANTED, 1)
+        d2(c"webkit_web_view_load_uri", w.web, word(w.words, W_URI))
+    }
+    w.closed = false
+    w.come()
+}
+
+// ---- the window ----
+
+fn Web.come(mut w: Web) needs { bfazai.sys.Sys, Lib, std.Unsafe } {
+    if w.hidden || w.closed || w.window == 0 { return }
+    w.anchor()
+    d1(c"gtk_window_present", w.window)
+    if w.view.mode != "panel" { d1(c"gtk_widget_grab_focus", w.web) }
+    if !w.told_map {
+        w.told_map = true
+        w.say("{\"op\":\"mapped\"}")
+    }
+}
+
+/// Takes it off the screen; the page goes on.
+fn Web.leave(mut w: Web) needs { Lib, std.Unsafe } {
+    if w.window == 0 { return }
+    w.menus_off()
+    d2(c"gtk_widget_set_visible", w.window, 0)
+    d1(c"gdk_display_sync", g0(c"gdk_display_get_default"))
+}
+
+/// Lets clicks through to what is under it, or no longer.
+fn Web.through(mut w: Web, on: bool) needs { bfazai.sys.Sys, std.sys.Host, Lib, std.Unsafe } {
+    if w.window == 0 || w.hidden || w.closed { return }
+    w.menus_off()
+    let surface: u64 = g1(c"gtk_native_get_surface", w.window)
+    if surface == 0 { return }
+    let hole: u64 = if on { g0(c"cairo_region_create") } else { 0 }
+    d2(c"gdk_surface_set_input_region", surface, hole)
+    if hole != 0 { d1(c"cairo_region_destroy", hole) }
+    // It counts from the next frame on.
+    let clock: u64 = g1(c"gdk_surface_get_frame_clock", surface)
+    let name: u64 = given("after-paint")
+    let id: u64 = Lib.c6(named(c"g_signal_connect_data"), clock, name, Lib.at_painted().raw(), w.words, 0, 0)
+    Lib.free(name)
+    w.painted = false
+    d1(c"gtk_widget_queue_draw", w.window)
+    let end: u64 = std.sys.Clock.now() + PAINT_TIME
+    while !w.painted && std.sys.Clock.now() < end {
+        w.turn(20)
+        w.tend()
+    }
+    d2(c"g_signal_handler_disconnect", clock, id)
+    // One that isn't painted must not take the click either.
+    if on && !w.painted { d2(c"gtk_widget_set_visible", w.window, 0) }
+    if !on && !w.closed { d1(c"gtk_window_present", w.window) }
+    d1(c"gdk_display_sync", g0(c"gdk_display_get_default"))
+}
+
+/// Closes the menus a page has open, which lie over everything else.
+fn Web.menus_off(w: Web) needs { Lib, std.Unsafe } {
+    if w.web == 0 { return }
+    let popover: u64 = g0(c"gtk_popover_get_type")
+    let c: u64 = g1(c"gtk_widget_get_first_child", w.web)
+    while c != 0 {
+        if yes_of(g2(c"g_type_check_instance_is_a", c, popover)) { d1(c"gtk_popover_popdown", c) }
+        c = g1(c"gtk_widget_get_next_sibling", c)
+    }
+}
+
+/// Where it is and who has the keyboard.
+fn Web.anchor(w: Web) needs { Lib, std.Unsafe } {
+    if w.window == 0 || w.view.mode == "window" { return }
+    if w.view.mode == "panel" {
+        // The corner across from the capsule: 1 is the right edge, 2 the top, 3 the bottom.
+        d3(c"gtk_layer_set_anchor", w.window, 1, 1)
+        d3(c"gtk_layer_set_anchor", w.window, 2, if w.low { 1 } else { 0 })
+        d3(c"gtk_layer_set_anchor", w.window, 3, if w.low { 0 } else { 1 })
+        d3(c"gtk_layer_set_margin", w.window, 1, PANEL_GAP.to_u64())
+        for e in [2u64, 3] { d3(c"gtk_layer_set_margin", w.window, e, w.at.to_u64()) }
+        return
+    }
+    d2(c"gtk_layer_set_keyboard_mode", w.window, if w.away { 0 } else { 1 })
+}
+
+fn Web.label(w: Web, at: u64, text: str) needs { Lib, std.Unsafe } {
+    let t: u64 = given(text)
+    d2(c"gtk_label_set_text", at, t)
+    Lib.free(t)
+}
+
+fn classed(widget: u64, name: str) -> u64 needs { Lib, std.Unsafe } {
+    let n: u64 = given(name)
+    d2(c"gtk_widget_add_css_class", widget, n)
+    Lib.free(n)
+    widget
+}
+
+/// A line of words that is cut where there is no room.
+fn line_of(name: str) -> u64 needs { Lib, std.Unsafe } {
+    let l: u64 = classed(g1(c"gtk_label_new", 0), name)
+    // PANGO_ELLIPSIZE_END, GTK_ALIGN_START
+    d2(c"gtk_label_set_ellipsize", l, 3)
+    d2(c"gtk_widget_set_halign", l, 1)
+    l
+}
+
+fn Web.build(mut w: Web) needs { bfazai.sys.Sys, Lib, std.Unsafe } {
+    let mode: str = w.view.mode.clone()
+    let m: Metrics = metrics(mode)
+    fix_dpi()
+    let win: u64 = g0(c"gtk_window_new")
+    w.window = win
+    d2(c"gtk_window_set_decorated", win, 0)
+    if mode != "window" {
+        d1(c"gtk_layer_init_for_window", win)
+        d2(c"gtk_layer_set_layer", win, OVERLAY.to_u64())
+        let space: u64 = given("bfazai-view")
+        d2(c"gtk_layer_set_namespace", win, space)
+        Lib.free(space)
+        if mode == "fullscreen" {
+            // Over bars too.
+            d2(c"gtk_layer_set_exclusive_zone", win, 0xffff_ffff)
+            for e in 0..4 { d3(c"gtk_layer_set_anchor", win, e, 1) }
+        }
+    }
+    let foot: f64 = if w.view.hint == "" { m.foot_off } else { m.foot_low }
+    let high: f64 = m.bar + PANEL_PAGE_H + foot
+    if mode == "panel" {
+        d3(c"gtk_window_set_default_size", win, PANEL_W.to_u64(), high.to_u64())
+        w.say("{\"op\":\"size\",\"h\":$high}")
+    } else if mode == "window" { d3(c"gtk_window_set_default_size", win, WINDOW_W.to_u64(), WINDOW_H.to_u64()) }
+
+    let root: u64 = classed(g2(c"gtk_box_new", 1, 0), "root")
+    w.title = line_of("title")
+    w.subtitle = line_of("quiet")
+    w.hint = line_of("quiet")
+    let names: u64 = g2(c"gtk_box_new", 1, 0)
+    d2(c"gtk_widget_set_valign", names, 3)
+    d2(c"gtk_widget_set_hexpand", names, 1)
+    d2(c"gtk_box_append", names, w.title)
+    d2(c"gtk_box_append", names, w.subtitle)
+    let icon: u64 = given("window-close-symbolic")
+    let cross: u64 = classed(g1(c"gtk_button_new_from_icon_name", icon), "cross")
+    Lib.free(icon)
+    d2(c"gtk_widget_set_valign", cross, 3)
+    // The keys are the page's; Esc does the same.
+    d2(c"gtk_widget_set_focusable", cross, 0)
+    connect(cross, "clicked", Lib.at_close().raw(), w.words)
+    let bar: u64 = g2(c"gtk_box_new", 0, 12)
+    d3(c"gtk_widget_set_size_request", bar, 0xffff_ffff, m.bar.to_u64())
+    d2(c"gtk_widget_set_margin_start", bar, m.pad.to_u64())
+    d2(c"gtk_widget_set_margin_end", bar, m.pad.to_u64())
+    d2(c"gtk_box_append", bar, names)
+    d2(c"gtk_box_append", bar, cross)
+    if mode == "window" {
+        // The bar is the window's handle.
+        let handle: u64 = g0(c"gtk_window_handle_new")
+        d2(c"gtk_window_handle_set_child", handle, bar)
+        bar = handle
+    }
+    d2(c"gtk_box_append", root, bar)
+
+    w.engine()
+    w.over = classed(g1(c"gtk_label_new", 0), "note")
+    d2(c"gtk_widget_set_halign", w.over, 3)
+    d2(c"gtk_widget_set_valign", w.over, 3)
+    d2(c"gtk_widget_set_visible", w.over, 0)
+    let middle: u64 = g0(c"gtk_overlay_new")
+    d2(c"gtk_overlay_set_child", middle, w.web)
+    d2(c"gtk_overlay_add_overlay", middle, w.over)
+    d2(c"gtk_widget_set_vexpand", middle, 1)
+    d2(c"gtk_widget_set_hexpand", middle, 1)
+    d2(c"gtk_box_append", root, middle)
+    let foot_box: u64 = g2(c"gtk_box_new", 0, 0)
+    d3(c"gtk_widget_set_size_request", foot_box, 0xffff_ffff, foot.to_u64())
+    d2(c"gtk_widget_set_margin_start", foot_box, m.pad.to_u64())
+    d2(c"gtk_widget_set_margin_end", foot_box, m.pad.to_u64())
+    // At the end, so that the capsule covers no words.
+    d2(c"gtk_widget_set_hexpand", w.hint, 1)
+    d2(c"gtk_widget_set_halign", w.hint, 2)
+    d2(c"gtk_box_append", foot_box, w.hint)
+    d2(c"gtk_box_append", root, foot_box)
+    d2(c"gtk_window_set_child", win, root)
+
+    connect(win, "close-request", Lib.at_close().raw(), w.words)
+    set_word(w.words, W_KEYS, if mode == "panel" { 0 } else { 1 })
+    let keys: u64 = g0(c"gtk_event_controller_key_new")
+    d2(c"gtk_event_controller_set_propagation_phase", keys, 1)
+    connect(keys, "key-pressed", Lib.at_key().raw(), w.words)
+    d2(c"gtk_widget_add_controller", win, keys)
+    if mode == "panel" {
+        d2(c"gtk_widget_set_focusable", w.web, 0)
+        d2(c"gtk_widget_set_can_focus", w.web, 0)
+    }
+    w.css = g0(c"gtk_css_provider_new")
+    // GTK_STYLE_PROVIDER_PRIORITY_APPLICATION
+    d3(c"gtk_style_context_add_provider_for_display", g0(c"gdk_display_get_default"), w.css, 600)
+    w.dress()
+    w.anchor()
+}
+
+/// Colors for a light or a dark desktop.
+fn Web.dress(mut w: Web) needs { Lib, std.Unsafe } {
+    if w.css == 0 { return }
+    let t: bfazai.theme.Theme = if w.light { bfazai.theme.light() } else { bfazai.theme.dark() }
+    let ground: u32 = shades(w.view.mode, w.light).base
+    let round: str = if w.view.mode == "panel" { "border-radius:${bfazai.theme.CAPSULE_R}px;" } else { "" }
+    let s: str = "window{background:transparent}.root{background:${hash(ground)};color:${hash(t.text)};$round}.title{font-size:14px;font-weight:600}.quiet{font-size:12px;color:${hash(t.muted)}}.note{font-size:14px;padding:12px 16px;border-radius:8px;border:1px solid ${hash(t.menu_line)};background:${hash(t.menu)};color:${hash(t.text)}}.cross{min-width:28px;min-height:28px;padding:0;border:none;box-shadow:none;background:transparent;color:${hash(t.muted)};border-radius:6px}.cross:hover{background:${hash(t.hover)};color:${hash(t.text)}}"
+    let css: u64 = given(s)
+    d3(c"gtk_css_provider_load_from_data", w.css, css, 0xffff_ffff_ffff_ffff)
+    Lib.free(css)
+    if w.web == 0 { return }
+    // A GdkRGBA: four floats.
+    let c: u64 = Lib.calloc(2, 8)
+    for i in 0..3u64 { std.ffi.MutPtr.from_raw<f32>(c + 4 * i).write(((ground >> (16 - 8 * i).to_u32() & 255).to_f64() / 255.0).to_f32()) }
+    std.ffi.MutPtr.from_raw<f32>(c + 12).write(1.0)
+    d2(c"webkit_web_view_set_background_color", w.web, c)
+    Lib.free(c)
+}
+
+fn hash(c: u32) -> str {
+    let digits: str = "0123456789abcdef"
+    let out: str = "#"
+    for i in 0..6u32 {
+        let d: u64 = (c >> (20 - 4 * i) & 15).to_u64()
+        out.push(digits[d..d + 1])
+    }
+    out
+}
+
+/// Says out loud the 96 GTK means when the desktop sets no DPI. WebKit works one out from the monitor's size
+/// in millimetres instead, and those that report none give it pages of no size.
+fn fix_dpi() needs { Lib, std.Unsafe } {
+    let s: u64 = g0(c"gtk_settings_get_default")
+    let name: u64 = given("gtk-xft-dpi")
+    let v: GVal = GVal { of: 0, a: 0, b: 0 }
+    // G_TYPE_INT
+    let _ = Lib.init(named(c"g_value_init"), mut v, 24)
+    let _ = Lib.value(named(c"g_object_get_property"), s, name, mut v)
+    if half(v.a) <= 0 {
+        v.a = 96 * 1024
+        let _ = Lib.value(named(c"g_object_set_property"), s, name, mut v)
+    }
+    Lib.free(name)
+}
+
+/// Gives an object a boolean where this version of WebKit has it.
+fn switch_off(on: u64, name: str) needs { Lib, std.Unsafe } {
+    let n: u64 = given(name)
+    let spec: u64 = g2(c"g_object_class_find_property", word(on, 0), n)
+    if spec != 0 {
+        let v: GVal = GVal { of: 0, a: 0, b: 0 }
+        // G_TYPE_BOOLEAN; a new one is false.
+        let _ = Lib.init(named(c"g_value_init"), mut v, 20)
+        let _ = Lib.value(named(c"g_object_set_property"), on, n, mut v)
+    }
+    Lib.free(n)
+}
+
+/// `g_object_new` with objects and one text: `text` is the place of the property that is a string.
+fn new_with(of: u64, names: Vec<str>, values: Vec<u64>, text: u64) -> u64 needs { Lib, std.Unsafe } {
+    let n: u64 = names.len()
+    let keys: u64 = Lib.calloc(n, 8)
+    let vals: u64 = Lib.calloc(n, 24)
+    for i in 0..n {
+        set_word(keys, i, given(names[i]))
+        let at: u64 = vals + 24 * i
+        // G_TYPE_STRING, or the object's own type.
+        d2(c"g_value_init", at, if i == text { 64 } else { word(word(values[i], 0), 0) })
+        d2(if i == text { c"g_value_set_string" } else { c"g_value_set_object" }, at, values[i])
+    }
+    let made: u64 = Lib.c4(named(c"g_object_new_with_properties"), of, n, keys, vals)
+    for i in 0..n {
+        d1(c"g_value_unset", vals + 24 * i)
+        Lib.free(word(keys, i))
+    }
+    Lib.free(keys)
+    Lib.free(vals)
+    made
+}
+
+/// The view with everything a page isn't to have turned off.
+fn Web.engine(mut w: Web) needs { Lib, std.Unsafe } {
+    let scheme: u64 = given(SCHEME)
+    let pressure: u64 = g0(c"webkit_memory_pressure_settings_new")
+    // In MB; at the limit it is ended.
+    d2(c"webkit_memory_pressure_settings_set_memory_limit", pressure, 1536)
+    let _ = Lib.real(named(c"webkit_memory_pressure_settings_set_kill_threshold"), pressure, 1.0)
+    // A boxed value, which has no type of its own in front.
+    let keys: u64 = Lib.calloc(1, 8)
+    set_word(keys, 0, given("memory-pressure-settings"))
+    let vals: u64 = Lib.calloc(1, 24)
+    d2(c"g_value_init", vals, g0(c"webkit_memory_pressure_settings_get_type"))
+    d2(c"g_value_set_boxed", vals, pressure)
+    let context: u64 = Lib.c4(named(c"g_object_new_with_properties"), g0(c"webkit_web_context_get_type"), 1, keys, vals)
+    d1(c"webkit_memory_pressure_settings_free", pressure)
+    // Keep nothing.
+    d2(c"webkit_web_context_set_cache_model", context, 0)
+    let _ = Lib.c5(named(c"webkit_web_context_register_uri_scheme"), context, scheme, Lib.at_request().raw(), w.words, 0)
+    d2(c"webkit_security_manager_register_uri_scheme_as_secure", g1(c"webkit_web_context_get_security_manager", context), scheme)
+
+    let session: u64 = g0(c"webkit_network_session_new_ephemeral")
+    // Should anything ever ask for the network, it is sent to a port nobody can listen on.
+    let nowhere: u64 = given("http://127.0.0.1:1")
+    let proxy: u64 = g2(c"webkit_network_proxy_settings_new", nowhere, 0)
+    d3(c"webkit_network_session_set_proxy_settings", session, 2, proxy)
+    d1(c"webkit_network_proxy_settings_free", proxy)
+    connect(session, "download-started", Lib.at_refuse().raw(), named(c"webkit_download_cancel"))
+
+    w.content = g0(c"webkit_user_content_manager_new")
+    // The top frame, at its start.
+    let script: u64 = given(PAGE_SCRIPT)
+    let u: u64 = Lib.c5(named(c"webkit_user_script_new"), script, 1, 0, 0, 0)
+    d2(c"webkit_user_content_manager_add_script", w.content, u)
+    d1(c"webkit_user_script_unref", u)
+    // As the user's: the page may override it.
+    let sheet: u64 = given(page_sheet(w.light))
+    u = Lib.c5(named(c"webkit_user_style_sheet_new"), sheet, 1, 0, 0, 0)
+    d2(c"webkit_user_content_manager_add_style_sheet", w.content, u)
+    d1(c"webkit_user_style_sheet_unref", u)
+    connect(w.content, "script-message-received::fazai", Lib.at_message().raw(), w.words)
+    let name: u64 = given("fazai")
+    let _ = g3(c"webkit_user_content_manager_register_script_message_handler", w.content, name, 0)
+
+    let settings: u64 = g0(c"webkit_settings_new")
+    for s in SETTINGS_OFF { switch_off(settings, s) }
+    let all: u64 = g0(c"webkit_settings_get_all_features")
+    for i in 0..g1(c"webkit_feature_list_get_length", all) {
+        let f: u64 = g2(c"webkit_feature_list_get", all, i)
+        let id: str = said(g1(c"webkit_feature_get_identifier", f))
+        if FEATURES_OFF.any({ x => x == id }) { d3(c"webkit_settings_set_feature_enabled", settings, f, 0) }
+    }
+    d1(c"webkit_feature_list_unref", all)
+
+    let policy: u64 = given(POLICY)
+    w.web = new_with(g0(c"webkit_web_view_get_type"), ["web-context", "network-session", "settings", "user-content-manager", "default-content-security-policy"], [context, session, settings, w.content, policy], 4)
+    let _ = g1(c"g_object_ref_sink", w.web)
+    for x in [settings, session, context] { d1(c"g_object_unref", x) }
+    for x in [scheme, nowhere, script, sheet, name, policy] { Lib.free(x) }
+
+    connect(w.web, "decide-policy", Lib.at_policy().raw(), w.words)
+    connect(w.web, "create", Lib.at_none().raw(), 0)
+    for d in DENIED { connect(w.web, d.0, Lib.at_refuse().raw(), by_name(d.1)) }
+    for s in IGNORED { connect(w.web, s, Lib.at_yes().raw(), 0) }
+    connect(w.web, "load-changed", Lib.at_load().raw(), w.words)
+    connect(w.web, "load-failed", Lib.at_failed().raw(), w.words)
+    connect(w.web, "web-process-terminated", Lib.at_gone().raw(), w.words)
+    connect(w.web, "notify::is-web-process-responsive", Lib.at_answers().raw(), w.words)
+    connect(w.web, "notify::has-tooltip", Lib.at_tip().raw(), 0)
+}

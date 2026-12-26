@@ -1,0 +1,98 @@
+/// One window for each user: whoever opens a second one gets the first, on the page they asked for and in
+/// front.
+namespace bfazai.single
+
+/// How long the window may take to answer before a new one is opened.
+const PATIENCE: i32 = 1000
+const LINE_MOST: u64 = 4096
+const GUESTS: u64 = 8
+
+struct Guest {
+    fd: i32
+    lines: bfazai.sys.Lines
+}
+
+/// The place where a window hears of the next one.
+pub struct Door {
+    path: str = ""
+    fd: i32 = -1
+    guests: Vec<Guest> = []
+}
+
+/// What somebody asked for.
+pub struct Wanted {
+    pub page: str
+    /// The compositor's word that the user asked for it, or "".
+    pub token: str
+}
+
+pub fn path() -> str needs { bfazai.sys.Sys, std.sys.Host } { "${std.path.parent(bfazai.ipc.socket_path()) ?? "/tmp"}/window.sock" }
+
+/// Hands the wish to the window that is open. False when there is none, or it doesn't answer.
+pub fn asked(at: str, page: str, token: str) -> bool needs { bfazai.sys.Sys, std.sys.Clock } {
+    let fd: i32 = bfazai.sys.unix_connect(at) catch { bfazai.sys.SysError { .. } => return false }
+    defer bfazai.sys.close(fd)
+    // What answers must be the user's own.
+    if bfazai.sys.peer_uid(fd) != .Some(bfazai.sys.my_uid()) { return false }
+    bfazai.sys.set_nonblocking(fd)
+    let l: bfazai.sys.Lines = bfazai.sys.lines(LINE_MOST)
+    l.put("{\"page\":${std.json.encode(page)},\"token\":${std.json.encode(bfazai.clip(token, 200))}}")
+    if !l.flush(fd) { return false }
+    let end: u64 = std.sys.Clock.now() + PATIENCE.to_u64() * bfazai.MS
+    while !l.ended && !l.too_long && std.sys.Clock.now() < end {
+        let _ = bfazai.sys.wait_one(fd, bfazai.sys.POLLIN, 100)
+        l.fill(fd)
+        if l.next() is .Some(x) { return x == std.bytes.of_str("ok") }
+    }
+    false
+}
+
+/// Listens for the next one. A door that can't be opened only means more than one window.
+pub fn open(at: str) -> Door needs { bfazai.sys.Sys, std.sys.Host } {
+    std.sys.Fs.make_dir_all(std.path.parent(at) ?? "/tmp") catch { std.sys.IoError { .. } => return Door {} }
+    // Left by a window that ended without closing it: nobody answered there.
+    std.sys.Fs.remove(at) catch { std.sys.IoError { .. } => {} }
+    let fd: i32 = bfazai.sys.unix_listen(at) catch { bfazai.sys.SysError { .. } => return Door {} }
+    Door { path: at.clone(), fd }
+}
+
+pub fn Door.watch(d: Door, mut fds: Vec<bfazai.sys.PollFd>) {
+    if d.fd >= 0 { fds.push(bfazai.sys.PollFd { fd: d.fd, events: bfazai.sys.POLLIN, revents: 0 }) }
+    for g in d.guests { fds.push(bfazai.sys.PollFd { fd: g.fd, events: bfazai.sys.POLLIN, revents: 0 }) }
+}
+
+/// Who came, and what for.
+pub fn Door.pump(mut d: Door) -> Vec<Wanted> needs { bfazai.sys.Sys } {
+    if d.fd < 0 { return [] }
+    while bfazai.sys.accept(d.fd) is .Some(fd) {
+        if d.guests.len() >= GUESTS || bfazai.sys.peer_uid(fd) != .Some(bfazai.sys.my_uid()) {
+            bfazai.sys.close(fd)
+            continue
+        }
+        bfazai.sys.set_nonblocking(fd)
+        d.guests.push(Guest { fd, lines: bfazai.sys.lines(LINE_MOST) })
+    }
+    let out: Vec<Wanted> = []
+    let left: Vec<Guest> = []
+    for g in std.mem.take(mut d.guests) {
+        let x: Guest = g.clone()
+        x.lines.fill(x.fd)
+        if x.lines.next() is .Some(line) {
+            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => .Null }
+            out.push(Wanted { page: bfazai.plugin.text_of(v, "page"), token: bfazai.plugin.text_of(v, "token") })
+            x.lines.put("ok")
+            let _ = x.lines.flush(x.fd)
+            bfazai.sys.close(x.fd)
+        } else if x.lines.ended || x.lines.too_long { bfazai.sys.close(x.fd) } else { left.push(move x) }
+    }
+    d.guests = left
+    out
+}
+
+pub fn Door.close(mut d: Door) needs { bfazai.sys.Sys, std.sys.Host } {
+    for g in d.guests { bfazai.sys.close(g.fd) }
+    if d.fd < 0 { return }
+    bfazai.sys.close(d.fd)
+    d.fd = -1
+    std.sys.Fs.remove(d.path) catch { std.sys.IoError { .. } => {} }
+}

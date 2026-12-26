@@ -1,0 +1,277 @@
+/// The rules for showing an untrusted HTML page, the same with every engine. The page has no network, no
+/// files but one folder's, and no way out but messages. An engine asks here what to answer and what to
+/// allow, and tells what happened.
+namespace bfazai.stage
+
+const SCHEME: str = "bfazai-view"
+const PAGE_URI: str = "bfazai-view://page/"
+/// One message, either way.
+pub const PAGE_MESSAGE: u64 = 1048576
+/// Messages that wait for the page.
+const POSTS: u64 = 64
+/// A page that takes longer for a message doesn't answer.
+const ANSWER_TIME: u64 = 5_000 * bfazai.MS
+
+/// A page has its own folder and what it makes itself. `default-src 'none'` covers every kind of request
+/// that isn't named; the sandbox takes popups, forms, downloads and navigation.
+const POLICY: str = "default-src 'none'; script-src bfazai-view: blob: 'unsafe-inline' 'unsafe-eval'; style-src bfazai-view: blob: data: 'unsafe-inline'; img-src bfazai-view: blob: data:; font-src bfazai-view: blob: data:; media-src bfazai-view: blob: data:; connect-src bfazai-view: blob: data:; worker-src bfazai-view: blob:; frame-src 'none'; object-src 'none'; form-action 'none'; base-uri 'none'; sandbox allow-scripts allow-same-origin"
+
+/// Runs in every page before the page's own scripts, and gives it `fazai`, the name plugins know.
+const PAGE_SCRIPT: str = r#"(() => {
+  // Taken before the page runs, so what it does to these names later changes nothing here.
+  const kit = window.webkit && window.webkit.messageHandlers.fazai;
+  const edge = kit ? null : window.chrome.webview;
+  const post = kit ? kit.postMessage.bind(kit) : edge.postMessage.bind(edge);
+  const { stringify, parse } = JSON;
+  const MAX = 1 << 20;
+  const waiting = [];
+  let handler = null;
+
+  const deliver = (value) => {
+    try {
+      handler(value);
+    } catch (e) {
+      setTimeout(() => { throw e; });
+    }
+  };
+  const fazai = {
+    send(value) {
+      const text = stringify(value);
+      if (text === undefined) throw new TypeError("fazai.send needs a value that JSON can hold");
+      if (text.length > MAX) throw new RangeError("fazai.send takes 1 MB at most");
+      post(text);
+    },
+    get onmessage() { return handler; },
+    set onmessage(fn) {
+      handler = typeof fn === "function" ? fn : null;
+      while (handler && waiting.length) deliver(waiting.shift());
+    },
+  };
+  Object.defineProperty(window, "fazai", { value: Object.freeze(fazai) });
+  const receive = (text) => {
+    const value = parse(text);
+    if (handler) deliver(value);
+    else if (waiting.length < 100) waiting.push(value);
+  };
+  if (edge) edge.addEventListener("message", (e) => receive(e.data));
+  else Object.defineProperty(window, "__fazaiReceive", { value: receive });
+})();"#
+
+/// Makes a page that styles nothing readable on the view's ground.
+fn page_sheet(light: bool) -> str { if light { ":root { color-scheme: light; }" } else { ":root { color-scheme: dark; }" } }
+
+/// What became of a page.
+@derive(Copy, Eq)
+pub enum PageState {
+    Working
+    /// It doesn't answer, and may again.
+    Hung
+    /// It crashed, used too much memory or couldn't be loaded.
+    Failed
+    /// It was ended because it sent too much.
+    Flooded
+}
+
+/// What the user reads over it.
+fn PageState.note(s: PageState) -> str {
+    match s {
+        .Working => ""
+        .Hung => "This page isn't answering. Esc closes it."
+        .Failed => "This page stopped working"
+        .Flooded => "This page was stopped because it sent too much"
+    }
+}
+
+/// One page's state, whatever draws it.
+struct Page {
+    html: str = ""
+    assets: str = ""
+    loaded: bool = false
+    /// Until the page has loaded.
+    posts: Vec<str> = []
+    /// Handed to the page and not run yet.
+    waiting: u64 = 0
+    /// Since when the oldest one goes without an answer, 0 when none waits.
+    asked: u64 = 0
+    state: PageState = .Working
+    limit: Limiter = Limiter {}
+}
+
+/// Starts it anew with this text and folder.
+fn Page.load(mut p: Page, html: str, assets: str) {
+    p.html = html.clone()
+    p.assets = assets.clone()
+    p.loaded = false
+    p.waiting = 0
+    p.asked = 0
+    p.state = .Working
+}
+
+/// Takes JSON for the page and answers what to hand over now. A page that doesn't take its messages loses
+/// the oldest ones.
+fn Page.post(mut p: Page, data: str) -> Vec<str> {
+    if data.len() > PAGE_MESSAGE || !(try std.json.Value.parse(data)).is_ok() || p.state == .Failed || p.state == .Flooded { return [] }
+    if p.posts.len() >= POSTS { let _ = p.posts.remove(0) ?? "" }
+    p.posts.push(data.clone())
+    p.ready()
+}
+
+fn Page.ready(mut p: Page) -> Vec<str> {
+    let out: Vec<str> = []
+    while p.loaded && p.waiting < POSTS && !p.posts.is_empty() {
+        out.push(p.posts.remove(0) ?? break)
+        p.waiting += 1
+    }
+    out
+}
+
+fn Page.finished(mut p: Page) -> Vec<str> {
+    p.loaded = true
+    p.ready()
+}
+
+/// A load that ended early. One of a file of the page's means nothing.
+fn Page.broke(mut p: Page, uri: str) { if !p.loaded && uri == PAGE_URI { p.state = .Failed } }
+
+/// The page's process ended.
+fn Page.gone(mut p: Page) {
+    p.loaded = false
+    p.waiting = 0
+    p.asked = 0
+    p.posts = []
+    if p.state != .Flooded { p.state = .Failed }
+}
+
+fn Page.responds(mut p: Page, on: bool) { if !on && p.state == .Working { p.state = .Hung } else if on && p.state == .Hung { p.state = .Working } }
+
+/// The page ran through one of the messages.
+fn Page.called(mut p: Page) -> Vec<str> {
+    if p.waiting > 0 { p.waiting -= 1 }
+    p.asked = 0
+    p.responds(true)
+    p.ready()
+}
+
+/// Notices when it stops answering. Answers when to look again, 0 for not at all.
+fn Page.watch(mut p: Page, now: u64) -> u64 {
+    if p.waiting == 0 || p.state != .Working { return 0 }
+    if p.asked == 0 { p.asked = now }
+    if now >= p.asked + ANSWER_TIME {
+        p.state = .Hung
+        return 0
+    }
+    p.asked + ANSWER_TIME
+}
+
+/// Decides on a message of this size. False drops it; a page that floods is `.Flooded` then.
+fn Page.takes(mut p: Page, now: u64, size: u64) -> bool {
+    if p.state == .Flooded || p.state == .Failed { return false }
+    match p.limit.take(now, size) {
+        .Pass => true
+        .Drop => false
+        .Stop => {
+            p.state = .Flooded
+            false
+        }
+    }
+}
+
+/// What a request of the page gets.
+@derive(Eq)
+enum Given { Itself, File(str), No }
+
+fn Page.gives(p: Page, method: str, path: str) -> Given {
+    if method != "GET" { return .No }
+    if path == "/" { return .Itself }
+    if p.assets == "" { return .No }
+    let name: str = asset(path)
+    if name == "" { .No } else { .File(name) }
+}
+
+/// The file inside the folder for a request's path, or "". What opens it keeps it inside whatever this
+/// says.
+fn asset(path: str) -> str {
+    let raw: Vec<u8> = []
+    let i: u64 = 0
+    while i < path.len() {
+        let c: u8 = path.byte(i)
+        if c == '%' {
+            if i + 2 >= path.len() { return "" }
+            let (a, b): (u8, u8) = (nibble(path.byte(i + 1)), nibble(path.byte(i + 2)))
+            if a > 15 || b > 15 { return "" }
+            c = a * 16 + b
+            i += 2
+        }
+        if c == 0 { return "" }
+        raw.push(c)
+        i += 1
+    }
+    let plain: str = std.text.from_utf8(raw) catch { std.Malformed { .. } => return "" }
+    let parts: Vec<str> = []
+    for part in plain.split("/") {
+        if part == ".." { let _ = parts.pop() ?? "" } else if part != "" && part != "." { parts.push(part.clone()) }
+    }
+    std.text.join(parts, "/")
+}
+
+fn nibble(c: u8) -> u8 { if c >= '0' && c <= '9' { c - '0' } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else { 255 } }
+
+/// The files pages are made of. The system's own table differs from one computer to the next.
+const KINDS: [(str, str); 34] = [
+    (".html", "text/html; charset=utf-8"), (".css", "text/css; charset=utf-8"), (".js", "text/javascript; charset=utf-8"), (".mjs", "text/javascript; charset=utf-8"),
+    (".json", "application/json"), (".txt", "text/plain; charset=utf-8"), (".csv", "text/csv; charset=utf-8"), (".md", "text/plain; charset=utf-8"), (".wasm", "application/wasm"),
+    (".png", "image/png"), (".jpg", "image/jpeg"), (".jpeg", "image/jpeg"), (".gif", "image/gif"), (".webp", "image/webp"), (".avif", "image/avif"), (".svg", "image/svg+xml"), (".ico", "image/x-icon"),
+    (".woff", "font/woff"), (".woff2", "font/woff2"), (".ttf", "font/ttf"), (".otf", "font/otf"),
+    (".mp4", "video/mp4"), (".webm", "video/webm"), (".mp3", "audio/mpeg"), (".ogg", "audio/ogg"), (".wav", "audio/wav"), (".flac", "audio/flac"), (".m4a", "audio/mp4"),
+    (".glb", "model/gltf-binary"), (".gltf", "model/gltf+json"), (".xml", "application/xml"), (".htm", "text/html; charset=utf-8"), (".map", "application/json"), (".oga", "audio/ogg"),
+]
+
+fn kind_of(name: str) -> str {
+    let low: str = name.lower()
+    for k in KINDS { if low.ends_with(k.0) { return k.1.clone() } }
+    "application/octet-stream"
+}
+
+// What a page may send. Each message costs a little even when it is dropped, so a page that doesn't stop is
+// ended.
+const PER_SECOND: f64 = 100.0
+const BURST: f64 = 200.0
+const BYTES_SECOND: f64 = 4194304.0
+const BYTES_BURST: f64 = 8388608.0
+const FLOOD_COUNT: u64 = 2000
+const FLOOD_BYTES: u64 = 67108864
+
+@derive(Copy, Eq)
+enum Verdict { Pass, Drop, Stop }
+
+/// A bucket of messages and one of bytes.
+@derive(Copy)
+struct Limiter {
+    last: u64 = 0
+    count: f64 = 200.0
+    bytes: f64 = 8388608.0
+    /// The second drops are counted in.
+    since: u64 = 0
+    lost: u64 = 0
+    lost_bytes: u64 = 0
+}
+
+fn Limiter.take(mut l: Limiter, now: u64, size: u64) -> Verdict {
+    let d: f64 = if l.last == 0 { 0.0 } else { (now - l.last).to_f64() / 1e9 }
+    l.last = now
+    l.count = BURST.min(l.count + d * PER_SECOND)
+    l.bytes = BYTES_BURST.min(l.bytes + d * BYTES_SECOND)
+    if size <= PAGE_MESSAGE && l.count >= 1.0 && l.bytes >= size.to_f64() {
+        l.count -= 1.0
+        l.bytes -= size.to_f64()
+        return .Pass
+    }
+    if now - l.since > 1_000_000_000 {
+        l.since = now
+        l.lost = 0
+        l.lost_bytes = 0
+    }
+    l.lost += 1
+    l.lost_bytes += size
+    if l.lost > FLOOD_COUNT || l.lost_bytes > FLOOD_BYTES { .Stop } else { .Drop }
+}

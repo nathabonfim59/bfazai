@@ -1,0 +1,32 @@
+namespace bfazai.single
+
+test "the second window finds the first, and none where nobody listens" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("single")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let at: str = "$dir/w/window.sock"
+        assert !asked(at, "settings", "")
+        let d: Door = open(at)
+        assert d.fd >= 0 && d.pump().is_empty()
+        // Both ends are here, so one says its part before the other looks.
+        let fd: i32 = bfazai.sys.unix_connect(at)?
+        let l: bfazai.sys.Lines = bfazai.sys.lines(LINE_MOST)
+        l.put("{\"page\":\"setup\",\"token\":\"t1\"}")
+        assert l.flush(fd)
+        let got: Vec<Wanted> = d.pump()
+        assert got.len() == 1 && got[0].page == "setup" && got[0].token == "t1" && d.guests.is_empty()
+        l.fill(fd)
+        assert l.next() == .Some(std.bytes.of_str("ok"))
+        bfazai.sys.close(fd)
+        d.close()
+        assert !asked(at, "settings", "") && !std.sys.Fs.exists(at)?
+        // One that died leaves its socket behind.
+        let old: Door = open(at)
+        bfazai.sys.close(old.fd)
+        assert !asked(at, "", "")
+        let next: Door = open(at)
+        assert next.fd >= 0
+        next.close()
+    }
+}

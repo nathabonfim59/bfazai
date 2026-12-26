@@ -1,0 +1,70 @@
+namespace bfazai.stage
+
+test "a page gets its messages once it has loaded, in order, and loses the oldest ones" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    assert p.post("1").is_empty() && p.post("not json").is_empty()
+    assert p.finished() == ["1"]
+    for i in 0..POSTS + 5 { let _ = p.post("$i") }
+    assert p.waiting == POSTS && p.posts.len() == 6
+    assert p.called() == ["63"]
+    for i in 0..POSTS + 5 { let _ = p.post("${100 + i}") }
+    assert p.posts.len() == POSTS && p.called() == ["105"]
+}
+
+test "a page that broke says so, and one that answers again is fine" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    p.broke("bfazai-view://page/a.png")
+    assert p.state == .Working
+    p.responds(false)
+    assert p.state == .Hung && p.state.note() != ""
+    let _ = p.called()
+    assert p.state == .Working
+    p.broke(PAGE_URI)
+    assert p.state == .Failed
+    p.load("<p>", "")
+    assert p.state == .Working && p.state.note() == ""
+    p.gone()
+    assert p.state == .Failed && p.post("1").is_empty()
+}
+
+test "a page that leaves a message unanswered doesn't answer, until it does" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    let _ = p.finished()
+    assert p.watch(1000) == 0
+    let _ = p.post("1")
+    let _ = p.post("2")
+    assert p.watch(1000) == 1000 + ANSWER_TIME
+    let _ = p.called()
+    assert p.watch(9000) == 9000 + ANSWER_TIME && p.state == .Working
+    assert p.watch(9000 + ANSWER_TIME) == 0 && p.state == .Hung
+    let _ = p.called()
+    assert p.state == .Working && p.watch(2 * ANSWER_TIME) == 0
+}
+
+test "a page gets itself and the files of its folder, and nothing else" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    assert p.gives("GET", "/") == .Itself && p.gives("GET", "/a.js") == .No && p.gives("POST", "/") == .No
+    p.load("<p>", "/x")
+    assert p.gives("GET", "/js/my%20app.js") == .File("js/my app.js")
+    assert p.gives("GET", "/%2e%2e/%2E%2E/etc/passwd") == .File("etc/passwd")
+    for bad in ["/a%00b", "/a%2", "/a%zz", "/%ff", "/."] { assert p.gives("GET", bad) == .No }
+    assert kind_of("A.JS") == "text/javascript; charset=utf-8" && kind_of("x") == "application/octet-stream"
+}
+
+test "a page that sends too much loses messages, and one that doesn't stop is ended" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    let now: u64 = 5_000_000_000
+    let passed: u64 = 0
+    for _ in 0..300 { if p.takes(now, 10) { passed += 1 } }
+    assert passed == 200 && p.state == .Working
+    assert p.takes(now + 1_000_000_000, 10) && !p.takes(now + 1_000_000_000, PAGE_MESSAGE + 1)
+    for _ in 0..3000 { let _ = p.takes(now + 1_100_000_000, 10) }
+    assert p.state == .Flooded
+    p.gone()
+    assert p.state == .Flooded && !p.takes(now + 9_000_000_000, 1)
+}

@@ -1068,7 +1068,7 @@ pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfaza
     b.tools.overlay = s.show_overlay
     b.hud.set_bottom(s.hud_edge == "bottom")
     b.aloud.settings(s, std.sys.Clock.now())
-    b.plugins.set_html(bfazai.plugin.pages_off(s))
+    b.pages(bfazai.plugin.pages_off(s))
     b.plugins.set_language(bfazai.plugin.language_of(s))
     refresh_health(mut b)
     tell(mut b, .Yolo(s.approvals == .Yolo))

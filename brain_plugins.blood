@@ -497,9 +497,10 @@ fn Brain.screen(mut b: Brain, w: bfazai.plugin.Want) needs { bfazai.sys.Sys, std
         b.hud.stages.close_of(w.key)
         b.plugins.view_is(w.key, "")
     }
+    if w.op == "post" { b.hud.stages.post(w.key, str_in(w.v, "id"), str_in(w.v, "data")) }
     if w.op != "show" { return }
     let v: std.json.Value = if w.v.get_view("view") is .Some(x) { x.to_owned() } else { .Null }
-    let why: str = if b.closed { "bfazai is shutting down" } else { try { b.hud.stages.show(w.key, v)?; "" } catch { bfazai.Fail { msg } => msg } }
+    let why: str = if b.closed { "bfazai is shutting down" } else if str_in(v, "html") != "" && b.plugins.setup.html_off != "" { b.plugins.setup.html_off.clone() } else { try { b.hud.stages.show(w.key, v)?; "" } catch { bfazai.Fail { msg } => msg } }
     if why == "" {
         // Drawing the same again by itself doesn't make it the view the user's words are for.
         let id: str = str_in(v, "id")
@@ -507,6 +508,17 @@ fn Brain.screen(mut b: Brain, w: bfazai.plugin.Want) needs { bfazai.sys.Sys, std
         if user || !b.plugins.opened.any({ o => o.key == w.key && o.view == id }) { b.plugins.view_is(w.key, id) }
     }
     b.plugins.answer(w.key, "\"error\":${std.json.encode(why)}")
+}
+
+/// Whether pages can be shown changed: with a reason they can't, and those that are open close.
+fn Brain.pages(mut b: Brain, why: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    if why == b.plugins.setup.html_off { return }
+    if why != "" { for o in b.hud.stages.pages() {
+        b.hud.stages.close_of(o.0)
+        b.plugins.view_is(o.0, "")
+        b.plugins.view_event(o.0, "{\"view\":${std.json.encode(o.1)},\"kind\":\"closed\"}", false)
+    } }
+    b.plugins.set_html(why)
 }
 
 /// Moves the plugins' screens along, and tells the plugins what the user did in them.
@@ -522,8 +534,10 @@ fn Brain.tend_views(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host
             .Mapped => b.hud.raise(),
             .Did { key, fields, .. } => {
                 let kind: str = str_in(fields, "kind")
+                if kind == "message" { b.plugins.view_event(key, fields.encode(), false, true) }
                 if kind == "key" || kind == "select" || kind == "press" { b.plugins.view_event(key, fields.encode(), true) }
             },
+            .Cannot(why) => b.pages(why),
             .Closed { key, id, broke } => {
                 if broke { b.notice("${b.plugins.name_of(b.plugins.id_of(key))}: its screen stopped working") }
                 b.plugins.view_is(key, "")

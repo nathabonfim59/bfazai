@@ -81,6 +81,8 @@ pub struct Pages {
     /// What was just copied, for a moment.
     pub copied: Option<Do> = .None
     /// What happens at the next login, `.None` until it is known, and why the last change failed.
+    /// Why HTML pages can't be shown on this computer, or "".
+    pub pages_missing: str = ""
     pub startup: Option<bfazai.autostart.State> = .None
     pub startup_bad: str = ""
     pub starting: bool = false
@@ -149,9 +151,9 @@ const AGENT_NAMES: [str; 3] = ["Claude", "Codex", "OpenCode"]
 /// The settings by the number `Do` knows them by.
 const MODEL: u64 = 1
 const APPROVALS: u64 = 3
-const LANGUAGE: u64 = 9
+const LANGUAGE: u64 = 10
 /// Not a setting of bfazai's: the system keeps it.
-const STARTUP: u64 = 10
+const STARTUP: u64 = 11
 /// From how many options on a menu shows where to search.
 const MANY: u64 = 8
 
@@ -227,6 +229,7 @@ fn fields(p: Pages) -> Vec<Field> {
         Field { title: "Require takeover detection", hint: "Act only while bfazai can tell when you touch the mouse or keyboard", icon: bfazai.icons.MOUSE, options: ["On", "Off"], at: yes(s.need_takeover), flag: true },
         Field { title: "Follow-up window", hint: "Requests within this time continue the same conversation", icon: bfazai.icons.CLOCK, options: ["Never", "1 min", "3 min", "10 min", "1 hour"], at: within, other: if s.continue_within < MINUTE { "Under 1 min" } else { "${s.continue_within / MINUTE} min" } },
         Field { title: "Show markers and annotations", hint: "Mark where bfazai is about to click, and draw the circles and arrows it adds", icon: bfazai.icons.POINTER, options: ["On", "Off"], at: yes(s.show_overlay), flag: true },
+        p.pages_field(),
         Field { title: "Capsule position", hint: "The edge of the screen the capsule appears on", icon: bfazai.icons.EDGE, options: ["Top", "Bottom"], at: if s.hud_edge == "bottom" { 1 } else { 0 } },
         Field { title: "Theme", hint: "How this window looks. The capsule is always dark", icon: bfazai.icons.THEME, options: ["System", "Light", "Dark"], at: index(THEMES.to_vec(), s.theme) },
         Field { title: "Language hint", hint: "Passed to Hex, like pt-BR. Leave it empty to use Hex's setting", icon: bfazai.icons.LANGUAGE, options: [], at: 0, other: s.language, empty: "Hex's setting" },
@@ -234,6 +237,15 @@ fn fields(p: Pages) -> Vec<Field> {
     ]
     for f in voice_fields(p) { all.push(f.clone()) }
     all
+}
+
+fn Pages.pages_field(p: Pages) -> Field {
+    let f: Field = Field { title: "Custom HTML screens", hint: "Plugins and the agent can show pages they made themselves. The pages have no network", icon: bfazai.icons.PAGE, options: ["On", "Off"], at: yes(p.settings.allow_html), flag: true }
+    if p.settings.allow_html && p.pages_missing != "" {
+        f.hint = "They can't be shown: ${p.pages_missing}"
+        f.odd = true
+    }
+    f
 }
 
 fn Pages.startup_field(p: Pages) -> Field {
@@ -252,7 +264,7 @@ fn Pages.startup_field(p: Pages) -> Field {
 pub fn Pages.is_light(p: Pages) -> bool { if p.settings.theme == "" { p.light } else { p.settings.theme == "light" } }
 
 /// The headings of the settings page and the fields under each.
-const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 10), ("Start at login", 10, 11)]
+const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 11), ("Start at login", 11, 12)]
 
 fn Pages.set(mut p: Pages, field: u64, at: u64) {
     if field >= SPEAK_STEPS {
@@ -278,8 +290,9 @@ fn Pages.set(mut p: Pages, field: u64, at: u64) {
         4 => s.need_takeover = at == 0,
         5 => s.continue_within = WINDOWS[at] * MINUTE,
         6 => s.show_overlay = at == 0,
-        7 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
-        8 => s.theme = THEMES[at].clone(),
+        7 => s.allow_html = at == 0,
+        8 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
+        9 => s.theme = THEMES[at].clone(),
         _ => {},
     }
     p.settings = s
