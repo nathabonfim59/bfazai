@@ -69,7 +69,7 @@ fn voice_fields(p: Pages) -> Vec<Field> {
     let volume: u64 = if s.speak_volume == 0 { 80 } else { s.speak_volume }
     [
         Field { title: "Say what bfazai is doing", hint: "Reads the capsule's steps aloud, with the names of buttons and windows. Text it types and commands are never read. All of it stays on this computer.", icon, options: ["On", "Off"], at: yes(s.speak_steps), flag: true },
-        Field { title: "Read the start of the answer", hint: "The first sentence only. The whole answer is on the screen.", icon: bfazai.icons.CHAT, options: ["On", "Off"], at: yes(s.speak_replies), flag: true },
+        Field { title: "Read the answer", hint: if s.speak_replies && s.speak_whole { "All of it, without code, tables and what looks private. Esc or closing the capsule stops it." } else { "The first sentence, or all of it. The whole answer is always on the screen." }, icon: bfazai.icons.CHAT, options: ["Off", "First sentence", "Whole answer"], at: if !s.speak_replies { 0 } else if s.speak_whole { 2 } else { 1 } },
         Field { title: "Voice engine", hint: if s.speak_engine == "" { "Choose one. bfazai stays silent until then." } else { "bfazai never changes this by itself." }, icon: bfazai.icons.MODEL, options: ["Local model", "System voice"], at: index(ENGINES.to_vec(), s.speak_engine), other: "Not chosen" },
         p.voice_field(0),
         p.voice_field(1),
@@ -97,7 +97,10 @@ fn Pages.voice_field(p: Pages, k: u64) -> Field {
 fn Pages.set_voice(mut p: Pages, field: u64, at: u64) {
     match field - SPEAK_STEPS {
         0 => p.settings.speak_steps = at == 0,
-        1 => p.settings.speak_replies = at == 0,
+        1 => {
+            p.settings.speak_replies = at != 0
+            p.settings.speak_whole = at == 2
+        },
         2 => if at < 2 && p.settings.speak_engine != ENGINES[at] {
             p.settings.speak_engine = ENGINES[at].clone()
             // No two engines name their voices alike.
@@ -252,7 +255,7 @@ fn capital(s: str) -> str {
     "${std.text.ascii_upper_str(first)}$rest"
 }
 
-/// The rows of the group. While nothing is read aloud there are only the two switches.
+/// The rows of the group. While nothing is read aloud there are only its two settings.
 fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f64) -> Vec<Line> {
     let v: Panel = p.voice.clone()
     let s: bfazai.config.Settings = p.settings.clone()

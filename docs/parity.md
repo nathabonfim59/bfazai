@@ -64,6 +64,7 @@ Smaller differences that are left on Linux:
 
 - Settings apply at once; fazai has a Save button.
 - `language` is the language of the conversation, chosen from a list. In fazai it is a hint typed for Hex, which never reaches Hex: up to 3.9.1 its local API takes no language.
+- bfazai can read all of an answer, and talking interrupts a running task; fazai reads the first sentence, and ignores the shortcut then.
 
 
 ## Decided

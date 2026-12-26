@@ -23,7 +23,7 @@ blood build -o bin/bfazai
 bin/bfazai doctor        # what is missing, and how to fix it
 bin/bfazai autostart on  # start at login
 bin/bfazai               # the daemon
-bin/bfazai ctl talk      # start listening, again to send (bind this to a key)
+bin/bfazai ctl talk      # start listening, again to send; interrupts a task (bind this to a key)
 bin/bfazai ctl ask "open my inbox"
 bin/bfazai window        # conversations, settings, plugins and setup
 bin/bfazai browser install   # connect the browser extension
@@ -42,6 +42,11 @@ Monitoring and Screen Recording; `bfazai doctor` says which are missing. Shortcu
 settings on Windows and macOS, and in the compositor on Linux.
 
 ## The capsule
+
+Talk while bfazai works, and it stops at once, falls silent and listens. What you say goes on in the same
+conversation, so you can send it another way. A question that was open counts as a no. If you say nothing, or
+cancel, the task stays stopped. While Hex isn't installed the task isn't touched. Typed requests still wait for
+the task to end.
 
 When bfazai asks before a step, the capsule takes the keyboard: Enter allows the step and Esc
 doesn't. Enter counts only when your own hand pressed it, half a second after all of the question was
@@ -139,7 +144,8 @@ Dictation isn't changed by it: Hex's local API takes no language for a recording
 
 ## Speaking aloud
 
-bfazai can read the capsule's steps and the first sentence of the answer aloud. It is off until you
+bfazai can read the capsule's steps and the answer aloud: its first sentence, or all of it when you choose
+**Whole answer**. Code, tables and links' addresses are left out. It is off until you
 turn it on under **Voice** in the settings and choose one of two engines, which both work on this
 computer alone:
 
@@ -152,10 +158,11 @@ computer alone:
 
 Text it types, commands, and names that look like secrets, addresses, paths or numbers are never read.
 An approval is read as one of a few fixed questions. The voice falls silent before the microphone
-opens, and when you take over, cancel or start anew.
+opens, and when you take over, cancel, press Esc, close the capsule or start anew; what was still to be read is
+dropped with it. Using the mouse after the task is over doesn't stop an answer.
 
 `bfazai voice list`, `download`, `remove` and `test "text"` do the same from a terminal. In the
-settings file the names are `speak_steps`, `speak_replies`, `speak_engine` (`local` or `system`),
+settings file the names are `speak_steps`, `speak_replies`, `speak_whole`, `speak_engine` (`local` or `system`),
 `speak_voice_en`, `speak_voice_pt`, `speak_speed` and `speak_volume` (percent).
 
 ## Screenshots

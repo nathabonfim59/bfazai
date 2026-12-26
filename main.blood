@@ -4,7 +4,7 @@ namespace bfazai
 const USAGE: str = """
 usage: bfazai [command]
   daemon [--demo] [--headless]  run the daemon (the default); --demo plays a script, --headless prints events
-  ctl talk          start listening, or stop and send if listening (bind to a key)
+  ctl talk          start listening, interrupting a task, or stop and send if listening (bind to a key)
   ctl talk start|stop|cancel
   ctl type          type a request into the capsule (bind to a key)
   ctl ask <text>    send a typed request
