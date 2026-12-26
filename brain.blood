@@ -744,6 +744,7 @@ fn stop_call(mut b: Brain, i: u64, text: str, why: str, record: bool) needs { bf
     if c.stage == .Asking { resolve(mut b, c, false, false, record, "") }
     if c.stage == .Running {
         let gone: bool = b.tools.stop(mut b.hud, mut c.job[0])
+        b.commands.end(c.job[0].command_mark())
         if c.acts { release(mut b) }
         if !gone { b.notice("bfazai couldn't stop a command it started; it may still be running.") }
         if record { end_step(mut b, c.step, .Failed, why) }
@@ -904,7 +905,8 @@ fn work(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
                 let _ = settle(mut b, false, now)
             },
             .Running => {
-                let .Some(r) = b.tools.advance(mut b.hud, mut b.calls[0].job[0], now) else { return }
+                let got: Option<bfazai.tools.Reply> = b.advance(now)
+                let .Some(r) = got else { return }
                 let c: Call = pull(mut b.calls, 0)
                 used(mut b, c.request)
                 if c.acts && r.error { release(mut b) }
@@ -960,6 +962,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
     for d in b.voice { d.watch(mut fds) }
     for d in b.old_voice { d.watch(mut fds) }
     if !b.calls.is_empty() && b.calls[0].stage == .Running { b.calls[0].job[0].watch(mut fds) }
+    b.tools.watch_ending(mut fds)
     b.hud.watch(mut fds)
 }
 
@@ -1007,6 +1010,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
     prompt(mut b)
     b.ask_next(now)
     work(mut b, now)
+    b.tend(now)
     for d in mut b.old_voice { let _ = d.pump(now) }
     b.old_voice.retain { d => !d.over() }
     let still: Vec<bfazai.agent.Agent> = []

@@ -79,6 +79,7 @@ test "desktop entry names" {
 
 fn run(cmd: str, secs: u64) -> Reply needs { bfazai.sys.Sys, std.sys.Host } {
     let t: Tools = open()
+    t.keeper = bfazai.keeper.pretend()
     let hud: bfazai.hud.Hud = bfazai.hud.none()
     let j: Job = begin(Prepared {
         tool: "run_command",
@@ -93,6 +94,7 @@ fn run(cmd: str, secs: u64) -> Reply needs { bfazai.sys.Sys, std.sys.Host } {
 
 test "a command answers with its output and code" {
     provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
         let r: Reply = run("echo hi; echo oops >&2; exit 3", 5)
         assert r.text == "Exit code 3.\n--- stdout ---\nhi\n--- stderr ---\noops\n"
         assert r.error
@@ -104,6 +106,7 @@ test "a command answers with its output and code" {
 
 test "a slow command is killed with everything it started" {
     provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
         let r: Reply = run("sleep 60 & sleep 60", 1)
         assert r.text == "Timed out after 1s and was killed.\n(no output)\n"
         assert r.error
@@ -112,8 +115,66 @@ test "a slow command is killed with everything it started" {
 
 test "output past the limit is cut and counted" {
     provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
         let r: Reply = run("head -c 100000 /dev/zero | tr '\\0' x", 5)
         assert r.text.ends_with("x\n[67232 more bytes truncated]\n")
+    }
+}
+
+test "what a command leaves running is ended and named, what opens stays" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
+        let r: Reply = run("(setsid sleep 60 >/dev/null 2>&1 &); echo done; sleep 0.3", 5)
+        assert !r.error
+        assert r.text == "Exit code 0.\n--- stdout ---\ndone\n[still running when the command ended, and ended with it: sleep. Nothing a command starts stays open. To open something that stays, use launch_app or open_url.]\n"
+    }
+}
+
+test "a stopped command ends behind the request" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
+        let t: Tools = open()
+        t.keeper = bfazai.keeper.pretend()
+        let hud: bfazai.hud.Hud = bfazai.hud.none()
+        let j: Job = begin(run_command(std.json.Value.parse(r#"{"command":"(setsid sleep 60 &); sleep 60"}"#)?)?, std.sys.Clock.now())
+        assert t.advance(mut hud, mut j, std.sys.Clock.now()) is .None
+        let pid: i32 = j.command_pid()
+        assert pid > 0 && j.command_mark().len() == 32 && alive(pid)
+        std.sys.Clock.sleep(std.time.millis(200))
+        let .Some(below) = bfazai.sys.below(pid) else {
+            assert false
+            return
+        }
+        assert below.len() == 2
+        let before: u64 = std.sys.Clock.now()
+        assert t.stop(mut hud, mut j) && std.sys.Clock.now() - before < 50 * bfazai.MS
+        let gone: Vec<Gone> = []
+        let end: u64 = before + 8_000_000_000
+        while gone.is_empty() && std.sys.Clock.now() < end {
+            gone = t.ended(std.sys.Clock.now())
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        assert gone.len() == 1 && gone[0].mark == j.command_mark() && gone[0].trouble == ""
+        for p in below { assert !alive(p.pid) }
+    }
+}
+
+test "a command's time stands still while the user is asked for it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() { return }
+        let t: Tools = open()
+        t.keeper = bfazai.keeper.pretend()
+        let hud: bfazai.hud.Hud = bfazai.hud.none()
+        let s: u64 = 1_000_000_000
+        let now: u64 = std.sys.Clock.now()
+        let j: Job = begin(run_command(std.json.Value.parse(r#"{"command":"sleep 60","timeout_seconds":10}"#)?)?, now)
+        assert t.advance(mut hud, mut j, now) is .None
+        j.hold(true, now + 4 * s)
+        assert t.advance(mut hud, mut j, now + 100 * s) is .None && !j.timed_out
+        j.hold(false, now + 100 * s)
+        assert t.advance(mut hud, mut j, now + 105 * s) is .None && !j.timed_out
+        assert t.advance(mut hud, mut j, now + 106 * s) is .None && j.timed_out
+        let _ = t.stop(mut hud, mut j)
     }
 }
 
