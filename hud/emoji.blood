@@ -1,0 +1,124 @@
+/// Glyphs that have their own colors: pictures in the font (CBDT), or outlines laid over each other (COLR).
+namespace bfazai.font
+
+/// A colored glyph of a font with pictures.
+fn Font.pictured(f: Font, glyph: u64, size: f64) -> Option<Glyph> {
+    if f.pictures == 0 || f.places == 0 || f.u32(f.places + 4) == 0 { return .None }
+    let strike: u64 = f.places + 8
+    let list: u64 = f.places + f.u32(strike)
+    for i in 0..std.num.min(f.u32(strike + 8), 1000) {
+        let rec: u64 = list + i * 8
+        if glyph < f.u16(rec) || glyph > f.u16(rec + 2) { continue }
+        let sub: u64 = list + f.u32(rec + 4)
+        // One place of four bytes for each glyph, and pictures that say themselves how large they are.
+        if f.u16(sub) != 1 || f.u16(sub + 2) != 17 { return .None }
+        let slot: u64 = sub + 8 + (glyph - f.u16(rec)) * 4
+        let at: u64 = f.pictures + f.u32(sub + 4) + f.u32(slot)
+        let long: u64 = f.u32(at + 5)
+        if f.u32(slot + 4) <= f.u32(slot) || at + 9 + long > f.raw.len() { return .None }
+        let k: f64 = size / std.num.max(f.byte(strike + 44), 1).to_f64()
+        let img: image.Image = image.decode(f.raw.view_range(at + 9, at + 9 + long), image.Caps { max_pixels: 1048576 }) catch { _ => return .None }
+        let w: u64 = std.num.max((img.w.to_f64() * k).round().to_u64(), 1)
+        let h: u64 = std.num.max((img.h.to_f64() * k).round().to_u64(), 1)
+        let small: image.Image = image.resample(img, w.to_u32(), h.to_u32(), if k < 1.0 { .Hamming } else { .Bicubic }) catch { _ => return .None }
+        let out: Glyph = Glyph { w, h, left: (signed(f.byte(at + 2)) * k).round().to_i64(), top: -(signed(f.byte(at + 3)) * k).round().to_i64(), cover: Vec.with_capacity(w * h) }
+        for i in 0..w * h {
+            out.cover.push(small.pixels[i * 4 + 3])
+            for x in 0..3 { out.tint.push(small.pixels[i * 4 + x]) }
+        }
+        return .Some(out)
+    }
+    .None
+}
+
+/// A colored glyph made of others, each in one color of the font.
+fn Font.layered(f: Font, glyph: u64, size: f64, shift: f64) -> Option<Glyph> {
+    if f.layers == 0 || f.colors == 0 { return .None }
+    let (low, high): (u64, u64) = (0, f.u16(f.layers + 2))
+    let base: u64 = f.layers + f.u32(f.layers + 4)
+    while low < high {
+        let mid: u64 = (low + high) / 2
+        if f.u16(base + mid * 6) < glyph { low = mid + 1 } else { high = mid }
+    }
+    if low >= f.u16(f.layers + 2) || f.u16(base + low * 6) != glyph { return .None }
+    let first: u64 = f.layers + f.u32(f.layers + 8) + f.u16(base + low * 6 + 2) * 4
+    let parts: Vec<Glyph> = []
+    let inks: Vec<u64> = []
+    let (x0, y0, x1, y1): (i64, i64, i64, i64) = (100000, 100000, -100000, -100000)
+    for i in 0..std.num.min(f.u16(base + low * 6 + 4), 64) {
+        let g: Glyph = f.plain(f.u16(first + i * 4), size, shift)
+        if g.w == 0 { continue }
+        x0 = std.num.min(x0, g.left)
+        y0 = std.num.min(y0, g.top)
+        x1 = std.num.max(x1, g.left + g.w.to_i64())
+        y1 = std.num.max(y1, g.top + g.h.to_i64())
+        inks.push(f.u16(first + i * 4 + 2))
+        parts.push(g)
+    }
+    if parts.is_empty() { return .None }
+    let w: u64 = (x1 - x0).to_u64()
+    let h: u64 = (y1 - y0).to_u64()
+    let out: Glyph = Glyph { w, h, left: x0, top: y0, cover: std.Vec.filled(w * h, 0), tint: std.Vec.filled(w * h * 3, 0) }
+    for i in 0..parts.len() {
+        // Blue, green, red and how much; one ink stands for that of the text, taken as black.
+        let ink: u64 = f.colors + f.u32(f.colors + 8) + (f.u16(f.colors + 12) + inks[i]) * 4
+        let known: bool = inks[i] != 0xffff
+        let full: u64 = if known { f.byte(ink + 3) } else { 255 }
+        for row in 0..parts[i].h {
+            for col in 0..parts[i].w {
+                let a: u64 = parts[i].cover[row * parts[i].w + col].to_u64() * full / 255
+                if a == 0 { continue }
+                let to: u64 = ((parts[i].top - y0).to_u64() + row) * w + (parts[i].left - x0).to_u64() + col
+                let under: u64 = out.cover[to].to_u64() * (255 - a) / 255
+                let all: u64 = a + under
+                for x in 0..3 {
+                    let c: u64 = if known { f.byte(ink + 2 - x) } else { 0 }
+                    out.tint[to * 3 + x] = ((c * a + out.tint[to * 3 + x].to_u64() * under) / all).to_u8()
+                }
+                out.cover[to] = all.to_u8()
+            }
+        }
+    }
+    .Some(out)
+}
+
+/// Characters of the first plane that are shown as pictures without being asked to.
+const PICTURES: [(u32, u32); 37] = [
+    (0x231a, 0x231b), (0x23e9, 0x23ec), (0x23f0, 0x23f0), (0x23f3, 0x23f3), (0x25fd, 0x25fe), (0x2614, 0x2615), (0x2648, 0x2653), (0x267f, 0x267f), (0x2693, 0x2693),
+    (0x26a1, 0x26a1), (0x26aa, 0x26ab), (0x26bd, 0x26be), (0x26c4, 0x26c5), (0x26ce, 0x26ce), (0x26d4, 0x26d4), (0x26ea, 0x26ea), (0x26f2, 0x26f3), (0x26f5, 0x26f5),
+    (0x26fa, 0x26fa), (0x26fd, 0x26fd), (0x2705, 0x2705), (0x270a, 0x270b), (0x2728, 0x2728), (0x274c, 0x274c), (0x274e, 0x274e), (0x2753, 0x2755), (0x2757, 0x2757),
+    (0x2795, 0x2797), (0x27b0, 0x27b0), (0x27bf, 0x27bf), (0x2b1b, 0x2b1c), (0x2b50, 0x2b50), (0x2b55, 0x2b55), (0x1f000, 0x1f0ff), (0x1f18e, 0x1f64f), (0x1f680, 0x1f7ff), (0x1f90c, 0x1faff),
+]
+
+pub fn is_picture(c: u32) -> bool {
+    for p in PICTURES { if c >= p.0 && c <= p.1 { return true } }
+    false
+}
+
+/// The files of Windows that can have a character, likeliest first.
+fn likely(c: u32) -> Vec<str> {
+    if is_picture(c) { return ["seguiemj.ttf", "seguisym.ttf"] }
+    if c >= 0xac00 && c <= 0xd7ff || c >= 0x1100 && c <= 0x11ff || c >= 0x3130 && c <= 0x318f { return ["malgun.ttf"] }
+    if c >= 0x3040 && c <= 0x30ff { return ["YuGothR.ttc", "msgothic.ttc", "msyh.ttc"] }
+    if c >= 0x2e80 && c <= 0x9fff || c >= 0xf900 && c <= 0xfaff || c >= 0xff00 && c <= 0xffef { return ["msyh.ttc", "simsun.ttc", "msjh.ttc", "YuGothR.ttc"] }
+    if c >= 0x20000 { return ["simsunb.ttf", "SimsunExtG.ttf"] }
+    if c >= 0x0900 && c <= 0x0dff { return ["Nirmala.ttc", "Nirmala.ttf"] }
+    if c >= 0x0e00 && c <= 0x0eff { return ["LeelawUI.ttf"] }
+    ["seguisym.ttf", "seguiemj.ttf", "ebrima.ttf", "Nirmala.ttc", "Nirmala.ttf", "LeelawUI.ttf", "gadugi.ttf", "himalaya.ttf", "msyh.ttc"]
+}
+
+/// Where a font with a character may be: files, and which font of the file.
+pub fn others(c: u32) -> Vec<(str, u64)> needs { bfazai.sys.Sys, std.sys.Host } {
+    let out: Vec<(str, u64)> = []
+    if std.os.windows() {
+        for n in likely(c) { out.push(("${std.sys.Env.var("SystemRoot") ?? "C:\\Windows"}\\Fonts\\$n", 0)) }
+        return out
+    }
+    let code: std.bytes.Bytes = std.bytes.Bytes.new()
+    code.push_hex(c.to_u64(), 6, .Lower)
+    let hex: str = code.to_str() ?? "0"
+    let asked: str = bfazai.doctor.output(["fc-match", "-f", "%{file}\n%{index}", "${if is_picture(c) { "emoji" } else { "sans" }}:charset=$hex:variable=false"], bfazai.tools.clean_env()) ?? ""
+    let l: Vec<str> = asked.trim().split("\n")
+    if l.len() == 2 { out.push((l[0].clone(), (std.num.parse_u64(l[1]) ?? 0) & 0xffff)) }
+    out
+}

@@ -319,7 +319,9 @@ fn Canvas.stamp(mut c: Canvas, d: bfazai.font.Glyph, left: i64, top: i64, color:
             let m: u32 = d.cover[row * d.w + col].to_u32()
             let x: i64 = left + col.to_i64()
             if m == 0 || x < v.x0.to_i64() || x >= v.x1.to_i64() { continue }
-            c.lay((y.to_u64() * c.w + x.to_u64()) * 4, color, (m * color.a.to_u32() + 127) / 255)
+            let i: u64 = (row * d.w + col) * 3
+            let own: Color = if d.tint.is_empty() { color } else { Color { r: d.tint[i], g: d.tint[i + 1], b: d.tint[i + 2], a: color.a } }
+            c.lay((y.to_u64() * c.w + x.to_u64()) * 4, own, (m * color.a.to_u32() + 127) / 255)
         }
     }
 }
@@ -493,6 +495,39 @@ pub struct Type {
     common: Vec<Vec<(u64, f64)>>
     drawn: Map<u64, bfazai.font.Glyph>
     icons: Map<str, bfazai.font.Glyph>
+    /// How many faces are the theme's. Those after them came for characters these don't have.
+    own: u64
+    /// Characters that no face has, and those already looked for.
+    missing: Vec<u32>
+    sought: Set<u32>
+}
+
+/// The most faces kept for other scripts and pictures.
+const OTHER_FACES: u64 = 8
+
+/// Finds faces for what couldn't be written. Answers whether there is one more, so that it has to be laid
+/// out and drawn again.
+pub fn Type.learn(mut t: Type) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let before: u64 = t.faces.len()
+    for c in std.mem.take(mut t.missing) {
+        if !t.sought.insert(c) || before == 0 || t.faces.len() >= t.own + OTHER_FACES || t.elsewhere(c) is .Some(_) { continue }
+        for (path, which) in bfazai.font.others(c) {
+            if bfazai.font.with(path, which, c) is .Some(f) {
+                t.faces.push(f.clone())
+                break
+            }
+        }
+    }
+    t.faces.len() > before
+}
+
+/// The face that came for a character, if one did.
+fn Type.elsewhere(t: Type, c: u32) -> Option<(u64, u64)> {
+    for i in t.own..t.faces.len() {
+        let g: u64 = t.faces[i].glyph_of(c)
+        if g != 0 { return .Some((i, g)) }
+    }
+    .None
 }
 
 /// The regular face alone; without one nothing is written.
@@ -513,28 +548,36 @@ pub fn typeface(move faces: Vec<bfazai.font.Font>) -> Type {
         }
         common.push(all)
     }
-    Type { faces, common, drawn: Map.new(), icons: Map.new() }
+    let own: u64 = faces.len()
+    Type { faces, common, drawn: Map.new(), icons: Map.new(), own, missing: [], sought: Set.new() }
 }
 
-fn Type.face(t: Type, s: bfazai.theme.Style) -> u64 { if s.face < t.faces.len() { s.face } else { 0 } }
+fn Type.face(t: Type, s: bfazai.theme.Style) -> u64 { if s.face < t.own { s.face } else { 0 } }
 
 /// Characters that could hide or reorder what a command says are shown as a mark.
 fn safe(c: u32) -> u32 {
     if c < 0x20 || (c >= 0x7f && c < 0xa0) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x206f) || c == 0xfeff { 0xfffd } else { c }
 }
 
-/// The glyph of a character in a face, and how far it moves the pen, in ems.
-fn Type.glyph(t: Type, face: u64, c: u32) -> (u64, f64) {
-    if c.to_u64() < COMMON { return t.common[face][c.to_u64()] }
-    let g: u64 = t.faces[face].glyph_of(safe(c))
-    (g, t.faces[face].advance(g, 1.0))
+/// The glyph of a character in a face, or in another one when that has none, and how far it moves the pen, in ems.
+fn Type.glyph(t: Type, face: u64, c: u32) -> (u64, u64, f64) {
+    if c.to_u64() < COMMON {
+        let (g, wide) = t.common[face][c.to_u64()]
+        return (face, g, wide)
+    }
+    // They only choose between a letter and a picture.
+    if c == 0xfe0e || c == 0xfe0f { return (face, t.common[face][32].0, 0.0) }
+    let s: u32 = safe(c)
+    let g: u64 = t.faces[face].glyph_of(s)
+    if g == 0 && t.elsewhere(s) is .Some(o) { return (o.0, o.1, t.faces[o.0].advance(o.1, 1.0)) }
+    (face, g, t.faces[face].advance(g, 1.0))
 }
 
 pub fn Type.width(t: Type, s: str, style: bfazai.theme.Style) -> f64 {
     if t.faces.is_empty() { return 0.0 }
     let face: u64 = t.face(style)
     let x: f64 = 0.0
-    for c in s.chars() { x += t.glyph(face, c).1 }
+    for c in s.chars() { x += t.glyph(face, c).2 }
     x * style.size
 }
 
@@ -577,7 +620,7 @@ pub fn Type.wrap(t: Type, s: str, style: bfazai.theme.Style, width: f64) -> Vec<
     out
 }
 
-fn Type.glyph_width(t: Type, c: u32, style: bfazai.theme.Style) -> f64 { if t.faces.is_empty() { 0.0 } else { t.glyph(t.face(style), c).1 * style.size } }
+fn Type.glyph_width(t: Type, c: u32, style: bfazai.theme.Style) -> f64 { if t.faces.is_empty() { 0.0 } else { t.glyph(t.face(style), c).2 * style.size } }
 
 /// Cuts a line to fit, with an ellipsis.
 pub fn Type.fit(t: Type, s: str, style: bfazai.theme.Style, width: f64) -> str {
@@ -600,13 +643,14 @@ pub fn Canvas.write(mut c: Canvas, mut t: Type, s: str, x: f64, middle: f64, sty
     let half: f64 = style.line / 2.0 + 2.0
     let rows: Area = c.pixels(bfazai.Rect { x: 0.0, y: middle - half, w: 1.0e6, h: 2.0 * half }).meet(c.view)
     if rows.is_empty() { return }
-    let face: u64 = t.face(style)
+    let usual: u64 = t.face(style)
     let big: f64 = style.size * c.scale
     let pen: f64 = x * c.scale
     let end: f64 = c.view.x1.to_f64()
     let base: i64 = ((middle + style.size * CAP / 2.0) * c.scale + 0.5).floor().to_i64()
     for ch in s.chars() {
-        let (g, wide) = t.glyph(face, ch)
+        let (face, g, wide) = t.glyph(usual, ch)
+        if g == 0 && !t.sought.contains(safe(ch)) { t.missing.push(safe(ch)) }
         // Letters sit on quarters of a pixel, which keeps their spacing even.
         let at: f64 = (pen * 4.0 + 0.5).floor()
         let whole: f64 = (at / 4.0).floor()

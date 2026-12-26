@@ -877,7 +877,7 @@ pub fn Hud.due(h: Hud) -> u64 {
 }
 
 /// Reads what the user clicked and brings the screen up to date.
-pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sys.Clock } {
+pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sys.Host } {
     let out: Vec<Act> = []
     if !h.on { return out }
     h.now = now
@@ -890,7 +890,7 @@ pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sy
     out
 }
 
-fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let _ = h.conn.fill(0)
     while h.conn.next() is .Some(m) {
         let e: bfazai.wl.Msg = m.clone()
@@ -928,7 +928,7 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fai
     h.conn.flush()?
 }
 
-fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if !h.view.visible() {
         // Nothing left to say: what was there fades, and takes no more clicks.
         let .Some(c) = h.last else { return }
@@ -952,6 +952,12 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
     }
     let c: bfazai.paint.Canvas = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, h.capsule[0].scale)
     let (box, buttons) = h.view.draw(mut c, mut h.letters, h.bottom)
+    if h.letters.learn() {
+        c = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, h.capsule[0].scale)
+        let again: (bfazai.Rect, Vec<bfazai.view.Button>) = h.view.draw(mut c, mut h.letters, h.bottom)
+        box = again.0
+        buttons = again.1.clone()
+    }
     h.settled = true
     if h.motion.toward(box, now) is .Some(on_the_way) {
         bfazai.view.reshape(mut c, on_the_way)
@@ -972,7 +978,7 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
     h.shelf.show(mut h.conn, h.shm, h.capsule[0].surface, c, c.whole())?
 }
 
-fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     for i in 0..h.panes.len() {
         if !h.panes[i].ready { continue }
         let at: bfazai.Rect = h.panes[i].at
@@ -986,6 +992,10 @@ fn Hud.draw_panes(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.
             if !h.panes[i].dirty { continue }
             let c: bfazai.paint.Canvas = bfazai.paint.canvas(at.w, at.h, scale)
             draw_note(n, at, mut c, mut h.letters)
+            if h.letters.learn() {
+                c = bfazai.paint.canvas(at.w, at.h, scale)
+                draw_note(n, at, mut c, mut h.letters)
+            }
             h.panes[i].dirty = false
             h.present(h.panes[i].surface, c)?
             continue

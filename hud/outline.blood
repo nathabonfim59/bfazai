@@ -1,0 +1,351 @@
+/// Outlines of the other kind (CFF), which many fonts for Chinese, Japanese and Korean have. Curves are cut
+/// into straight pieces, so the rest is the same as for TrueType.
+namespace bfazai.font
+
+/// The most commands one glyph may take, and how deep it may call.
+const MOST_STEPS: u64 = 60000
+const MOST_DEEP: u64 = 10
+
+/// Where the parts of the CFF table are.
+struct Cff {
+    strings: u64 = 0
+    shared: u64 = 0
+    /// The own subroutines of each part of the font, 0 for none.
+    own: Vec<u64> = []
+    /// Which part a glyph is of; 0 when there is only one.
+    select: u64 = 0
+}
+
+fn Font.byte(f: Font, at: u64) -> u64 { if at < f.raw.len() { f.raw.byte(at).to_u64() } else { 0 } }
+
+fn Font.offset(f: Font, at: u64, size: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..size { n = n << 8 | f.byte(at + i) }
+    n
+}
+
+/// Where item `i` of a list starts and ends.
+fn Font.item(f: Font, list: u64, i: u64) -> (u64, u64) {
+    let n: u64 = f.u16(list)
+    let size: u64 = f.byte(list + 2)
+    if i >= n || size == 0 || size > 4 { return (0, 0) }
+    let base: u64 = list + 2 + (n + 1) * size
+    let from: u64 = base + f.offset(list + 3 + i * size, size)
+    let to: u64 = base + f.offset(list + 3 + (i + 1) * size, size)
+    if to < from || to > f.raw.len() { (0, 0) } else { (from, to) }
+}
+
+fn Font.after(f: Font, list: u64) -> u64 {
+    let n: u64 = f.u16(list)
+    if n == 0 { return list + 2 }
+    let size: u64 = f.byte(list + 2)
+    list + 2 + (n + 1) * size + f.offset(list + 3 + n * size, size)
+}
+
+/// The whole numbers given to operator `want` in a dictionary; those after 12 count from 1200.
+fn Font.entry(f: Font, span: (u64, u64), want: u64) -> Vec<i64> {
+    let args: Vec<i64> = []
+    let at: u64 = span.0
+    while at < span.1 {
+        let b: u64 = f.byte(at)
+        at += 1
+        if b <= 21 {
+            let op: u64 = b
+            if b == 12 {
+                op = 1200 + f.byte(at)
+                at += 1
+            }
+            if op == want { return args }
+            args.clear()
+        } else if b == 28 {
+            args.push(f.i16(at).to_i64())
+            at += 2
+        } else if b == 29 {
+            args.push(f.u32(at).to_i64())
+            at += 4
+        } else if b == 30 {
+            while at < span.1 && f.byte(at) & 15 != 15 { at += 1 }
+            at += 1
+            args.push(0)
+        } else if b >= 32 && b <= 246 { args.push(b.to_i64() - 139) } else if b >= 247 && b <= 254 {
+            let low: i64 = f.byte(at).to_i64()
+            at += 1
+            args.push(if b < 251 { (b.to_i64() - 247) * 256 + low + 108 } else { -(b.to_i64() - 251) * 256 - low - 108 })
+        }
+    }
+    []
+}
+
+fn placed(args: Vec<i64>, i: u64) -> u64 { if i < args.len() && args[i] > 0 { args[i].to_u64() } else { 0 } }
+
+/// Reads where things are. `.None` when the table is of a kind not known here.
+fn Font.cff_of(f: Font, start: u64) -> Option<Cff> {
+    if start == 0 || f.byte(start) != 1 { return .None }
+    let tops: u64 = f.after(start + f.byte(start + 2))
+    let top: (u64, u64) = f.item(tops, 0)
+    let c: Cff = Cff { shared: f.after(f.after(tops)) }
+    let strings: u64 = placed(f.entry(top, 17), 0)
+    if strings == 0 { return .None }
+    c.strings = start + strings
+    let parts: u64 = placed(f.entry(top, 1236), 0)
+    if parts == 0 {
+        c.own.push(f.subroutines(start, top))
+        return .Some(c)
+    }
+    for i in 0..std.num.min(f.u16(start + parts), 256) { c.own.push(f.subroutines(start, f.item(start + parts, i))) }
+    let select: u64 = placed(f.entry(top, 1237), 0)
+    if select != 0 { c.select = start + select }
+    .Some(c)
+}
+
+fn Font.subroutines(f: Font, start: u64, dict: (u64, u64)) -> u64 {
+    let private: Vec<i64> = f.entry(dict, 18)
+    let (size, at): (u64, u64) = (placed(private, 0), placed(private, 1))
+    if at == 0 { return 0 }
+    let own: u64 = placed(f.entry((start + at, start + at + size), 19), 0)
+    if own == 0 { 0 } else { start + at + own }
+}
+
+fn Font.part_of(f: Font, c: Cff, glyph: u64) -> u64 {
+    if c.select == 0 { return 0 }
+    if f.byte(c.select) == 0 { return f.byte(c.select + 1 + glyph) }
+    let (low, high): (u64, u64) = (0, f.u16(c.select + 1))
+    while low + 1 < high {
+        let mid: u64 = (low + high) / 2
+        if f.u16(c.select + 3 + mid * 3) <= glyph { low = mid } else { high = mid }
+    }
+    f.byte(c.select + 5 + low * 3)
+}
+
+/// The state of one glyph being drawn.
+struct Pen {
+    own: u64
+    shared: u64
+    m: [f64; 6]
+    x: f64 = 0.0
+    y: f64 = 0.0
+    stack: Vec<f64> = []
+    hints: u64 = 0
+    begun: bool = false
+    done: bool = false
+    left: u64 = MOST_STEPS
+    line: Vec<Spot> = []
+    out: Vec<Vec<Spot>> = []
+}
+
+fn Pen.spot(mut p: Pen) {
+    let m: [f64; 6] = p.m
+    p.line.push(Spot { x: p.x * m[0] + p.y * m[2] + m[4], y: p.x * m[1] + p.y * m[3] + m[5], on: true })
+}
+
+fn Pen.close(mut p: Pen) {
+    let l: Vec<Spot> = std.mem.take(mut p.line)
+    if l.len() > 1 { p.out.push(l) }
+}
+
+fn Pen.go(mut p: Pen, dx: f64, dy: f64) {
+    p.close()
+    p.x += dx
+    p.y += dy
+    p.spot()
+}
+
+fn Pen.to(mut p: Pen, dx: f64, dy: f64) {
+    p.x += dx
+    p.y += dy
+    p.spot()
+}
+
+fn Pen.bend(mut p: Pen, d: [f64; 6]) {
+    let (x0, y0): (f64, f64) = (p.x, p.y)
+    let (x1, y1): (f64, f64) = (x0 + d[0], y0 + d[1])
+    let (x2, y2): (f64, f64) = (x1 + d[2], y1 + d[3])
+    let (x3, y3): (f64, f64) = (x2 + d[4], y2 + d[5])
+    for i in 1..CURVE + 1 {
+        let t: f64 = i.to_f64() / CURVE.to_f64()
+        let u: f64 = 1.0 - t
+        let (a, b, c, e): (f64, f64, f64, f64) = (u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t)
+        p.x = a * x0 + b * x1 + c * x2 + e * x3
+        p.y = a * y0 + b * y1 + c * y2 + e * y3
+        p.spot()
+    }
+}
+
+/// What came before the first command also has the glyph's width, which the font's own table gives.
+fn Pen.begin(mut p: Pen, extra: bool) {
+    if !p.begun && extra { let _ = try p.stack.remove(0) }
+    p.begun = true
+}
+
+fn Pen.stems(mut p: Pen) {
+    let odd: bool = p.stack.len() % 2 == 1
+    p.begin(odd)
+    p.hints += p.stack.len() / 2
+    p.stack.clear()
+}
+
+/// Curves that begin and end level or upright in turn.
+fn Pen.turns(mut p: Pen, level: bool) {
+    let s: Vec<f64> = std.mem.take(mut p.stack)
+    let flat: bool = level
+    let i: u64 = 0
+    while i + 4 <= s.len() {
+        let last: f64 = if s.len() - i == 5 { s[i + 4] } else { 0.0 }
+        p.bend(if flat { [s[i], 0.0, s[i + 1], s[i + 2], last, s[i + 3]] } else { [0.0, s[i], s[i + 1], s[i + 2], s[i + 3], last] })
+        flat = !flat
+        i += 4
+    }
+}
+
+fn Pen.curves(mut p: Pen, s: Vec<f64>, upto: u64) -> u64 {
+    let i: u64 = 0
+    while i + 6 <= upto {
+        p.bend([s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]])
+        i += 6
+    }
+    i
+}
+
+fn Pen.flex(mut p: Pen, op: u64) {
+    let s: Vec<f64> = std.mem.take(mut p.stack)
+    let need: u64 = match op {
+        34 => 7,
+        35 => 12,
+        36 => 9,
+        37 => 11,
+        _ => return,
+    }
+    if s.len() < need { return }
+    match op {
+        34 => {
+            p.bend([s[0], 0.0, s[1], s[2], s[3], 0.0])
+            p.bend([s[4], 0.0, s[5], -s[2], s[6], 0.0])
+        },
+        35 => { let _ = p.curves(s, 12) },
+        36 => {
+            p.bend([s[0], s[1], s[2], s[3], s[4], 0.0])
+            p.bend([s[5], 0.0, s[6], s[7], s[8], -(s[1] + s[3] + s[7])])
+        },
+        _ => {
+            let dx: f64 = s[0] + s[2] + s[4] + s[6] + s[8]
+            let dy: f64 = s[1] + s[3] + s[5] + s[7] + s[9]
+            p.bend([s[0], s[1], s[2], s[3], s[4], s[5]])
+            p.bend(if dx.abs() > dy.abs() { [s[6], s[7], s[8], s[9], s[10], -dy] } else { [s[6], s[7], s[8], s[9], -dx, s[10]] })
+        },
+    }
+}
+
+fn Font.draw_part(f: Font, mut p: Pen, span: (u64, u64), deep: u64) {
+    let at: u64 = span.0
+    while at < span.1 && !p.done {
+        if p.left == 0 || p.stack.len() > 512 {
+            p.done = true
+            return
+        }
+        p.left -= 1
+        let b: u64 = f.byte(at)
+        at += 1
+        if b == 28 {
+            p.stack.push(f.i16(at))
+            at += 2
+            continue
+        }
+        if b >= 32 {
+            if b <= 246 { p.stack.push(b.to_f64() - 139.0) } else if b == 255 {
+                p.stack.push(f.i16(at) + f.u16(at + 2).to_f64() / 65536.0)
+                at += 4
+            } else {
+                let low: f64 = f.byte(at).to_f64()
+                at += 1
+                p.stack.push(if b < 251 { (b.to_f64() - 247.0) * 256.0 + low + 108.0 } else { -(b.to_f64() - 251.0) * 256.0 - low - 108.0 })
+            }
+            continue
+        }
+        let n: u64 = p.stack.len()
+        match b {
+            1 | 3 | 18 | 23 => p.stems(),
+            19 | 20 => {
+                p.stems()
+                at += (p.hints + 7) / 8
+            },
+            21 => {
+                p.begin(n > 2)
+                if p.stack.len() >= 2 { p.go(p.stack[0], p.stack[1]) }
+                p.stack.clear()
+            },
+            22 | 4 => {
+                p.begin(n > 1)
+                if !p.stack.is_empty() { if b == 22 { p.go(p.stack[0], 0.0) } else { p.go(0.0, p.stack[0]) } }
+                p.stack.clear()
+            },
+            5 => {
+                let s: Vec<f64> = std.mem.take(mut p.stack)
+                for i in 0..n / 2 { p.to(s[i * 2], s[i * 2 + 1]) }
+            },
+            6 | 7 => {
+                let s: Vec<f64> = std.mem.take(mut p.stack)
+                for i in 0..n { if (i % 2 == 0) == (b == 6) { p.to(s[i], 0.0) } else { p.to(0.0, s[i]) } }
+            },
+            8 => {
+                let s: Vec<f64> = std.mem.take(mut p.stack)
+                let _ = p.curves(s, n)
+            },
+            24 => {
+                let s: Vec<f64> = std.mem.take(mut p.stack)
+                if n >= 2 {
+                    let i: u64 = p.curves(s, n - 2)
+                    p.to(s[i], s[i + 1])
+                }
+            },
+            25 => {
+                let s: Vec<f64> = std.mem.take(mut p.stack)
+                if n >= 6 {
+                    let i: u64 = 0
+                    while i + 8 <= n {
+                        p.to(s[i], s[i + 1])
+                        i += 2
+                    }
+                    p.bend([s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]])
+                }
+            },
+            26 | 27 => {
+                let s: Vec<f64> = std.mem.take(mut p.stack)
+                let i: u64 = n % 4 % 2
+                let side: f64 = if i == 1 { s[0] } else { 0.0 }
+                while i + 4 <= n {
+                    p.bend(if b == 26 { [side, s[i], s[i + 1], s[i + 2], 0.0, s[i + 3]] } else { [s[i], side, s[i + 1], s[i + 2], s[i + 3], 0.0] })
+                    side = 0.0
+                    i += 4
+                }
+            },
+            30 => p.turns(false),
+            31 => p.turns(true),
+            10 | 29 => {
+                let list: u64 = if b == 10 { p.own } else { p.shared }
+                if n == 0 || list == 0 || deep >= MOST_DEEP { p.done = true } else {
+                    let many: u64 = f.u16(list)
+                    let bias: f64 = if many < 1240 { 107.0 } else if many < 33900 { 1131.0 } else { 32768.0 }
+                    let which: f64 = (p.stack.pop() ?? 0.0) + bias
+                    if which >= 0.0 { f.draw_part(mut p, f.item(list, which.to_u64()), deep + 1) }
+                }
+            },
+            11 => return,
+            14 => p.done = true,
+            12 => {
+                let op: u64 = f.byte(at)
+                at += 1
+                p.flex(op)
+            },
+            _ => p.stack.clear(),
+        }
+    }
+}
+
+/// The contours of a glyph, moved and scaled by `m` as in `contours`.
+fn Font.cff_contours(f: Font, c: Cff, glyph: u64, m: [f64; 6]) -> Vec<Vec<Spot>> {
+    let part: u64 = f.part_of(c, glyph)
+    let p: Pen = Pen { own: if part < c.own.len() { c.own[part] } else { 0 }, shared: c.shared, m }
+    f.draw_part(mut p, f.item(c.strings, glyph), 0)
+    p.close()
+    p.out
+}

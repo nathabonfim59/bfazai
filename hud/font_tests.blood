@@ -1,0 +1,21 @@
+namespace bfazai.paint
+
+test "characters the main font lacks come from others" {
+    provide { std.sys.Host } {
+        provide { bfazai.sys.Sys } {
+            let t: Type = typeface(bfazai.font.load())
+            // Nothing to look for where there are no fonts for them.
+            if t.faces.is_empty() || bfazai.font.others(0x4f60).is_empty() { return }
+            let c: Canvas = canvas(420.0, 60.0, 1.5)
+            let words: str = "Olá, 你好 한국 かな ✅ 🎉 ⚠️ x"
+            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: 420.0, h: 60.0 }, 0.0, Color { r: 20, g: 20, b: 20 })
+            c.write(mut t, words, 10.0, 30.0, bfazai.theme.TITLE, Color { r: 240, g: 240, b: 240 })
+            assert !t.missing.is_empty()
+            let _ = t.learn()
+            c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: 420.0, h: 60.0 }, 0.0, Color { r: 20, g: 20, b: 20 })
+            c.write(mut t, words, 10.0, 30.0, bfazai.theme.TITLE, Color { r: 240, g: 240, b: 240 })
+            assert t.missing.is_empty() && !t.learn()
+            if std.sys.Env.var("BFAZAI_FONT_PICTURE") is .Some(to) { std.sys.Fs.write(to, c.px.clone())? }
+        }
+    }
+}

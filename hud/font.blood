@@ -1,5 +1,5 @@
-/// Reads a TrueType font and turns its outlines into coverage. Enough for the capsule's labels:
-/// no hinting, no kerning, no shaping.
+/// Reads a font and turns its outlines into coverage. Enough for the capsule's labels: no hinting, no
+/// kerning, no shaping.
 namespace bfazai.font
 
 const FONT_MAX: u64 = 33554432
@@ -8,6 +8,8 @@ const CURVE: u64 = 6
 
 pub struct Font {
     raw: std.bytes.Bytes
+    /// Where its list of tables is: a file can hold several fonts.
+    dir: u64
     units: f64
     long_loca: bool
     loca: u64
@@ -20,6 +22,12 @@ pub struct Font {
     format: u64
     pub ascent: f64
     pub descent: f64
+    /// The other kind of outlines, and tables with colors; 0 for none.
+    cff: Option<Cff>
+    pictures: u64
+    places: u64
+    layers: u64
+    colors: u64
 }
 
 @derive(Copy)
@@ -36,6 +44,8 @@ pub struct Glyph {
     pub left: i64
     pub top: i64
     pub cover: Vec<u8>
+    /// Red, green and blue per pixel, for a glyph with its own colors.
+    pub tint: Vec<u8> = []
 }
 
 fn Font.u16(f: Font, at: u64) -> u64 { if at + 2 <= f.raw.len() { std.bytes.load_u16_be(f.raw.view_of(), at).to_u64() } else { 0 } }
@@ -48,22 +58,30 @@ fn Font.i16(f: Font, at: u64) -> f64 {
 fn Font.u32(f: Font, at: u64) -> u64 { (f.u16(at) << 16) | f.u16(at + 2) }
 
 fn Font.table(f: Font, tag: str) -> u64 {
-    for i in 0..f.u16(4) {
-        let at: u64 = 12 + i * 16
+    for i in 0..f.u16(f.dir + 4) {
+        let at: u64 = f.dir + 12 + i * 16
         if at + 16 <= f.raw.len() && f.raw.view_range(at, at + 4) == std.bytes.of_str(tag).view_of() { return f.u32(at + 8) }
     }
     0
 }
 
 /// `.None` when these bytes are not a font with outlines bfazai can read.
-pub fn parse(move raw: std.bytes.Bytes) -> Option<Font> {
-    let f: Font = Font { raw, units: 0.0, long_loca: false, loca: 0, glyf: 0, hmtx: 0, metrics: 0, glyphs: 0, cmap: 0, format: 0, ascent: 0.0, descent: 0.0 }
+pub fn parse(move raw: std.bytes.Bytes, which: u64 = 0) -> Option<Font> {
+    let f: Font = Font { raw, dir: 0, cff: .None, pictures: 0, places: 0, layers: 0, colors: 0, units: 0.0, long_loca: false, loca: 0, glyf: 0, hmtx: 0, metrics: 0, glyphs: 0, cmap: 0, format: 0, ascent: 0.0, descent: 0.0 }
+    if f.raw.len() < 16 { return .None }
+    if f.raw.view_range(0, 4) == std.bytes.of_str("ttcf").view_of() { f.dir = f.u32(12 + (if which < f.u32(8) { which } else { 0 }) * 4) }
     let head: u64 = f.table("head")
     let hhea: u64 = f.table("hhea")
     f.loca = f.table("loca")
     f.glyf = f.table("glyf")
     f.hmtx = f.table("hmtx")
-    if head == 0 || hhea == 0 || f.loca == 0 || f.glyf == 0 || f.hmtx == 0 { return .None }
+    if f.loca == 0 || f.glyf == 0 { f.cff = f.cff_of(f.table("CFF ")) }
+    f.pictures = f.table("CBDT")
+    f.places = f.table("CBLC")
+    f.layers = f.table("COLR")
+    f.colors = f.table("CPAL")
+    let drawn: bool = f.loca != 0 && f.glyf != 0 || f.cff is .Some(_) || f.pictures != 0 && f.places != 0
+    if head == 0 || hhea == 0 || !drawn || f.hmtx == 0 { return .None }
     f.units = f.i16(head + 18)
     f.long_loca = f.u16(head + 50) == 1
     f.ascent = f.i16(hhea + 4)
@@ -88,17 +106,23 @@ pub fn parse(move raw: std.bytes.Bytes) -> Option<Font> {
 pub fn Font.glyph_of(f: Font, c: u32) -> u64 {
     let want: u64 = c.to_u64()
     if f.format == 12 {
-        for i in 0..std.num.min(f.u32(f.cmap + 12), 100000) {
-            let g: u64 = f.cmap + 16 + i * 12
-            if want >= f.u32(g) && want <= f.u32(g + 4) { return f.u32(g + 8) + want - f.u32(g) }
+        let (low, high): (u64, u64) = (0, f.u32(f.cmap + 12))
+        while low < high {
+            let mid: u64 = (low + high) / 2
+            let g: u64 = f.cmap + 16 + mid * 12
+            if want > f.u32(g + 4) { low = mid + 1 } else if want < f.u32(g) { high = mid } else { return f.u32(g + 8) + want - f.u32(g) }
         }
         return 0
     }
     if want > 0xffff { return 0 }
     let twice: u64 = f.u16(f.cmap + 6)
-    for i in 0..twice / 2 {
-        let end: u64 = f.cmap + 14 + i * 2
-        if want > f.u16(end) { continue }
+    let (low, high): (u64, u64) = (0, twice / 2)
+    while low < high {
+        let mid: u64 = (low + high) / 2
+        if want > f.u16(f.cmap + 14 + mid * 2) { low = mid + 1 } else { high = mid }
+    }
+    if low < twice / 2 {
+        let end: u64 = f.cmap + 14 + low * 2
         let start: u64 = f.u16(end + twice + 2)
         if want < start { return 0 }
         let delta: u64 = f.u16(end + 2 * twice + 2)
@@ -231,10 +255,14 @@ fn Font.parts(f: Font, at: u64, m: [f64; 6], depth: u64, mut out: Vec<Vec<Spot>>
 fn signed(b: u64) -> f64 { if b >= 128 { b.to_f64() - 256.0 } else { b.to_f64() } }
 
 /// Draws a glyph at `size` pixels per em, moved right by a part of a pixel.
-pub fn Font.draw(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph {
+pub fn Font.draw(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph { f.pictured(glyph, size) ?? f.layered(glyph, size, shift) ?? f.plain(glyph, size, shift) }
+
+/// The same in one color.
+fn Font.plain(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph {
     let k: f64 = size / f.units
     let lines: Vec<Vec<Spot>> = []
-    f.contours(glyph, [k, 0.0, 0.0, -k, shift, 0.0], 0, mut lines)
+    let m: [f64; 6] = [k, 0.0, 0.0, -k, shift, 0.0]
+    if f.cff is .Some(c) { lines = f.cff_contours(c, glyph, m) } else { f.contours(glyph, m, 0, mut lines) }
     let x0: f64 = 1.0e9
     let y0: f64 = 1.0e9
     let x1: f64 = -1.0e9
@@ -371,6 +399,12 @@ pub fn load() -> Vec<Font> needs { bfazai.sys.Sys, std.sys.Host } {
         if found is .Some(f) { out.push(f.clone()) } else if out.is_empty() { return out } else { out.push(out[0].clone()) }
     }
     out
+}
+
+/// A font of a file, when it has the character `c`.
+pub fn with(path: str, which: u64, c: u32) -> Option<Font> needs { std.sys.Host } {
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded(path, FONT_MAX) catch { _ => return .None }
+    if parse(move raw, which) is .Some(f) && f.glyph_of(c) != 0 { .Some(f.clone()) } else { .None }
 }
 
 fn read(paths: Vec<str>) -> Option<Font> needs { std.sys.Host } {

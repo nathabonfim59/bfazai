@@ -328,7 +328,7 @@ fn Window.show(mut w: Window) {
     w.conn.send(w.surface, 6, bfazai.wl.args())
 }
 
-fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let s: f64 = w.scale()
     let now: i64 = std.sys.Clock.wall().ns
     let part: Option<bfazai.paint.Canvas> = if w.dirty { .None } else { std.mem.replace(mut w.shown, .None) }
@@ -338,6 +338,10 @@ fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bf
         w.pages.date(now)
         w.pages.light = w.scheme.light
         c = w.pages.draw(w.w, w.h, s, mut w.letters, now)
+        if w.letters.learn() {
+            w.pages.paper_of = ""
+            c = w.pages.draw(w.w, w.h, s, mut w.letters, now)
+        }
         changed = c.whole()
     } else {
         for r in w.spots { changed = changed.join(c.pixels(r)) }

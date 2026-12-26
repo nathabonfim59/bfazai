@@ -387,6 +387,13 @@ fn Room.step_in(mut r: Room, mut s: Scene, now: u64) needs { bfazai.sys.Sys, std
             c = move size
         }
         let changed: bfazai.paint.Area = s.paint(mut c, mut r.letters, now)
+        // Some characters came out as marks: with the face that has them, all is laid out again.
+        if r.letters.learn() {
+            s.stale = true
+            s.shapes = Map.new()
+            s.arrange(r.letters, now)
+            changed = changed.join(s.paint(mut c, mut r.letters, now))
+        }
         if !changed.is_empty() {
             r.conn.send(r.surface, 8, bfazai.wl.scale_args(scale))
             r.shelf.show(mut r.conn, r.shm, r.surface, c, changed)?
