@@ -20,6 +20,7 @@ all in this repository.
 ```
 blood build -o bin/bfazai
 bin/bfazai doctor        # what is missing, and how to fix it
+bin/bfazai autostart on  # start at login, through systemd
 bin/bfazai               # the daemon
 bin/bfazai ctl talk      # start listening, again to send (bind this to a key)
 bin/bfazai ctl ask "open my inbox"
@@ -35,14 +36,32 @@ It needs one of the agents below, a compositor with `wlr-screencopy`, virtual
 pointer and virtual keyboard (niri, sway), membership of the `input` group for takeover, and
 [Hex](https://github.com/anomalyco/hex) for voice.
 
+## The capsule
+
+When bfazai asks before a step, the capsule takes the keyboard: Enter allows the step and Esc
+doesn't. Enter counts only when your own hand pressed it, half a second after all of the question was
+on screen; until then the arrows, Page Down and the button that stands in Allow's place scroll it.
+Click another window to get the keyboard back, and answer with the mouse or `bfazai ctl approve` instead.
+
+An answer stays while the pointer is on it, and a long one until you close it. Scroll it, make it
+taller, select words with the mouse, and copy them with Ctrl+C or the button.
+
 ## The window
 
-`bfazai window` shows past conversations, the settings, and what is missing from the setup. These
-pictures use made-up conversations.
+`bfazai window` shows past conversations, the settings, and what is missing from the setup;
+`bfazai window settings` opens one page. What the daemon does shows there while it happens. Words can
+be selected and copied, and every step opened in full. These pictures use made-up conversations.
 
 ![The Conversations page: past requests on the left, the steps and answers of one on the right](docs/images/conversations.webp)
 
 ![The Settings page: agent, model and effort, when to ask first, and the follow-up window](docs/images/settings.webp)
+
+## Screen readers
+
+While something on the desktop listens (AT-SPI's `IsEnabled`), the capsule and the window tell it
+their text, buttons and state, and a question is announced with the keys that answer it. A reader can't
+press the buttons: any program could do that the same way, the agent included. The keyboard does
+everything.
 
 ## Agents
 
@@ -77,7 +96,7 @@ dropped, the turn goes on, and the capsule says so.
 
 ## Not in this version
 
-- The window list outside niri
+- A window list on compositors without niri's or sway's socket or `wlr-foreign-toplevel`
 - Anything but Linux
 
 ## Work on it

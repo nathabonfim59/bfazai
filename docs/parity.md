@@ -28,13 +28,13 @@ What doesn't exist there, from the unresolved symbols:
 |---|---|---|---|---|---|
 | **Base** | | | | | |
 | Processes, pipes, socket, one wait for all | yes | no | no | M | winsys 3,764 |
-| Screenshots, mouse, keys, windows | yes; window list on niri only | no | no | L | win32 2,991, macos 2,872 |
+| Screenshots, mouse, keys, windows | yes; window list on niri, sway and through `wlr-foreign-toplevel` | no | no | L | win32 2,991, macos 2,872 |
 | Elements by name | yes | no | no | L | uia 1,608, ax 2,692 |
 | Takeover, Esc | yes | no | no | M | takeover 2,267 |
 | Agents: Claude, Codex, OpenCode | yes | no | no | M | agent 13,833 |
 | Capsule, markers, prompt, tray | yes | no | no | L | winhud 28,747 with the windows and screens, cocoa 6,355 |
-| Browser extension | yes, older than fazai's | no | no | S | extension 8,910 |
-| Shortcuts, start at login, packages | binds to copy, systemd unit | no | no | M | |
+| Browser extension | yes | no | no | S | extension 8,910 |
+| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | no | no | M | |
 | **Safety** | | | | | |
 | A command can't approve, ask or use the tools | no: the socket checks the user only | no | no | M | proctree 491, ownproc 539, ipc 850 |
 | What a command leaves running is ended | part: its process group | no | no | M | fazai-keeper |
@@ -43,9 +43,9 @@ What doesn't exist there, from the unresolved symbols:
 | **Windows** | | | | | |
 | Conversations, Settings, Setup, light and dark | yes | no | no | M | |
 | Plugins | no | no | no | M | ui/plugins 3,116 |
-| Answers by keyboard | no: buttons and `ctl` | no | no | S | |
-| Read the whole reply, select, copy | no | no | no | S | |
-| Screen readers | no | no | no | M | |
+| Answers by keyboard | yes | no | no | S | |
+| Read the whole reply, select, copy | yes | no | no | S | |
+| Screen readers | yes, read only as in fazai | no | no | M | |
 | **Plugins** | | | | | |
 | Lua subset | no | no | no | L | lua 8,766 |
 | Permissions, folders, secrets, settings, zip, `plugin` commands | no | no | no | L | plugin 11,252 |
@@ -56,6 +56,11 @@ What doesn't exist there, from the unresolved symbols:
 | What is said, and when | no | no | no | S | speech 1,330 |
 | The system's voice | no | no | no | M | system 1,980 |
 | The local voice | no | no | no | M | local 1,064, and `fazai-voice` in Rust |
+
+Smaller differences that are left on Linux:
+
+- Every `bfazai window` opens a window of its own; fazai has one and brings it forward.
+- Settings apply at once; fazai has a Save button.
 
 `speak_replies` is read from the settings and does nothing yet.
 
