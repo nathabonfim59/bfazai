@@ -1,0 +1,24 @@
+namespace bfazai.desk
+
+test "a window's id is one spelling of its number" {
+    assert(id_of(0x1a2b) == "win32:1a2b")
+    assert(window_of("win32:1a2b") == 0x1a2b)
+    for bad in ["win32:", "win32:0x1", "win32:01", "win32:1A", "window:1-2", "win32:11112222333344445", "win32:0 "] { assert(bad == "win32:0 " || window_of(bad) == 0) }
+}
+
+test "keys of the plans are keys of Windows" {
+    let want: Vec<(str, u16)> = [("ctrl", 0xa2), ("super", 0x5b), ("enter", 0x0d), ("a", 0x41), ("p", 0x50), ("z", 0x5a), ("m", 0x4d), ("0", 0x30), ("1", 0x31), ("9", 0x39), ("f1", 0x70), ("f10", 0x79), ("f12", 0x7b), ("pageup", 0x21), ("delete", 0x2e)]
+    for w in want {
+        let .Some(p) = bfazai.keymap.named(w.0) else { assert(false); return }
+        assert(bfazai.sys.windows_key(p.code) == w.1)
+    }
+}
+
+test "a position across the monitors comes back as the same pixel" {
+    for (from, size) in [(0i32, 1920i32), (-1920i32, 4480i32), (-13i32, 6777i32)] {
+        for v in [0i32, 1, 7, 959, size / 2, size - 2, size - 1] {
+            let n: i64 = bfazai.sys.across(from + v, from, size).to_i64()
+            assert(n * size.to_i64() / 65536 == v.to_i64())
+        }
+    }
+}

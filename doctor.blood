@@ -82,8 +82,14 @@ fn other_agent(k: bfazai.agent.Kind) -> Check needs { bfazai.sys.Sys, std.sys.Ho
 fn takeover(needed: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let w: bfazai.takeover.Watch = bfazai.takeover.none()
     w.scan(std.sys.Clock.now())
+    // On Windows it is a program that has to start first.
+    if std.os.windows() { for _ in 0..100 {
+        let _ = w.read(std.sys.Clock.now())
+        if w.problem() == "" { break }
+        std.sys.Clock.sleep(std.time.millis(30))
+    } }
     let c: Check = Check { name: "Takeover", ok: "bfazai stops when you touch the keyboard or mouse", problem: w.problem(), required: needed }
-    c.fix = "Run sudo usermod -aG input $$USER, then log out and back in."
+    c.fix = if std.os.windows() { "Quit bfazai and start it again. A security program may be keeping it from seeing the keyboard and mouse." } else { "Run sudo usermod -aG input $$USER, then log out and back in." }
     w.close()
     c
 }
@@ -96,6 +102,13 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
     let o: bfazai.desk.Offers = d.offers()
     let windows: bool = session.kind != .Other || d.knows_windows()
     d.close()
+    if std.os.windows() {
+        let fix: str = "Start bfazai in the session you are using, not as a service, and unlock the screen."
+        return [
+            Check { name: "Screenshots", ok: "bfazai can see the screen", problem: why.clone(), fix: fix.clone() },
+            Check { name: "Input", ok: "bfazai can click and type", problem: why, fix },
+        ]
+    }
     [
         Check { name: "Screenshots", ok: "The compositor lets bfazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "This compositor doesn't let bfazai take screenshots" }, fix: "Use a compositor with wlr-screencopy, such as niri or sway." },
         Check { name: "Input", ok: "The compositor lets bfazai click and type", problem: if why != "" { why.clone() } else if o.input { "" } else { "This compositor doesn't let bfazai send input" }, fix: "Use a compositor with virtual pointer and keyboard, such as niri or sway." },

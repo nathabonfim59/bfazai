@@ -1,0 +1,69 @@
+/// Takeover on Windows. Windows asks a program about every key and movement before anything else gets it,
+/// and all wait for the answer, so that is done by a process that does nothing else.
+namespace bfazai.takeover
+
+pub const ROOM: str = "touch-room"
+/// It says once a second that it still listens.
+const SILENCE: u64 = 3_000_000_000
+
+fn Watch.keep_room(mut w: Watch, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if w.room is .Some(c) {
+        let gone: bool = c.try_wait() != .Running
+        if !gone && now < w.alive + SILENCE { return }
+        w.drop_room(gone)
+    }
+    let env: Vec<str> = bfazai.sys.needed_env()
+    // A test's own movements count as the user's.
+    if std.sys.Env.var("BFAZAI_PRETENDED_TOUCHES") == .Some("1") { env.push("BFAZAI_PRETENDED_TOUCHES=1") }
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: [bfazai.sys.own_program(), ROOM], env, cwd: "/" }) catch { bfazai.sys.SysError { .. } => return }
+    w.alive = now
+    w.room = .Some(move child)
+}
+
+/// `gone`: it ended, and what stood for it is given back already.
+fn Watch.drop_room(mut w: Watch, gone: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if std.mem.replace(mut w.room, .None) is .Some(old) {
+        let c: bfazai.sys.Child = old
+        c.close_pipes()
+        if !gone {
+            let _ = c.kill_group()
+            // Killed, it is gone at once; asking also gives back what stands for it.
+            for _ in 0..50 {
+                if c.try_wait() != .Running { break }
+                std.sys.Clock.sleep(std.time.millis(1))
+            }
+        }
+    }
+    w.told.clear()
+    w.listed = false
+}
+
+fn Watch.hear_room(mut w: Watch, now: u64) -> Vec<Touch> needs { bfazai.sys.Sys, std.sys.Clock } {
+    let .Some(c) = w.room else { return [] }
+    let fd: i32 = c.stdout
+    let end: bfazai.sys.Got = bfazai.sys.read_some(fd, mut w.told, 4096)
+    let out: Vec<Touch> = []
+    for b in w.told.view_of() { match b {
+        '.' => {
+            w.listed = true
+            w.alive = now
+        },
+        '!' => {
+            w.listed = false
+            w.alive = now
+        },
+        'E' => out.push(.Escape),
+        'K' => out.push(.Key),
+        'C' => out.push(.Click),
+        'M' => out.push(.Motion),
+        'W' => out.push(.Wheel),
+        _ => {},
+    } }
+    w.told.clear()
+    if end == .Closed || now >= w.alive + SILENCE {
+        w.drop_room(false)
+        // At once: nothing acts without it.
+        w.next_scan = 1
+    }
+    out
+}

@@ -1,0 +1,102 @@
+/// The desk on Windows. Its coordinates are the pixels of all monitors together. A refusal while acting
+/// is kept until `flush` or `confirm`, as on Wayland, where it comes with the answer.
+namespace bfazai.desk
+
+const REFUSED: str = "Windows didn't take the input: the app in front may be running as administrator"
+const AWAY: str = "the screen is locked, or bfazai isn't running in the session you are using"
+
+pub fn id_of(win: u64) -> str { "win32:${std.text.fmt_hex_u64(win, 0)}" }
+
+/// The window an id stands for, 0 when it is none of ours.
+pub fn window_of(id: str) -> u64 {
+    if !id.starts_with("win32:") || id.len() > 22 { return 0 }
+    let v: u64 = 0
+    for i in 6..id.len() {
+        let .Some(n) = std.enc.hex_nibble(id.byte(i)) else { return 0 }
+        v = (v << 4) | n.to_u64()
+    }
+    if id_of(v) == id { v } else { 0 }
+}
+
+fn rect_of(b: bfazai.sys.Box) -> bfazai.Rect { bfazai.Rect { x: b.x.to_f64(), y: b.y.to_f64(), w: b.w.to_f64(), h: b.h.to_f64() } }
+
+/// Whether everything until now was taken.
+fn Desk.taken(mut d: Desk) fails { bfazai.Fail } {
+    if !d.refused { return }
+    d.refused = false
+    fail bfazai.Fail { msg: REFUSED.clone() }
+}
+
+fn win_ready(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if !bfazai.sys.at_desk() { fail bfazai.Fail { msg: AWAY.clone() } }
+    let front: str = bfazai.sys.monitor_of(bfazai.sys.front_window())
+    let found: Vec<bfazai.sys.Monitor> = bfazai.sys.monitors()
+    if found.is_empty() { fail bfazai.Fail { msg: "Windows shows no monitor" } }
+    d.outputs = []
+    for m in found { d.outputs.push(Output { name: m.name.clone(), label: m.name.clone(), rect: rect_of(m.at), focused: m.name == front, mode_w: m.at.w, mode_h: m.at.h }) }
+    if !d.outputs.any({ o => o.focused }) { d.outputs[0].focused = true }
+    d.conn.dead = ""
+}
+
+fn win_capture(d: Desk, at: u64) -> Image needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    let o: bfazai.sys.Box = bfazai.sys.Box { x: d.outputs[at].rect.x.to_i32(), y: d.outputs[at].rect.y.to_i32(), w: d.outputs[at].mode_w, h: d.outputs[at].mode_h }
+    let .Some(raw) = bfazai.sys.picture_of(o) else { fail bfazai.Fail { msg: "Windows gave no picture of ${d.outputs[at].name}" } }
+    convert(raw.view_of(), o.w.to_u64(), o.h.to_u64(), o.w.to_u64() * 4, true, false, 0)
+}
+
+fn win_windows() -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys } {
+    let out: Vec<bfazai.windows.Window> = []
+    for w in bfazai.sys.seen_windows() {
+        let bounds: Option<bfazai.Rect> = if w.at is .Some(b) { .Some(rect_of(b)) } else { .None }
+        out.push(bfazai.windows.Window { id: id_of(w.win), app: w.app.clone(), title: w.title.clone(), pid: w.pid.to_i64(), output: w.monitor.clone(), focused: w.front, bounds })
+    }
+    out
+}
+
+fn win_arm(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    win_ready(mut d)?
+    d.refused = false
+    win_release(mut d)?
+    if bfazai.sys.pointer_at() is .Some(p) { d.cursor = .Some(bfazai.Point { x: p.0.to_f64(), y: p.1.to_f64() }) }
+}
+
+fn win_motion(mut d: Desk, p: bfazai.Point) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if !d.on_screen(p) { fail bfazai.Fail { msg: "desktop: point is outside every output" } }
+    if !bfazai.sys.move_pointer(p.x.floor().to_i32(), p.y.floor().to_i32()) { d.refused = true }
+    d.cursor = .Some(p)
+}
+
+/// A click must not land anywhere else, so the pointer has to be where it was put.
+fn win_placed(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    d.taken()?
+    let .Some(p) = d.cursor else { fail bfazai.Fail { msg: "desktop: the pointer has not been placed" } }
+    if !bfazai.sys.pointer_is_at(p.x.floor().to_i32(), p.y.floor().to_i32()) { fail bfazai.Fail { msg: "desktop: something else holds the pointer, so it isn't where it should be" } }
+}
+
+fn win_button(mut d: Desk, code: u32, down: bool) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if down { win_placed(mut d)? }
+    if !bfazai.sys.mouse_button(if code == RIGHT { 1 } else if code == MIDDLE { 2 } else { 0 }, down) {
+        d.refused = true
+        return
+    }
+    if down { d.held_buttons.push(code) } else { d.held_buttons.retain { b => b != code } }
+}
+
+fn win_key(mut d: Desk, code: u32, down: bool) needs { bfazai.sys.Sys } {
+    let vk: u16 = bfazai.sys.windows_key(code)
+    if vk == 0 || !bfazai.sys.press_key(vk, down) {
+        d.refused = true
+        return
+    }
+    if down { d.held_keys.push(code) } else { d.held_keys.retain { k => k != code } }
+}
+
+/// Lets go of what is held; whatever Windows refuses stays noted for the next time.
+fn win_release(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    d.refused = false
+    let keys: Vec<u32> = d.held_keys.clone()
+    keys.reverse()
+    for k in keys { win_key(mut d, k, false) }
+    for b in d.held_buttons.clone() { win_button(mut d, b, false)? }
+    d.taken()?
+}

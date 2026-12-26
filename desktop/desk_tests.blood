@@ -149,7 +149,7 @@ fn tell(mut d: Desk, obj: u32, op: u16, a: bfazai.wl.Args) {
     handle(mut d, mut m)
 }
 
-test "another compositor's windows come from its toplevels" {
+test "another compositor's windows come from its toplevels" { provide { bfazai.sys.Sys } {
     let d: Desk = closed(false)
     d.toplevels = 9
     d.outputs = [Output { name: "DP-1", obj: 5 }]
@@ -174,7 +174,7 @@ test "another compositor's windows come from its toplevels" {
     assert !d.windows()[0].focused && d.windows()[0].output == ""
     tell(mut d, 20, 6, bfazai.wl.args())
     assert d.windows().map({ w => w.id.clone() }) == ["window:0-21"]
-}
+} }
 
 test "a window's id never means another one after the connection was lost" {
     provide { bfazai.sys.Sys } {

@@ -373,6 +373,8 @@ pub fn begin() needs { Sys, std.sys.Host } {
         for i in 0..3u32 { let _ = Sys.w_handle_info(Sys.w_std(0xffff_fff6 - i), 1, 0) }
         let _ = Sys.w_output_page(65001)
         let _ = Sys.w_input_page(65001)
+        // Pixels as they are, on every monitor.
+        let _ = Sys.u_aware(0xffff_ffff_ffff_fffc)
         // The folders the rest of bfazai asks for by the names they have on Linux. Nothing else gets them.
         let home: str = std.sys.Env.var("USERPROFILE") ?? "C:/"
         let local: str = std.sys.Env.var("LOCALAPPDATA") ?? "$home/AppData/Local"

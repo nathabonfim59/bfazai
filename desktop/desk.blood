@@ -104,6 +104,8 @@ pub struct Desk {
     tops: Vec<Toplevel> = []
     /// Which connection this is: object numbers start again on the next.
     round: u64 = 0
+    /// Windows didn't take something, see `win.blood`.
+    refused: bool = false
 }
 
 /// A desk with no connection yet; `ready` makes one.
@@ -312,14 +314,15 @@ fn Toplevel.event(mut t: Toplevel, mut m: bfazai.wl.Msg, outputs: Vec<Output>, r
 }
 
 /// The windows the compositor told of. `ready` makes them current.
-pub fn Desk.windows(d: Desk) -> Vec<bfazai.windows.Window> {
+pub fn Desk.windows(d: Desk) -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys } {
+    if std.os.windows() { return win_windows() }
     let out: Vec<bfazai.windows.Window> = []
     for t in d.tops { if t.seen is .Some(w) { out.push(w.clone()) } }
     out
 }
 
 /// Whether the compositor tells of its windows.
-pub fn Desk.knows_windows(d: Desk) -> bool { d.toplevels != 0 }
+pub fn Desk.knows_windows(d: Desk) -> bool { std.os.windows() || d.toplevels != 0 }
 
 fn Desk.toplevel(d: Desk, id: str) -> Option<u32> {
     for t in d.tops { if t.seen is .Some(w) && w.id == id { return .Some(t.obj) } }
@@ -328,6 +331,10 @@ fn Desk.toplevel(d: Desk, id: str) -> Option<u32> {
 
 /// Asks for a window to be brought to the front and focused.
 pub fn Desk.activate(mut d: Desk, id: str) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if std.os.windows() {
+        if !bfazai.sys.bring_front(window_of(id)) { fail bfazai.Fail { msg: "window $id is gone" } }
+        return
+    }
     let .Some(obj) = d.toplevel(id) else { fail bfazai.Fail { msg: "window $id is gone" } }
     d.conn.send(obj, 4, bfazai.wl.args().u32(d.seat))
     d.conn.flush()?
@@ -359,6 +366,7 @@ fn roundtrip(mut d: Desk, ms: u64) needs { bfazai.sys.Sys, std.sys.Clock } fails
 
 /// Makes sure the session is alive and the outputs are current.
 pub fn Desk.ready(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    if std.os.windows() { return win_ready(mut d)? }
     if d.conn.dead == "" {
         let ok: bool = try {
             roundtrip(mut d, 3000)?
@@ -382,6 +390,7 @@ fn connect(mut d: Desk, move conn: bfazai.wl.Conn, ms: u64) needs { bfazai.sys.S
 }
 
 pub fn Desk.offers(d: Desk) -> Offers {
+    if std.os.windows() { return Offers { input: d.conn.dead == "", capture: d.conn.dead == "" } }
     Offers {
         input: d.seat != 0 && d.vp_manager != 0 && d.vk_manager != 0,
         capture: d.outputs.len() > 0 && d.shm != 0 && d.screencopy != 0,
@@ -390,6 +399,7 @@ pub fn Desk.offers(d: Desk) -> Offers {
 
 /// Marks the output with keyboard focus; without a known name the first one counts.
 pub fn Desk.set_focused(mut d: Desk, name: str) {
+    if std.os.windows() { return }
     let known: bool = d.outputs.any({ o => o.name == name })
     for i in 0..d.outputs.len() { d.outputs[i].focused = if known { d.outputs[i].name == name } else { i == 0 } }
 }
@@ -400,6 +410,7 @@ pub fn Desk.find(d: Desk, name: str) -> Option<u64> { d.outputs.find_index { o =
 
 /// Copies one output's pixels in the orientation the user sees. The cursor is not drawn.
 pub fn Desk.capture(mut d: Desk, at: u64) -> Image needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    if std.os.windows() { return win_capture(d, at)? }
     if d.screencopy == 0 || d.shm == 0 { fail bfazai.Fail { msg: "wayland: compositor has no zwlr_screencopy_manager_v1" } }
     let name: str = d.outputs[at].name.clone()
     let failed: str = "wayland: screencopy failed for output $name"
@@ -515,6 +526,7 @@ fn convert_into(mut out: [u8], raw: [u8], w: u64, h: u64, bh: u64, stride: u64, 
 /// Prepares the virtual devices, and the input method, which Chromium takes a second or two to
 /// notice, so it is held for a while after each action.
 pub fn Desk.arm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    if std.os.windows() { return win_arm(mut d)? }
     d.ready()?
     if !d.offers().input {
         fail bfazai.Fail { msg: "wayland: Wayland compositor offers no virtual pointer/keyboard (zwlr_virtual_pointer_manager_v1, zwp_virtual_keyboard_manager_v1)" }
@@ -541,6 +553,7 @@ pub fn Desk.arm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env 
 
 /// Gives the input method back once it was not used for a while, so an IME can start.
 pub fn Desk.idle(mut d: Desk, now: u64) needs { bfazai.sys.Sys } {
+    if std.os.windows() { return }
     d.drain()
     if d.im == 0 || now < d.im_until || d.conn.dead != "" { return }
     d.conn.send(d.im, 6, bfazai.wl.args())
@@ -602,7 +615,8 @@ fn sub_pixel(at: f64, extent: f64) -> (u32, u32) {
 }
 
 /// Puts the pointer at `p`.
-pub fn Desk.motion(mut d: Desk, p: bfazai.Point) needs { std.sys.Clock } fails { bfazai.Fail } {
+pub fn Desk.motion(mut d: Desk, p: bfazai.Point) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    if std.os.windows() { return win_motion(mut d, p)? }
     let (ptr, r) = pointer_for(mut d, p)?
     let (x, w) = sub_pixel(p.x - r.x, r.w)
     let (y, h) = sub_pixel(p.y - r.y, r.h)
@@ -631,7 +645,8 @@ fn release_buttons(mut d: Desk) needs { std.sys.Clock } fails { bfazai.Fail } {
     for b in d.held_buttons.clone() { press(mut d, ptr, b, false) }
 }
 
-pub fn Desk.button(mut d: Desk, code: u32, down: bool) needs { std.sys.Clock } fails { bfazai.Fail } {
+pub fn Desk.button(mut d: Desk, code: u32, down: bool) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    if std.os.windows() { return win_button(mut d, code, down)? }
     let ptr: u32 = current_pointer(mut d)?
     press(mut d, ptr, code, down)
 }
@@ -647,7 +662,12 @@ fn press(mut d: Desk, ptr: u32, code: u32, down: bool) needs { std.sys.Clock } {
     d.let_go.push(code)
 }
 
-pub fn Desk.wheel(mut d: Desk, dx: i32, dy: i32) needs { std.sys.Clock } fails { bfazai.Fail } {
+pub fn Desk.wheel(mut d: Desk, dx: i32, dy: i32) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    if std.os.windows() {
+        win_placed(mut d)?
+        if !bfazai.sys.mouse_wheel(dx, dy) { d.refused = true }
+        return
+    }
     let ptr: u32 = current_pointer(mut d)?
     for (axis, n) in [(0u32, dy), (1u32, dx)] {
         if n != 0 {
@@ -659,7 +679,8 @@ pub fn Desk.wheel(mut d: Desk, dx: i32, dy: i32) needs { std.sys.Clock } fails {
 }
 
 /// Presses or releases one key, keeping the modifier state in step.
-pub fn Desk.key(mut d: Desk, code: u32, mod: u32, down: bool) needs { std.sys.Clock } {
+pub fn Desk.key(mut d: Desk, code: u32, mod: u32, down: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if std.os.windows() { return win_key(mut d, code, down) }
     d.conn.send(d.keyboard, 1, bfazai.wl.args().u32(stamp()).u32(code).u32(if down { 1 } else { 0 }))
     if down { d.held_keys.push(code) } else { d.held_keys.retain { k => k != code } }
     if mod != 0 {
@@ -669,22 +690,24 @@ pub fn Desk.key(mut d: Desk, code: u32, mod: u32, down: bool) needs { std.sys.Cl
 }
 
 /// Whether a text field takes text from the input method now.
-pub fn Desk.takes_text(d: Desk) -> bool { d.im != 0 && d.im_active && !d.im_unavailable }
+pub fn Desk.takes_text(d: Desk) -> bool { std.os.windows() || d.im != 0 && d.im_active && !d.im_unavailable }
 
 /// Sends text to the focused field as an IME would.
-pub fn Desk.commit(mut d: Desk, text: str) {
+pub fn Desk.commit(mut d: Desk, text: str) needs { bfazai.sys.Sys } {
+    if std.os.windows() { if !bfazai.sys.type_text(text) { d.refused = true }; return }
     d.conn.send(d.im, 0, bfazai.wl.args().text(text))
     d.conn.send(d.im, 3, bfazai.wl.args().u32(d.im_dones))
 }
 
-pub fn Desk.flush(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } { d.conn.flush()? }
+pub fn Desk.flush(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } { if std.os.windows() { d.taken()? } else { d.conn.flush()? } }
 
 /// Waits until everything sent took effect, so a refusal surfaces here.
-pub fn Desk.confirm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } { roundtrip(mut d, 3000)? }
+pub fn Desk.confirm(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } { if std.os.windows() { d.taken()? } else { roundtrip(mut d, 3000)? } }
 
 /// Releases every key and button that may still be down. The compositor lets go of a lost session's
 /// keys by itself, but not of its buttons, so those are released over a new one.
 pub fn Desk.release_all(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+    if std.os.windows() { return win_release(mut d)? }
     let buttons: bool = !d.held_buttons.is_empty() || !d.let_go.is_empty()
     if d.conn.dead != "" {
         if !buttons { return }

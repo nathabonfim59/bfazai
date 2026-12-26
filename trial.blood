@@ -1,0 +1,117 @@
+/// Trials on a real Windows, built with `ENTRY=bfazai.trial.main scripts/windows-objects.sh`. They drive
+/// the desktop they run on, so only on a machine that is there for it. No part of bfazai itself.
+namespace bfazai.trial
+
+fn say(s: str) needs { std.sys.Host } { std.sys.Stdio.write_out("$s\n") catch { _ => {} } }
+
+fn pass(what: str, ok: bool) needs { std.sys.Host } { say("${if ok { "ok   " } else { "FAIL " }} $what") }
+
+fn act(mut d: bfazai.desk.Desk, p: bfazai.plan.Plan) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    for op in p.ops { match op {
+        .Motion { to, .. } => d.motion(to)?,
+        .Button { code, down } => d.button(code, down)?,
+        .Wheel { dx, dy } => d.wheel(dx, dy)?,
+        .Key { code, mod, down } => d.key(code, mod, down),
+        .Keymap(_) => {},
+        .Text(s) => d.commit(s),
+        .Sleep(ms) => std.sys.Clock.sleep(std.time.millis(ms.to_i64())),
+    } }
+    d.confirm()?
+}
+
+fn picture(mut d: bfazai.desk.Desk, to: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    d.ready()?
+    let from: u64 = std.sys.Clock.now()
+    let img: bfazai.desk.Image = d.capture(0)?
+    let (w, h) = bfazai.picture.fit(img.w, img.h)
+    let png: std.bytes.Bytes = bfazai.picture.png(bfazai.picture.shrink(img, bfazai.picture.Box { x: 0, y: 0, w: img.w, h: img.h }, w, h), w, h)
+    say("picture ${img.w}x${img.h} -> ${w}x$h, ${png.len()} bytes, ${(std.sys.Clock.now() - from) / 1000000} ms")
+    std.sys.Fs.write(to, std.bytes.Bytes.into_vec(move png)) catch { _ => say("FAIL  $to can't be written") }
+}
+
+fn nap(ms: u64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms.to_i64())) }
+
+fn desk_trial(out: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let d: bfazai.desk.Desk = bfazai.desk.closed(false)
+    d.ready()?
+    for o in d.outputs { say("monitor ${o.name} ${o.rect.x},${o.rect.y} ${o.rect.w}x${o.rect.h} focused ${o.focused}") }
+    let file: str = "$out/note.txt"
+    std.sys.write_text(file, "") catch { _ => {} }
+    let env: Vec<str> = bfazai.sys.needed_env()
+    env.push("PATH=${std.sys.Env.var("PATH") ?? ""}")
+    let pad: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["notepad.exe", file.clone()], env, cwd: "/" }) catch { e => fail bfazai.Fail { msg: e.text() } }
+    let win: Option<bfazai.windows.Window> = .None
+    for _ in 0..60 {
+        nap(100)
+        for w in d.windows() { if w.title.contains("note") { win = .Some(w.clone()) } }
+        if win is .Some(_) { break }
+    }
+    let .Some(w) = win else {
+        for x in d.windows() { say("window ${x.id} ${x.app} ${x.title}") }
+        fail bfazai.Fail { msg: "Notepad never showed up" }
+    }
+    say("window ${w.id} app=${w.app} title=${w.title} pid=${w.pid} on=${w.output} focused=${w.focused}")
+    d.activate(w.id)?
+    nap(300)
+    pass("the window has the keyboard after asking", d.windows().any({ x => x.id == w.id && x.focused }))
+    let .Some(b) = w.bounds else { fail bfazai.Fail { msg: "no bounds" } }
+    d.arm()?
+    act(mut d, bfazai.plan.click(d.cursor, bfazai.Point { x: b.x + b.w / 2.0, y: b.y + b.h / 2.0 }, bfazai.desk.LEFT, 1))?
+    let text: str = "Olá, mundo! 你好 🎉 {}~^\nsecond line\twith a tab and a longer sentence, which goes in several pieces."
+    act(mut d, bfazai.plan.text(text)?)?
+    act(mut d, bfazai.plan.chord(["ctrl", "s"])?)?
+    nap(700)
+    picture(mut d, "$out/desk.png")?
+    let got: str = std.sys.Fs.read_text(file) catch { _ => "(unreadable)" }
+    pass("what was typed is in the file", got.replace("\r\n", "\n") == text)
+    if got.replace("\r\n", "\n") != text { say("got: ${bfazai.quote(got)}") }
+    d.release_all()?
+    let _ = pad.kill_group()
+}
+
+fn touch_trial() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let w: bfazai.takeover.Watch = bfazai.takeover.none()
+    pass("takeover isn't trusted before it says so", w.problem() != "")
+    let from: u64 = std.sys.Clock.now()
+    while w.problem() != "" && std.sys.Clock.now() < from + 5_000_000_000 {
+        w.scan(std.sys.Clock.now())
+        let _ = w.read(std.sys.Clock.now())
+        nap(5)
+    }
+    pass("takeover is ready", w.problem() == "")
+    say("after ${(std.sys.Clock.now() - from) / 1000000} ms")
+    let _ = bfazai.sys.move_pointer(200, 200)
+    let _ = bfazai.sys.press_key(0xa2, true)
+    let _ = bfazai.sys.press_key(0xa2, false)
+    nap(200)
+    pass("bfazai's own input isn't the user's", w.read(std.sys.Clock.now()).is_empty())
+    let sent: u64 = std.sys.Clock.now()
+    let _ = bfazai.sys.pretend_key(0x1b, true)
+    let heard: Vec<bfazai.takeover.Touch> = []
+    while heard.is_empty() && std.sys.Clock.now() < sent + 2_000_000_000 {
+        let fds: Vec<bfazai.sys.PollFd> = []
+        w.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, 100)
+        heard = w.read(std.sys.Clock.now())
+    }
+    let _ = bfazai.sys.pretend_key(0x1b, false)
+    pass("the user's Escape is heard", heard.contains(.Escape))
+    say("in ${(std.sys.Clock.now() - sent) / 1000} µs")
+    nap(8000)
+    let _ = w.read(std.sys.Clock.now())
+    let _ = bfazai.sys.pretend_key(0x41, true)
+    let _ = bfazai.sys.pretend_key(0x41, false)
+    nap(100)
+    pass("and a key after the hooks were renewed", w.read(std.sys.Clock.now()).contains(.Key))
+    w.close()
+    pass("closed, it isn't trusted", w.problem() != "")
+}
+
+pub fn main() { provide { bfazai.sys.Sys, std.sys.Host } {
+    bfazai.sys.begin()
+    let args: Vec<str> = std.os.args()
+    if args.len() == 1 && args[0] == bfazai.takeover.ROOM { return bfazai.sys.touches(std.sys.Env.var("BFAZAI_PRETENDED_TOUCHES") == .Some("1")) }
+    let out: str = if args.len() > 0 { args[0].clone() } else { "C:/b" }
+    desk_trial(out) catch { bfazai.Fail { msg } => say("FAIL  $msg") }
+    touch_trial() catch { bfazai.Fail { msg } => say("FAIL  $msg") }
+} }

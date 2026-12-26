@@ -1,0 +1,471 @@
+/// The desktop on Windows: monitors, pictures of them, the pointer, keys and other programs' windows, and
+/// the hooks that tell of the user's own input. Everywhere else these do nothing.
+namespace bfazai.sys
+
+/// What our own windows are called; the agent must not list, focus or read them.
+pub const OWN_WINDOWS: str = "bfazai."
+
+/// Marks what a test pretends the user did, see `touches`.
+const PRETENDED: u64 = 0x7e57
+
+const TOUCH: u32 = 0x8001
+
+/// A 32-bit number with its sign.
+fn near(v: u32) -> i32 { if v >= 0x8000_0000 { (v.to_i64() - 0x1_0000_0000).to_i32() } else { v.to_i32() } }
+
+/// A rectangle of the screen in pixels.
+@derive(Copy, Eq)
+pub struct Box {
+    pub x: i32 = 0
+    pub y: i32 = 0
+    pub w: i32 = 0
+    pub h: i32 = 0
+}
+
+fn box_of(r: Vec<u32>, at: u64) -> Box { Box { x: near(r[at]), y: near(r[at + 1]), w: near(r[at + 2]) - near(r[at]), h: near(r[at + 3]) - near(r[at + 1]) } }
+
+pub struct Monitor {
+    pub name: str
+    pub at: Box
+    pub main: bool
+}
+
+/// The monitors in use, the main one first.
+pub fn monitors() -> Vec<Monitor> needs { Sys } {
+    let first: Vec<Monitor> = []
+    let out: Vec<Monitor> = []
+    if std.os.target() is .Windows { for i in 0..64u32 {
+        let d: Vec<u16> = std.Vec.filled(420, 0u16)
+        d[0] = 840
+        if Sys.u_display(0, i, mut d.items.slice_mut(0, 420), 0) == 0 { break }
+        let flags: u16 = d[162]
+        if flags & 1 == 0 { continue }
+        let name: str = narrow(d.slice(2, 34))
+        let m: Vec<u32> = std.Vec.filled(55, 0u32)
+        m[17] = 220
+        if Sys.u_display_mode(wide(name), 0xffff_ffff, mut m.items.slice_mut(0, 55), 0) == 0 { continue }
+        let at: Box = Box { x: near(m[19]), y: near(m[20]), w: near(m[43]), h: near(m[44]) }
+        // Two that show the same count once.
+        if at.w <= 0 || at.h <= 0 || first.any({ o => o.at == at }) || out.any({ o => o.at == at }) { continue }
+        let one: Monitor = Monitor { name, at, main: flags & 4 != 0 }
+        if one.main { first.push(move one) } else { out.push(move one) }
+    } }
+    for o in out { first.push(Monitor { name: o.name.clone(), at: o.at, main: false }) }
+    first
+}
+
+/// The name of the monitor a window is on, or "".
+pub fn monitor_of(win: u64) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        if win == 0 { return "" }
+        let info: Vec<u32> = std.Vec.filled(26, 0u32)
+        info[0] = 104
+        if Sys.u_monitor_info(Sys.u_monitor(win, 2), mut info.items.slice_mut(0, 26)) == 0 { return "" }
+        let name: Vec<u16> = []
+        for i in 10..26 {
+            name.push((info[i] & 0xffff).to_u16())
+            name.push((info[i] >> 16).to_u16())
+        }
+        return narrow(name)
+    }
+    ""
+}
+
+/// Whether this program is where the user is: not a service, and the screen isn't locked.
+pub fn at_desk() -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let d: u64 = Sys.u_input_desktop(0, 0, 1)
+        if d == 0 { return false }
+        let _ = Sys.u_close_desktop(d)
+        return true
+    }
+    false
+}
+
+/// The pixels of a part of the screen, four bytes each with blue first, or nothing.
+pub fn picture_of(at: Box) -> Option<std.bytes.Bytes> needs { Sys } {
+    if std.os.target() is .Windows {
+        if at.w <= 0 || at.h <= 0 || at.w > 16384 || at.h > 16384 { return .None }
+        let screen: u64 = Sys.u_get_dc(0)
+        if screen == 0 { return .None }
+        let dc: u64 = Sys.u_new_dc(screen)
+        // Top row first.
+        let head: Vec<u32> = [40, at.w.to_u32(), 0xffff_ffff - at.h.to_u32() + 1, 1 | (32u32 << 16), 0, 0, 0, 0, 0, 0, 0]
+        let bits: Vec<u64> = [0]
+        let map: u64 = Sys.u_new_dib(dc, head, 0, mut bits.items.slice_mut(0, 1), 0, 0)
+        let out: Option<std.bytes.Bytes> = .None
+        if map != 0 && bits[0] != 0 {
+            let old: u64 = Sys.u_select(dc, map)
+            // With the windows that are partly see-through.
+            if Sys.u_blit(dc, 0, 0, at.w, at.h, screen, at.x, at.y, 0x40cc_0020) != 0 && Sys.u_gdi_flush() != 0 {
+                let n: u64 = at.w.to_u64() * at.h.to_u64() * 4
+                let px: std.bytes.Bytes = std.bytes.Bytes.zeroed(n)
+                let _ = Sys.u_peek8(mut px.slice_mut(0, n), bits[0], n)
+                out = .Some(move px)
+            }
+            let _ = Sys.u_select(dc, old)
+        }
+        if map != 0 { let _ = Sys.u_delete(map) }
+        let _ = Sys.u_drop_dc(dc)
+        let _ = Sys.u_release_dc(0, screen)
+        return out
+    }
+    .None
+}
+
+// ---- input ----
+
+fn mouse_event(mut b: std.bytes.Bytes, x: i32, y: i32, data: u32, flags: u32) {
+    b.push_u64_le(0)
+    b.push_u32_le(x.to_u32())
+    b.push_u32_le(y.to_u32())
+    b.push_u32_le(data)
+    b.push_u32_le(flags)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+}
+
+fn key_event(mut b: std.bytes.Bytes, vk: u16, scan: u16, flags: u32) {
+    b.push_u64_le(1)
+    b.push_u16_le(vk)
+    b.push_u16_le(scan)
+    b.push_u32_le(flags)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+}
+
+/// Whether Windows took all of it. It refuses while a program with more rights is in front.
+fn give(b: std.bytes.Bytes) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let n: u32 = (b.len() / 40).to_u32()
+        return n == 0 || Sys.u_send_input(n, b.view_of(), 40) == n
+    }
+    false
+}
+
+/// 0 to 65535 across the whole desktop. Windows scales it back and cuts it off, so the smallest number at
+/// or past the pixel's edge lands in the pixel.
+pub fn across(v: i32, from: i32, size: i32) -> i32 {
+    if size <= 1 { return 0 }
+    let n: i64 = ((v - from).to_i64() * 65536 + size.to_i64() - 1) / size.to_i64()
+    std.num.clamp(n, 0, 65535).to_i32()
+}
+
+pub fn move_pointer(x: i32, y: i32) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        // Moves, across all monitors.
+        mouse_event(mut b, across(x, Sys.u_metric(76), Sys.u_metric(78)), across(y, Sys.u_metric(77), Sys.u_metric(79)), 0, 0xc001)
+        return give(b)
+    }
+    false
+}
+
+pub fn pointer_at() -> Option<(i32, i32)> needs { Sys } {
+    if std.os.target() is .Windows {
+        let p: Vec<u32> = [0, 0]
+        if Sys.u_pointer_at(mut p.items.slice_mut(0, 2)) == 0 { return .None }
+        return .Some((near(p[0]), near(p[1])))
+    }
+    .None
+}
+
+/// Whether the pointer is at a pixel, after putting it there when Windows rounded it to the next one.
+pub fn pointer_is_at(x: i32, y: i32) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        if pointer_at() is .Some(p) && p.0 == x && p.1 == y { return true }
+        let _ = Sys.u_put_pointer(x, y)
+        return pointer_at() is .Some(p) && p.0 == x && p.1 == y
+    }
+    false
+}
+
+/// Presses or lets go of a button: 0 the left one, 1 the right, 2 the middle, as the user means them.
+pub fn mouse_button(which: u32, down: bool) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        // What is sent are the buttons of the mouse itself, which a left-handed user has swapped.
+        let real: u32 = if which < 2 && Sys.u_metric(23) != 0 { 1 - which } else { which }
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        mouse_event(mut b, 0, 0, 0, (if down { 2u32 } else { 4u32 }) << (real * 2))
+        return give(b)
+    }
+    false
+}
+
+/// Turns the wheel; down and right are positive.
+pub fn mouse_wheel(dx: i32, dy: i32) -> bool needs { Sys } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    if dy != 0 { mouse_event(mut b, 0, 0, signed32(-120 * dy.to_i64()), 0x800) }
+    if dx != 0 { mouse_event(mut b, 0, 0, signed32(120 * dx.to_i64()), 0x1000) }
+    give(b)
+}
+
+fn signed32(v: i64) -> u32 { (if v < 0 { v + 0x1_0000_0000 } else { v }).to_u32() }
+
+/// The key of Windows for one of Linux, which the plans are made of; 0 for none.
+pub fn windows_key(code: u32) -> u16 {
+    if code >= 2 && code <= 10 { return (code + 47).to_u16() }
+    if code >= 59 && code <= 68 { return (code + 53).to_u16() }
+    for (first, letters) in [(16u32, "QWERTYUIOP"), (30u32, "ASDFGHJKL"), (44u32, "ZXCVBNM")] {
+        if code >= first && code < first + letters.len().to_u32() { return letters.byte((code - first).to_u64()).to_u16() }
+    }
+    match code {
+        42 => 0xa0, 54 => 0xa1, 29 => 0xa2, 97 => 0xa3, 56 => 0xa4, 100 => 0xa5, 125 => 0x5b, 126 => 0x5c,
+        28 => 0x0d, 15 => 0x09, 1 => 0x1b, 14 => 0x08, 111 => 0x2e, 57 => 0x20, 58 => 0x14, 110 => 0x2d,
+        105 => 0x25, 103 => 0x26, 106 => 0x27, 108 => 0x28, 102 => 0x24, 107 => 0x23, 104 => 0x21, 109 => 0x22,
+        11 => 0x30, 87 => 0x7a, 88 => 0x7b,
+        _ => 0,
+    }
+}
+
+/// Whether the key is one of those that came after the number pad, which has the same scan codes.
+fn extended(vk: u16) -> bool { (vk >= 0x21 && vk <= 0x28) || vk == 0x2d || vk == 0x2e || vk == 0xa3 || vk == 0xa5 || vk == 0x5b || vk == 0x5c }
+
+pub fn press_key(vk: u16, down: bool) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let none: Vec<u32> = [0]
+        let layout: u64 = Sys.u_layout(Sys.u_owner_of(Sys.u_front(), mut none.items.slice_mut(0, 1)))
+        let scan: u32 = Sys.u_map_key(vk.to_u32(), 0, layout) & 0xff
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        key_event(mut b, vk, scan.to_u16(), (if extended(vk) { 1u32 } else { 0 }) | (if down { 0u32 } else { 2 }))
+        return give(b)
+    }
+    false
+}
+
+/// Presses a key as if the user did, for a trial of `touches`.
+pub fn pretend_key(vk: u16, down: bool) -> bool needs { Sys } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    b.push_u64_le(1)
+    b.push_u16_le(vk)
+    b.push_u16_le(0)
+    b.push_u64_le(if down { 0 } else { 2 })
+    b.push_u32_le(0)
+    b.push_u64_le(PRETENDED)
+    b.push_u64_le(0)
+    give(b)
+}
+
+/// Types text as it is, whatever the keyboard's layout.
+pub fn type_text(s: str) -> bool needs { Sys } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for u in wide(s) {
+        if u == 0 { continue }
+        key_event(mut b, 0, u, 4)
+        key_event(mut b, 0, u, 6)
+    }
+    give(b)
+}
+
+// ---- windows ----
+
+pub struct Seen {
+    pub win: u64
+    pub title: str
+    pub app: str = ""
+    pub pid: u32 = 0
+    pub monitor: str = ""
+    pub front: bool = false
+    /// Nothing while it is put away.
+    pub at: Option<Box> = .None
+}
+
+fn window_title(win: u64) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u16> = std.Vec.filled(2049, 0u16)
+        // Windows answers this one itself, so a program that hangs can't hold it up.
+        let _ = Sys.u_title(win, mut b.items.slice_mut(0, 2049), 2049)
+        return narrow(b)
+    }
+    ""
+}
+
+/// The title of a window that Alt+Tab would show, and that isn't ours; "" for any other.
+fn switchable(win: u64) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        if Sys.u_is_window(win) == 0 || Sys.u_is_visible(win) == 0 || win == Sys.u_shell() { return "" }
+        let style: u64 = Sys.u_get_long(win, -20)
+        if style & 0x40000 == 0 && (style & 0x0800_0080 != 0 || Sys.u_relative(win, 4) != 0) { return "" }
+        // On another desktop, or an app that is asleep. When it can't be told, it isn't shown.
+        let hidden: Vec<u32> = [1]
+        if Sys.u_dwm_get(win, 14, mut hidden.items.slice_mut(0, 1), 4) != 0 || hidden[0] != 0 { return "" }
+        let kind: Vec<u16> = std.Vec.filled(257, 0u16)
+        if Sys.u_kind_of(win, mut kind.items.slice_mut(0, 257), 257) == 0 || narrow(kind).starts_with(OWN_WINDOWS) { return "" }
+        return window_title(win)
+    }
+    ""
+}
+
+/// The name of a process's program without its folder and ".exe".
+fn program_name(pid: u32) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let h: u64 = Sys.w_open_process(0x1000, 0, pid)
+        if h == 0 { return "" }
+        let b: Vec<u16> = std.Vec.filled(4096, 0u16)
+        let n: Vec<u32> = [4096]
+        let ok: bool = Sys.u_program(h, 0, mut b.items.slice_mut(0, 4096), mut n.items.slice_mut(0, 1)) != 0
+        let _ = Sys.w_close_handle(h)
+        if !ok { return "" }
+        let parts: Vec<str> = slashes(narrow(b)).split("/")
+        let name: str = parts[parts.len() - 1].clone()
+        return if std.text.ascii_lower_str(name).ends_with(".exe") { name[0..name.len() - 4].clone() } else { name }
+    }
+    ""
+}
+
+/// The windows Alt+Tab would show, the topmost first.
+pub fn seen_windows() -> Vec<Seen> needs { Sys } {
+    let out: Vec<Seen> = []
+    if std.os.target() is .Windows {
+        let front: u64 = Sys.u_front()
+        let win: u64 = 0
+        let met: std.Set<u64> = std.Set.new()
+        for _ in 0..16384 {
+            win = Sys.u_find_window(0, win, 0, 0)
+            // Raising a window in between can lead back to one already seen.
+            if win == 0 || !met.insert(win) { break }
+            let title: str = switchable(win)
+            if title == "" { continue }
+            let pid: Vec<u32> = [0]
+            let _ = Sys.u_owner_of(win, mut pid.items.slice_mut(0, 1))
+            let r: Vec<u32> = [0, 0, 0, 0]
+            // Without the edges nobody sees, where Windows tells those.
+            let known: bool = Sys.u_dwm_get(win, 9, mut r.items.slice_mut(0, 4), 16) == 0 || Sys.u_window_rect(win, mut r.items.slice_mut(0, 4)) != 0
+            let at: Option<Box> = if known && Sys.u_iconic(win) == 0 { .Some(box_of(r, 0)) } else { .None }
+            out.push(Seen { win, title, app: program_name(pid[0]), pid: pid[0], monitor: monitor_of(win), front: win == front, at })
+        }
+    }
+    out
+}
+
+pub fn front_window() -> u64 needs { Sys } {
+    if std.os.target() is .Windows { return Sys.u_front() }
+    0
+}
+
+pub fn window_pid(win: u64) -> u32 needs { Sys } {
+    let pid: Vec<u32> = [0]
+    if std.os.target() is .Windows { if win != 0 { let _ = Sys.u_owner_of(win, mut pid.items.slice_mut(0, 1)) } }
+    pid[0]
+}
+
+/// Asks for a window to come to the front; false when it isn't one that can.
+pub fn bring_front(win: u64) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        if switchable(win) == "" { return false }
+        if Sys.u_iconic(win) != 0 { let _ = Sys.u_show_soon(win, 9) }
+        // Only the program that gave the last input may; a movement by nothing is one.
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        mouse_event(mut b, 0, 0, 0, 1)
+        let _ = give(b)
+        let _ = Sys.u_to_front(win)
+        return true
+    }
+    false
+}
+
+// ---- the user's own input ----
+
+/// Windows calls these for every key and movement before any program gets it, and waits for them: they
+/// only leave a note for `touches`, which runs on the same thread.
+@c_fn("bfazai_key_hook")
+pub fn on_key(code: i32, w: u64, l: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .Windows {
+        if code == 0 {
+            // The key, its scan code, flags, the time and what the sender added.
+            let k: Vec<u32> = [0, 0, 0, 0, 0, 0]
+            let _ = Sys.u_peek32(mut k.items.slice_mut(0, 6), l, 24)
+            note(w, k[0], k[2] & 0x10 != 0, k[4])
+        }
+        return Sys.u_next_hook(0, code, w, l)
+    }
+    0
+} }
+
+@c_fn("bfazai_mouse_hook")
+pub fn on_mouse(code: i32, w: u64, l: u64) -> u64 { provide { Sys } {
+    if std.os.target() is .Windows {
+        if code == 0 {
+            // Where, the wheel, flags, the time and what the sender added.
+            let m: Vec<u32> = [0, 0, 0, 0, 0, 0, 0, 0]
+            let _ = Sys.u_peek32(mut m.items.slice_mut(0, 8), l, 32)
+            note(w, 0, m[3] & 1 != 0, m[6])
+        }
+        return Sys.u_next_hook(0, code, w, l)
+    }
+    0
+} }
+
+fn note(what: u64, key: u32, made: bool, extra: u32) needs { Sys } {
+    if std.os.target() is .Windows { let _ = Sys.u_post_thread(Sys.u_thread(), TOUCH, what, key.to_u64() | (if made { 1u64 << 32 } else { 0 }) | (extra.to_u64() & 0xffff) << 40) }
+}
+
+/// What the user did with keyboard and mouse, one letter each: `E`scape, `K`ey, `C`lick, `M`otion, `W`heel;
+/// `.` says once a second that the hooks are there, `!` that they aren't. Writes until nobody reads.
+/// `pretended` also counts what a test sends, with its mark on it.
+pub fn touches(pretended: bool) needs { Sys } {
+    if std.os.target() is .Windows {
+        // Nobody waits here for the reader.
+        let _ = Sys.w_pipe_state(w_handle(1), [1], 0, 0)
+        let me: u64 = Sys.u_module(0)
+        let down: std.Set<u32> = std.Set.new()
+        let hooks: Vec<u64> = []
+        let hooked: u64 = 0
+        let told: u64 = 0
+        let moved: u64 = 0
+        let wheeled: u64 = 0
+        let m: Vec<u64> = std.Vec.filled(6, 0u64)
+        loop {
+            let now: u64 = Sys.w_ticks() + 1000
+            // Windows takes away a hook it finds slow, without a word.
+            if hooks.is_empty() || now >= hooked + 5000 {
+                let fresh: Vec<u64> = []
+                for h in [Sys.u_hook(13, Sys.key_hook().raw(), me, 0), Sys.u_hook(14, Sys.mouse_hook().raw(), me, 0)] { if h != 0 { fresh.push(h) } }
+                for h in hooks { let _ = Sys.u_unhook(h) }
+                hooks = fresh
+                hooked = now
+            }
+            let out: str = ""
+            if now >= told + 1000 {
+                told = now
+                out.push(if hooks.len() == 2 { "." } else { "!" })
+            }
+            while Sys.u_peek_message(mut m.items.slice_mut(0, 6), 0, 0, 0, 1) != 0 {
+                if m[1] & 0xffff_ffff != TOUCH.to_u64() || m[0] != 0 {
+                    let _ = Sys.u_dispatch(m)
+                    continue
+                }
+                let key: u32 = (m[3] & 0xffff_ffff).to_u32()
+                if m[3] & (1u64 << 32) != 0 && !(pretended && m[3] >> 40 == PRETENDED) { continue }
+                match m[2] {
+                    // A key that is held comes again and again.
+                    0x100 | 0x104 => if down.insert(key) { out.push(if key == 0x1b { "E" } else { "K" }) },
+                    0x101 | 0x105 => { let _ = down.remove(key) },
+                    0x200 => if now >= moved + 25 {
+                        moved = now
+                        out.push("M")
+                    },
+                    0x20a | 0x20e => if now >= wheeled + 25 {
+                        wheeled = now
+                        out.push("W")
+                    },
+                    0x201 | 0x204 | 0x207 | 0x20b => out.push("C"),
+                    _ => {},
+                }
+            }
+            if out != "" && !w_give(1, std.bytes.of_str(out)) { break }
+            let _ = Sys.u_await(0, [0], 500, 0x4ff, 4)
+        }
+        for h in hooks { let _ = Sys.u_unhook(h) }
+    }
+}
+
+/// Writes what goes into a pipe that never waits; false when nobody reads it any more.
+fn w_give(fd: i32, what: [u8]) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let got: Vec<u32> = [0]
+        return Sys.w_write(w_handle(fd), what, what.len().to_u32(), mut got.items.slice_mut(0, 1), 0) != 0
+    }
+    false
+}

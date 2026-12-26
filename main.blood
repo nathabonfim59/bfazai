@@ -66,6 +66,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         "plugin" => bfazai.plugin.command(rest)?,
         "view-room" => bfazai.stage.serve()?,
         "plugin-room" => bfazai.plugin.serve(""),
+        "touch-room" => bfazai.sys.touches(std.sys.Env.var("BFAZAI_PRETENDED_TOUCHES") == .Some("1")),
         "bfazai-keeper" => bfazai.keeper.keep(rest),
         "voice" => bfazai.speech.command(rest)?,
         "doctor" => {

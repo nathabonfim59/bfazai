@@ -320,8 +320,8 @@ pub fn Brain.check_desktop(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } 
     let why: str = try { b.tools.desk.ready()?; "" } catch { bfazai.Fail { msg } => msg }
     if why == "" {
         let o: bfazai.desk.Offers = b.tools.desk.offers()
-        if !o.input { b.health.input = "This compositor doesn't let bfazai send input" }
-        if !o.capture { b.health.capture = "This compositor doesn't let bfazai take screenshots" }
+        if !o.input { b.health.input = bfazai.windows.NO_INPUT.clone() }
+        if !o.capture { b.health.capture = bfazai.windows.NO_CAPTURE.clone() }
     } else {
         b.health.input = why.clone()
         b.health.capture = why
