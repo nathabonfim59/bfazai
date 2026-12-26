@@ -130,7 +130,7 @@ pub enum State {
 pub enum Starter {
     /// As this program with the hidden command.
     Bfazai
-    /// As the test that runs, by its number: `stood_in` finds the rest in the program's name.
+    /// As the test that runs, by its number, with the rest in the program's name: see `pretend` in the tests.
     Test(str)
 }
 
@@ -173,22 +173,3 @@ pub fn Kept.look(mut k: Kept, now: u64) -> State needs { bfazai.sys.Sys } {
 
 /// The descriptor that has something to read when `look` does.
 pub fn Kept.ready_fd(k: Kept) -> i32 { k.report }
-
-// ---- for tests ----
-
-/// For a test, which begins with `if stood_in() { return }`: it is started again as the keeper.
-pub fn pretend() -> Starter needs { std.sys.Env } {
-    let args: Vec<str> = std.os.args()
-    .Test(if args.is_empty() { "0" } else { args[0].clone() })
-}
-
-/// Whether this process was started by `pretend`; then it has done a keeper's work.
-pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
-    let name: str = bfazai.sys.own_name()
-    if !name.starts_with("$NAME [") { return false }
-    let args: Vec<str> = []
-    let all: std.json.Value = std.json.Value.parse(name[NAME.len() + 1..name.len()]) catch { std.json.Bad { .. } => std.json.Value.Null }
-    for i in 0..all.len() { if all.at_view(i) is .Some(x) { args.push(x.as_str() ?? "") } }
-    keep(args)
-    true
-}

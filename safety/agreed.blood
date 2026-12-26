@@ -53,25 +53,25 @@ pub fn judge(found: Settings, was: Settings) -> Judged {
     if laxity(found.approvals) > laxity(was.approvals) {
         use.approvals = was.approvals
         weaker.push(match found.approvals {
-            .Yolo => "Yolo mode: every step runs without asking you, shell commands included.",
-            .Nothing => "Ask before: commands only. Every other step runs without asking you.",
+            .Yolo => "Yolo mode: every step runs without asking, commands included.",
+            .Nothing => "Ask before: commands only. Every other step runs without asking.",
             _ => "Ask before: important steps, instead of every change.",
         })
     }
     if was.need_takeover && !found.need_takeover {
         use.need_takeover = true
-        weaker.push("Require takeover detection: off. bfazai then also acts when it can't see that you touch the mouse or keyboard.")
+        weaker.push("Require takeover detection: off. bfazai also acts when it can't tell that you took over.")
     }
     if found.allow_html && !was.allow_html {
         use.allow_html = false
-        weaker.push("HTML pages: plugins and the agent may show pages of their own.")
+        weaker.push("HTML pages: plugins and the agent may show their own.")
     }
     // A model belongs to its agent, so the two go together.
     if agent_of(found) != agent_of(was) || found.model != was.model {
         use.agent = was.agent.clone()
         use.model = was.model.clone()
         let model: str = if found.model == "" { "its usual model" } else { "the model ${bfazai.quote(found.model)}" }
-        weaker.push("Agent: ${bfazai.agent.kind(found.agent).name()} with $model. It gets what you ask and pictures of your screen.")
+        weaker.push("Agent: ${bfazai.agent.kind(found.agent).name()} with $model. It gets your requests and your screen.")
     }
     Judged { use, weaker }
 }
@@ -92,8 +92,8 @@ fn keep_agreed(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfaza
 fn agreed() -> Option<Settings> needs { std.sys.Host } {
     let path: str = agreed_path()
     if !(std.sys.Fs.exists(path) ?? true) { return .None }
-    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, AGREED_MAX) catch { _ => return .Some(Settings {}) }
-    .Some(parse(std.text.from_utf8_lossy(raw.view_of())) catch { bfazai.Fail { .. } => Settings {} })
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, AGREED_MAX) ?? std.bytes.Bytes.new()
+    .Some(parse(std.text.from_utf8_lossy(raw.view_of())) ?? Settings {})
 }
 
 fn judged(found: Settings) -> Judged needs { std.sys.Host } { if agreed() is .Some(was) { judge(found, was) } else { Judged { use: found.clone(), weaker: [] } } }

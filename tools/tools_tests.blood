@@ -140,10 +140,10 @@ test "a stopped command ends behind the request" {
         assert t.advance(mut hud, mut j, std.sys.Clock.now()) is .None
         let pid: i32 = j.command_pid()
         assert pid > 0 && j.command_mark().len() == 32 && alive(pid)
-        std.sys.Clock.sleep(std.time.millis(200))
-        let .Some(below) = bfazai.sys.below(pid) else {
-            assert false
-            return
+        let below: Vec<bfazai.sys.Proc> = []
+        while below.len() < 2 && std.sys.Clock.now() < j.until {
+            let _ = bfazai.sys.wait_one(-1, 0, 5)
+            below = bfazai.sys.below(pid) ?? []
         }
         assert below.len() == 2
         let before: u64 = std.sys.Clock.now()
@@ -152,7 +152,7 @@ test "a stopped command ends behind the request" {
         let end: u64 = before + 8_000_000_000
         while gone.is_empty() && std.sys.Clock.now() < end {
             gone = t.ended(std.sys.Clock.now())
-            std.sys.Clock.sleep(std.time.millis(5))
+            let _ = bfazai.sys.wait_one(-1, 0, 5)
         }
         assert gone.len() == 1 && gone[0].mark == j.command_mark() && gone[0].trouble == ""
         for p in below { assert !alive(p.pid) }

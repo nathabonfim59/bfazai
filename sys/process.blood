@@ -44,14 +44,6 @@ pub struct Peer {
 
 pub fn my_pid() -> i32 needs { Sys } { Sys.getpid() }
 
-/// The name this process was started with, its `argv[0]`.
-pub fn own_name() -> str needs { Sys } {
-    if std.os.target() is .Linux {
-        if read_whole("/proc/self/cmdline", ENVIRON_MAX) is .Ok(raw) { return std.text.from_utf8_lossy(raw.view_of()).split("\0")[0].clone() }
-    }
-    ""
-}
-
 /// Reads a file of the system's whole, which has no size to go by.
 fn read_whole(path: str, max: u64) -> Result<std.bytes.Bytes, i32> needs { Sys } {
     let fd: i32 = Sys.open(cstr(path), O_RDONLY | O_CLOEXEC, 0) catch { std.os.Errno { code } => return .Err(code) }
@@ -194,7 +186,11 @@ pub fn below(root: i32) -> Option<Vec<Proc>> needs { Sys, std.sys.Fs } {
     if std.os.target() is .Linux {
         let all: Vec<std.sys.DirEntry> = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => return .None }
         for e in all {
-            let pid: u64 = std.num.parse_u64(e.name) catch { _ => continue }
+            if e.name.byte(0) < '0' || e.name.byte(0) > '9' { continue }
+            let pid: u64 = std.num.parse_u64(e.name) catch {
+                std.Malformed { .. } => continue,
+                std.Overflow { .. } => continue,
+            }
             if look(pid.to_i32()) is .Found(p) { table.push(p.clone()) }
         }
         let out: Vec<Proc> = descendants(table, root)

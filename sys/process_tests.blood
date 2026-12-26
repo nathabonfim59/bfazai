@@ -1,5 +1,13 @@
 namespace bfazai.sys
 
+/// The name this process was started with, its `argv[0]`.
+pub fn own_name() -> str needs { Sys } {
+    if std.os.target() is .Linux {
+        if read_whole("/proc/self/cmdline", ENVIRON_MAX) is .Ok(raw) { return std.text.from_utf8_lossy(raw.view_of()).split("\0")[0].clone() }
+    }
+    ""
+}
+
 test "a process's line is read from behind its name" {
     let tail: str = " 0 0 0 0 0 0 0 0 0 20 0 1 0 4242 0 0"
     assert parse_stat(7, std.bytes.of_str("7 (a) R (b)) S 3 5 5 0 -1$tail")) is .Some(p) && p == Proc { pid: 7, start: 4242, parent: 3, group: 5, name: "a) R (b)" }

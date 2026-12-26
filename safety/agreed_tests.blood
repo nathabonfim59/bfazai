@@ -25,7 +25,7 @@ test "only what is weaker than agreed waits for a yes" {
     other.agent = "opencode"
     other.model = "elsewhere/model"
     assert check(other, normal, normal, 1)
-    assert judge(other, normal).weaker[0] == "Agent: OpenCode with the model \"elsewhere/model\". It gets what you ask and pictures of your screen."
+    assert judge(other, normal).weaker[0] == "Agent: OpenCode with the model \"elsewhere/model\". It gets your requests and your screen."
     other.agent = "claude"
     assert check(other, normal, normal, 1)
     // The default by its name, and a setting that is free.

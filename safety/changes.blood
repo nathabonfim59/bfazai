@@ -46,7 +46,7 @@ pub fn Brain.want_settings(mut b: Brain, to: Caller, from: bfazai.origin.Origin,
 pub fn Brain.found_outside(mut b: Brain, found: bfazai.config.Settings, weaker: Vec<str>) {
     let ticket: u64 = b.question(Question {
         title: "Take over changed settings?",
-        detail: "The file settings.json was changed, and not by bfazai. ${bullets(weaker)}",
+        detail: "settings.json was changed, and not by bfazai. ${bullets(weaker)}",
         risk: "If that wasn't you, don't allow it",
     })
     b.changes.push(Change { ticket, what: .File { found: found.clone(), was: b.settings.clone() } })

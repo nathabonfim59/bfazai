@@ -99,7 +99,7 @@ pub fn Tools.ended(mut t: Tools, now: u64) -> Vec<Gone> needs { bfazai.sys.Sys }
     let still: Vec<Leaving> = []
     let all: Vec<Leaving> = std.mem.take(mut t.ending)
     while !all.is_empty() {
-        let l: Leaving = all.remove(0) catch { NotFound { .. } => break }
+        let l: Leaving = all.pop() catch { NotFound { .. } => break }
         let trouble: str = match l.kept.look(now) {
             .Running => {
                 still.push(l)

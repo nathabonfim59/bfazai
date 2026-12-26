@@ -18,9 +18,7 @@ pub const CONTROL_FD: i32 = 3
 pub const REPORT_FD: i32 = 4
 
 /// The program that is running, also after an update replaced its file.
-pub fn own_program() -> str needs { std.sys.Host } {
-    if std.os.linux() { "/proc/self/exe" } else { std.sys.Process.self_path() catch { _ => "" } }
-}
+pub fn own_program() -> str needs { std.sys.Host } { if std.os.linux() { "/proc/self/exe" } else { std.sys.Process.self_path() ?? "" } }
 
 /// Makes this process the one that everything below it is handed to when its parent ends, also from a
 /// session of its own. Answers a descriptor that is readable when a child ended or this process was

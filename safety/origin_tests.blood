@@ -19,7 +19,7 @@ struct Door {
 }
 
 fn door(dir: str) -> Door needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
-    let exe: str = std.sys.Process.self_path() catch { _ => "" }
+    let exe: str = std.sys.Process.self_path() ?? ""
     let args: Vec<str> = std.os.args()
     Door { listener: bfazai.sys.unix_listen("$dir/s")?, client: "$CLIENT=$dir/s $exe ${if args.is_empty() { "0" } else { args[0].clone() }}" }
 }
