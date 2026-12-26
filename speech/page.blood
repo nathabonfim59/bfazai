@@ -330,6 +330,7 @@ fn Pages.push(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, s: str, what
         .Voice(.UseSystem) => VOICE_BUTTONS + 1,
         .Group => FIELDS,
         .Binds => FIELDS + 1,
+        .Plug(_) => p.own_group(),
         _ => VOICE_BUTTONS + 2,
     }
     p.reach(mut b, r, bfazai.theme.BUTTON_R, what, group, true)

@@ -82,6 +82,10 @@ pub fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bf
         std.sys.Stdio.write_out(PLUGIN_USAGE)?
         return
     }
+    if what == "window" {
+        for_window()?
+        return
+    }
     if what == "" { fail cant(PLUGIN_USAGE) }
     // A message is taken as it is, and so is a setting, which can be a negative number.
     let as_is: bool = what == "send" || what == "settings"

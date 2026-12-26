@@ -1,0 +1,111 @@
+/// What the window asks of `bfazai plugin window`: one change, or the desktop's file chooser. The window
+/// itself never waits for either.
+namespace bfazai.plugin
+
+const PORTAL: str = "org.freedesktop.portal.Desktop"
+const PORTAL_PATH: str = "/org/freedesktop/portal/desktop"
+/// How long the chooser may stay open.
+const CHOOSING: u64 = 1_800_000
+
+/// Reads one line of JSON and answers one: `{"error":"…","list":…}`, or `{"paths":[…]}` for the chooser.
+fn for_window() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    bfazai.sys.ignore_sigpipe()
+    let v: std.json.Value = std.json.Value.parse(from_stdin(STDIN_MOST)?.trim()) ?? .Null
+    let what: str = text_of(v, "what")
+    if what == "choose" {
+        let out: str = try { "{\"paths\":${json_list(choose_files(flag_of(v, "files"), text_of(v, "title"))?)}}" } catch { bfazai.Fail { msg } => "{\"error\":${json_text(msg)}}" }
+        std.sys.Stdio.write_out("$out\n")?
+        return
+    }
+    let error: str = ""
+    let list: str = "null"
+    try {
+        let d: Desk = desk()?
+        if what != "look" {
+            let params: str = if v.get_view("params") is .Some(p) { p.encode() } else { "null" }
+            error = try { let _ = d.order(what, params)?; "" } catch { bfazai.Fail { msg } => msg }
+        }
+        let now: Result<std.json.Value, bfazai.Fail> = try d.order("list", "null")
+        d.close()
+        match now {
+            .Ok(l) => list = l.encode(),
+            .Err(e) => if error == "" { error = e.msg.clone() },
+        }
+    } catch { bfazai.Fail { msg } => error = msg }
+    std.sys.Stdio.write_out("{\"error\":${json_text(error)},\"list\":$list}\n")?
+}
+
+/// A `file:` address as a path.
+fn path_of(uri: str) -> Option<str> {
+    if !uri.starts_with("file:///") { return .None }
+    let out: Vec<u8> = []
+    let i: u64 = 7
+    while i < uri.len() {
+        let c: u8 = uri.byte(i)
+        if c == '%' {
+            if i + 2 >= uri.len() { return .None }
+            let .Some(a) = hex(uri.byte(i + 1)) else { return .None }
+            let .Some(b) = hex(uri.byte(i + 2)) else { return .None }
+            out.push((a * 16 + b).to_u8())
+            i += 3
+            continue
+        }
+        out.push(c)
+        i += 1
+    }
+    if out.contains(0) { return .None }
+    (try std.text.from_utf8(out)).ok()
+}
+
+/// Asks with the desktop's own chooser; nothing when the user closes it.
+fn choose_files(files: bool, title: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let c: bfazai.bus.Conn = bfazai.bus.session()?
+    let got: Result<Vec<str>, bfazai.Fail> = try chosen(mut c, files, title)
+    c.close()
+    got?
+}
+
+fn chosen(mut c: bfazai.bus.Conn, files: bool, title: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let bus: str = "org.freedesktop.DBus"
+    let _ = c.call(bus, "/org/freedesktop/DBus", bus, "AddMatch", "s", [bfazai.bus.text("type='signal',sender='$PORTAL',interface='org.freedesktop.portal.Request',member='Response'")], 5000) catch { bfazai.bus.Trouble { msg, .. } => fail bfazai.Fail { msg } }
+    let options: Vec<bfazai.bus.Value> = [
+        .List([bfazai.bus.text("multiple"), bfazai.bus.any("b", .Flag(true))]),
+        .List([bfazai.bus.text("directory"), bfazai.bus.any("b", .Flag(!files))]),
+    ]
+    let r: Vec<bfazai.bus.Value> = c.call(PORTAL, PORTAL_PATH, "org.freedesktop.portal.FileChooser", "OpenFile", "ssa{sv}", [bfazai.bus.text(""), bfazai.bus.text(title), .List(options)], 25000) catch { bfazai.bus.Trouble { msg, .. } => fail bfazai.Fail { msg } }
+    let handle: str = if r.is_empty() { "" } else { r[0].as_text() ?? "" }
+    if handle == "" { fail bfazai.Fail { msg: "the file chooser gave no answer" } }
+    let end: u64 = std.sys.Clock.now() + CHOOSING * bfazai.MS
+    loop {
+        while c.next() is .Some(m) {
+            if m.kind != 4 || m.member != "Response" || m.path != handle || m.body.len() < 2 { continue }
+            // 1 is closed by the user, 2 anything else.
+            if m.body[0].as_int() != .Some(0) { return [] }
+            return uris(m.body[1])
+        }
+        if c.dead != "" { fail bfazai.Fail { msg: c.dead.clone() } }
+        if std.sys.Clock.now() >= end { return [] }
+        let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: c.fd, events: bfazai.sys.POLLIN, revents: 0 }]
+        let _ = bfazai.sys.wait(mut fds, 5000)
+        c.fill()
+    }
+}
+
+/// The paths in the chooser's answer.
+fn uris(v: bfazai.bus.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for e in v.as_list() ?? [] {
+        let pair: Vec<bfazai.bus.Value> = e.as_list() ?? []
+        if pair.len() != 2 || pair[0].as_text() != .Some("uris") { continue }
+        for u in pair[1].as_list() ?? [] { if u.as_text() is .Some(s) && path_of(s) is .Some(p) && out.len() < PATHS_MOST { out.push(p.clone()) } }
+    }
+    out
+}
+
+test "a file address is read as a path" {
+    std.r#test.assert_eq("spaces and accents", path_of("file:///home/ana/%C3%81rea%20de%20Trabalho"), .Some("/home/ana/Área de Trabalho"))
+    std.r#test.assert_eq("not a file", path_of("https://example.com/a"), .None)
+    std.r#test.assert_eq("another computer's", path_of("file://host/a"), .None)
+    std.r#test.assert_eq("cut off", path_of("file:///a%2"), .None)
+    std.r#test.assert_eq("a zero byte", path_of("file:///a%00b"), .None)
+}

@@ -1,0 +1,820 @@
+/// The Plugins page: what is there, what each one may do and what one can say to it, with its settings
+/// and folders. What the user changes waits in line here, and the window carries it out one by one.
+namespace bfazai.pages
+
+pub const PLUGINS: u64 = 3
+/// The pages from top to bottom.
+const ORDER: [u64; 4] = [0, 1, PLUGINS, 2]
+/// From here on the number of a field belongs to a plugin: `PER` for each, first its settings.
+const PLUG: u64 = 1000
+const PER: u64 = 1000
+const ADD_FOLDER: u64 = 500
+const SECRETS: u64 = 501
+/// A list with more paths than this folds.
+const FOLD_OVER: u64 = 6
+const FOLD_TO: u64 = 5
+const TRACK_W: f64 = 140.0
+const TYPED_MOST: u64 = 4000
+const CHANGED: str = "look at its permissions again"
+const INSTALL: str = "bfazai plugin install file.zip"
+
+/// What can be done on the page. The first number is a plugin's place in the list, or a field.
+@derive(Copy, Eq)
+pub enum Plug {
+    /// Shows its details, or hides them.
+    Open(u64)
+    Flip(u64)
+    Yes(u64)
+    No(u64)
+    Remove(u64)
+    Reset(u64)
+    Type(u64)
+    Slide(u64)
+    /// Switches a folder it asks for, or takes back one the user added.
+    Folder(u64, u64)
+    /// Takes a path out of a list.
+    Drop(u64, u64)
+    /// Opens the file chooser.
+    Choose(u64)
+    ShowAll(u64)
+    ShowGone(u64)
+    Command
+}
+
+@derive(Copy, Eq)
+enum Asks { Nothing, TurnOn, Remove }
+
+/// One setting. A value is text, and a list for paths.
+struct Knob {
+    key: str
+    kind: str
+    label: str
+    hint: str
+    unit: str
+    value: str = ""
+    list: Vec<str> = []
+    start: str = ""
+    start_list: Vec<str> = []
+    min: f64 = 0.0
+    max: f64 = 0.0
+    step: f64 = 0.0
+    choices: Vec<(str, str)> = []
+    access: str = ""
+    files: bool = false
+    missing: Vec<str> = []
+}
+
+struct Plugin {
+    id: str
+    name: str
+    version: str
+    author: str
+    about: str
+    problem: str
+    look: str
+    own: bool
+    on: bool
+    may: Vec<str>
+    say: Vec<str>
+    knobs: Vec<Knob>
+    folders: Vec<bfazai.plugin.Folder>
+    takes: bool
+    secrets: Vec<(str, bool)>
+}
+
+/// What the page remembers about a plugin.
+struct Seen {
+    open: bool = false
+    asks: Asks = .Nothing
+    /// The permissions aren't the ones that were read.
+    changed: bool = false
+    /// Folds that are open, and paths the user added while the page was there; by option.
+    all: Vec<str> = []
+    gone: Vec<str> = []
+    fresh: Vec<(str, str)> = []
+}
+
+enum Change {
+    /// Only reads the list.
+    Look
+    Turn { on: bool, look: str }
+    Remove
+    /// `list` is for paths; `.None` for both goes back to the default.
+    Value { key: str, value: Option<str> }
+    Path { key: str, add: str, gone: str }
+    Folder { path: str, on: bool, write: bool, added: bool }
+    Secret { name: str, value: str }
+}
+
+struct Order {
+    id: str
+    /// Which part of the plugin's page it is about, for what goes wrong.
+    part: str
+    change: Change
+}
+
+/// The state of the page.
+pub struct Plugs {
+    loaded: bool = false
+    trouble: str = ""
+    /// As bfazai said last.
+    real: Vec<Plugin> = []
+    /// The same with what is still in line.
+    all: Vec<Plugin> = []
+    seen: Map<str, Seen>
+    fails: Map<str, str>
+    line: Vec<Order> = []
+    /// The first in line is being carried out.
+    at_it: bool = false
+    /// The slider being dragged, its track and its value.
+    slid: Option<(u64, bfazai.Rect, f64)> = .None
+    tracks: Vec<(u64, bfazai.Rect)> = []
+    /// What the open file chooser is for: the plugin and the part.
+    pub choosing: Option<(str, str)> = .None
+}
+
+pub fn plugs() -> Plugs { Plugs { seen: Map.new(), fails: Map.new() } }
+
+// ---- what bfazai says ----
+
+/// One line without hidden characters: what a plugin may do must not be able to lie.
+fn clear(s: str) -> str { bfazai.visible.prose(std.text.join(s.replace("\n", " ").replace("\t", " ").split(" ").filter { w => w != "" }, " ")) }
+
+fn worth(v: std.json.Value, key: str) -> (str, Vec<str>) {
+    let .Some(x) = v.get_view(key) else { return ("", []) }
+    if x.as_str() is .Some(s) { return (s.clone(), []) }
+    if x.as_bool() is .Some(b) { return ("$b", []) }
+    if x.as_f64() is .Some(n) { return (bfazai.plugin.number_text(n), []) }
+    ("", bfazai.plugin.list_of(v, key))
+}
+
+fn number_of(v: std.json.Value, key: str) -> f64 { if v.get_view(key) is .Some(x) { x.as_f64() ?? 0.0 } else { 0.0 } }
+
+fn read_knob(v: std.json.Value) -> Knob {
+    let (value, list): (str, Vec<str>) = worth(v, "value")
+    let (start, start_list): (str, Vec<str>) = worth(v, "default")
+    let choices: Vec<(str, str)> = []
+    for c in bfazai.plugin.many(v, "choices") {
+        let said: str = if c.at_view(1) is .Some(x) { x.as_str() ?? "" } else { "" }
+        let is: str = if c.at_view(0) is .Some(x) { x.as_str() ?? "" } else { "" }
+        choices.push((is.clone(), if clear(said) == "" { clear(is) } else { clear(said) }))
+    }
+    Knob {
+        key: bfazai.plugin.text_of(v, "key"), kind: bfazai.plugin.text_of(v, "kind"), label: clear(bfazai.plugin.text_of(v, "label")), hint: clear(bfazai.plugin.text_of(v, "hint")),
+        unit: clear(bfazai.plugin.text_of(v, "unit")), value, list, start, start_list, min: number_of(v, "min"), max: number_of(v, "max"), step: number_of(v, "step"), choices,
+        access: bfazai.plugin.text_of(v, "access"), files: bfazai.plugin.flag_of(v, "files"), missing: bfazai.plugin.list_of(v, "missing"),
+    }
+}
+
+fn read_plugin(v: std.json.Value) -> Plugin {
+    let id: str = bfazai.plugin.text_of(v, "id")
+    let name: str = clear(bfazai.plugin.text_of(v, "name"))
+    Plugin {
+        id: id.clone(), name: if name == "" { clear(id) } else { name }, version: clear(bfazai.plugin.text_of(v, "version")), author: clear(bfazai.plugin.text_of(v, "author")),
+        about: clear(bfazai.plugin.text_of(v, "description")), problem: clear(bfazai.plugin.text_of(v, "problem")), look: bfazai.plugin.text_of(v, "look"),
+        own: bfazai.plugin.flag_of(v, "own"), on: bfazai.plugin.flag_of(v, "enabled"), may: bfazai.plugin.list_of(v, "permissions").map { s => clear(s) },
+        say: bfazai.plugin.list_of(v, "phrases").map { s => clear(s) }, knobs: bfazai.plugin.many(v, "settings").map { s => read_knob(s) },
+        folders: bfazai.plugin.many(v, "folders").map { f => bfazai.plugin.Folder { path: bfazai.plugin.text_of(f, "path"), on: bfazai.plugin.flag_of(f, "on"), write: bfazai.plugin.flag_of(f, "write"), added: bfazai.plugin.flag_of(f, "added") } },
+        takes: bfazai.plugin.flag_of(v, "takes_folders"), secrets: bfazai.plugin.many(v, "secrets").map { s => (bfazai.plugin.text_of(s, "name"), bfazai.plugin.flag_of(s, "set")) },
+    }
+}
+
+/// Takes the list as it is now, from `plugin.list`.
+pub fn Pages.plugins_are(mut p: Pages, v: std.json.Value) {
+    let was: Vec<Plugin> = std.mem.replace(mut p.plugs.real, [])
+    p.plugs.loaded = true
+    p.plugs.trouble = clear(bfazai.plugin.text_of(v, "trouble"))
+    p.plugs.real = bfazai.plugin.many(v, "plugins").map { x => read_plugin(x) }
+    for n in p.plugs.real {
+        let s: Seen = p.plugs.seen_of(n.id)
+        if s.asks == .TurnOn {
+            if n.on { s.asks = .Nothing } else if was.any({ o => o.id == n.id && o.may != n.may }) { s.changed = true }
+        }
+        // bfazai may have written an added path in another way.
+        for o in was {
+            if o.id != n.id { continue }
+            for k in n.knobs { for q in o.knobs { if k.key == q.key { for x in k.list { if !q.list.contains(x) && s.fresh.any({ f => f.0 == k.key }) { s.fresh.push((k.key.clone(), x.clone())) } } } } }
+        }
+        p.plugs.seen.insert(n.id.clone(), s)
+    }
+    p.plugs.again()
+    p.unhand()
+}
+
+/// What is being typed or chosen goes when its plugin did.
+fn Pages.unhand(mut p: Pages) {
+    if p.edit is .Some(_) && p.edit_of >= PLUG && p.title_of(p.edit_of) == "" { p.edit = .None }
+    if p.menu is .Some(m) && m >= PLUG && p.title_of(m) == "" { p.menu = .None }
+}
+
+fn Plugs.seen_of(p: Plugs, id: str) -> Seen { p.seen.lookup(id) ?? Seen {} }
+
+/// Puts what is in line on top of what is.
+fn Plugs.again(mut p: Plugs) {
+    let all: Vec<Plugin> = p.real.clone()
+    for o in p.line { for q in mut all { if q.id == o.id { o.change.show(mut q) } } }
+    p.all = all
+}
+
+fn edited(list: Vec<str>, add: str, gone: str) -> Vec<str> {
+    let out: Vec<str> = list.filter { x => gone == "" || x != gone }
+    if add != "" && !out.contains(add) { out.push(add.clone()) }
+    out
+}
+
+fn Change.show(c: Change, mut q: Plugin) {
+    match c {
+        .Turn { on, .. } => q.on = on,
+        .Value { key, value } => for k in mut q.knobs {
+            if k.key != key { continue }
+            if value is .Some(v) { k.value = v.clone() } else {
+                k.value = k.start.clone()
+                k.list = k.start_list.clone()
+            }
+        },
+        .Path { key, add, gone } => for k in mut q.knobs { if k.key == key { k.list = edited(k.list, add, gone) } },
+        .Folder { path, on, write, added } => {
+            if added && !on { q.folders.retain { f => !(f.added && f.path == path) } } else if added { q.folders.push(bfazai.plugin.Folder { path: path.clone(), on: true, write, added: true }) } else { for f in mut q.folders { if !f.added && f.path == path { f.on = on } } }
+        },
+        .Secret { name, value } => q.secrets = q.secrets.map { s => (s.0.clone(), if s.0 == name { value != "" } else { s.1 }) },
+        _ => {},
+    }
+}
+
+fn Plugs.put(mut p: Plugs, id: str, part: str, move change: Change) {
+    let _ = p.fails.remove("$id/$part")
+    // A newer value takes the place of one that still waits.
+    let first: u64 = if p.at_it { 1 } else { 0 }
+    if change is .Value { .. } {
+        let i: u64 = p.line.len()
+        while i > first {
+            i -= 1
+            if p.line[i].id == id && p.line[i].part == part && p.line[i].change is .Value { .. } { let _ = p.line.remove(i) ?? break }
+        }
+    }
+    p.line.push(Order { id: id.clone(), part: part.clone(), change })
+    p.again()
+}
+
+/// Asks for the list.
+pub fn Pages.look_at_plugins(mut p: Pages) { if p.plugs.line.is_empty() { p.plugs.line.push(Order { id: "", part: "", change: .Look }) } }
+
+/// The next change to carry out, as a line for `bfazai plugin window`; `.None` while one is under way.
+pub fn Pages.next_order(mut p: Pages) -> Option<str> {
+    if p.plugs.at_it || p.plugs.line.is_empty() { return .None }
+    p.plugs.at_it = true
+    let o: Order = p.plugs.line[0].clone()
+    let (what, more): (str, str) = match o.change {
+        .Look => ("look", ""),
+        .Turn { on, look } => if on { ("enable", ",\"Look\":${std.json.encode(look)}") } else { ("disable", "") },
+        .Remove => ("remove", ""),
+        .Value { key, value } => ("setting", ",\"Name\":${std.json.encode(key)},\"Setting\":${value ?? "null"}"),
+        .Path { key, add, gone } => {
+            // Applied to the list as it is now, so that of two quick changes neither undoes the other.
+            let list: Vec<str> = []
+            for q in p.plugs.real { if q.id == o.id { for k in q.knobs { if k.key == key { list = k.list.clone() } } } }
+            ("setting", ",\"Name\":${std.json.encode(key)},\"Setting\":${bfazai.plugin.json_list(edited(list, add, gone))}")
+        },
+        .Folder { path, on, write, .. } => ("folder", ",\"Path\":${std.json.encode(path)},\"On\":$on,\"Write\":$write"),
+        .Secret { name, value } => ("secret", ",\"Name\":${std.json.encode(name)},\"Value\":${std.json.encode(value)}"),
+    }
+    .Some("{\"what\":${std.json.encode(what)},\"params\":{\"ID\":${std.json.encode(o.id)}$more}}")
+}
+
+/// What came of it: `{"error":"…","list":…}`.
+pub fn Pages.order_done(mut p: Pages, said: str) {
+    if !p.plugs.at_it || p.plugs.line.is_empty() { return }
+    p.plugs.at_it = false
+    let o: Order = p.plugs.line.remove(0) ?? return
+    let v: std.json.Value = std.json.Value.parse(said) ?? .Null
+    let why: str = if v is .Null { "That didn't work" } else { bfazai.plugin.text_of(v, "error") }
+    if v.get_view("list") is .Some(l) && !(l is .Null) { p.plugins_are(l) } else {
+        if o.change is .Look && why != "" { p.plugs.trouble = clear(why) }
+        p.plugs.loaded = true
+        p.plugs.again()
+    }
+    if why == "" || o.change is .Look { return }
+    if o.change is .Turn { .. } && why.contains(CHANGED) {
+        let s: Seen = p.plugs.seen_of(o.id)
+        s.asks = .TurnOn
+        s.changed = true
+        s.open = true
+        p.plugs.seen.insert(o.id.clone(), s)
+        return
+    }
+    p.plugs.fails.insert("${o.id}/${o.part}", clear(why))
+}
+
+/// Whether anything of the page still has to be carried out.
+fn Pages.orders_wait(p: Pages) -> bool { !p.plugs.line.is_empty() }
+
+/// What the file chooser answered: paths, or why it didn't open.
+pub fn Pages.chosen_files(mut p: Pages, said: str) {
+    let .Some(to) = std.mem.replace(mut p.plugs.choosing, .None) else { return }
+    let v: std.json.Value = std.json.Value.parse(said) ?? .Null
+    let .Some(i) = p.plugs.all.find_index({ q => q.id == to.0 }) else { return }
+    let field: u64 = PLUG + i * PER + ADD_FOLDER
+    for k in 0..p.plugs.all[i].knobs.len() { if p.plugs.all[i].knobs[k].key == to.1 { field = PLUG + i * PER + k } }
+    if v is .Null || bfazai.plugin.text_of(v, "error") != "" {
+        p.plugs.fails.insert("${to.0}/${to.1}", "The file chooser didn't open. Type the whole path instead.")
+        p.edit_of = field
+        p.edit = .Some("")
+        return
+    }
+    for path in bfazai.plugin.list_of(v, "paths") { p.add_path(field, path) }
+}
+
+// ---- fields ----
+
+/// The plugin of a field, and which of its parts that is.
+fn split_field(f: u64) -> (u64, u64) { ((f - PLUG) / PER, (f - PLUG) % PER) }
+
+fn Pages.knob(p: Pages, f: u64) -> Option<Knob> {
+    if f < PLUG { return .None }
+    let (i, k): (u64, u64) = split_field(f)
+    if i < p.plugs.all.len() && k < p.plugs.all[i].knobs.len() { .Some(p.plugs.all[i].knobs[k].clone()) } else { .None }
+}
+
+fn Pages.secret(p: Pages, f: u64) -> Option<(str, bool)> {
+    if f < PLUG { return .None }
+    let (i, k): (u64, u64) = split_field(f)
+    if i < p.plugs.all.len() && k >= SECRETS && k - SECRETS < p.plugs.all[i].secrets.len() { .Some(p.plugs.all[i].secrets[k - SECRETS].clone()) } else { .None }
+}
+
+/// The name of what a field changes, for what went wrong with it.
+fn Pages.part_of(p: Pages, f: u64) -> str { if p.knob(f) is .Some(k) { k.key.clone() } else if p.secret(f) is .Some(s) { "secret ${s.0}" } else { "folders" } }
+
+fn Pages.title_of(p: Pages, f: u64) -> str {
+    if p.knob(f) is .Some(k) { return k.label.clone() }
+    if p.secret(f) is .Some(s) { return s.0.clone() }
+    let (i, k): (u64, u64) = split_field(f)
+    if i < p.plugs.all.len() && k == ADD_FOLDER { "Folders" } else { "" }
+}
+
+fn with_unit(v: str, unit: str) -> str { if unit == "" || v == "" { v.clone() } else if unit == "%" || unit == "°" { "$v$unit" } else { "$v $unit" } }
+
+/// A field by its number, a setting of bfazai's or of a plugin's.
+fn Pages.field(p: Pages, f: u64) -> Field {
+    if f < PLUG { return fields(p)[f].clone() }
+    if p.secret(f) is .Some(s) { return Field { title: s.0.clone(), hint: "Only this plugin gets it", icon: "", options: [], at: 0, other: if s.1 { "Set" } else { "" }, empty: "Not set" } }
+    let .Some(k) = p.knob(f) else { return Field { title: p.title_of(f), hint: "", icon: "", options: [], at: 0, empty: "Path" } }
+    let out: Field = Field { title: k.label.clone(), hint: k.hint.clone(), icon: "", options: [], at: 0 }
+    match k.kind {
+        "toggle" => {
+            out.options = ["On", "Off"]
+            out.at = yes(k.value == "true")
+            out.flag = true
+        },
+        "choice" => {
+            out.options = k.choices.map { c => c.1.clone() }
+            out.at = k.choices.find_index({ c => c.0 == k.value }) ?? k.choices.len()
+            out.other = clear(k.value)
+        },
+        "slider" => out.other = with_unit(k.value, k.unit),
+        _ => {
+            out.other = with_unit(clear(k.value), k.unit)
+            out.empty = "Not set"
+        },
+    }
+    out
+}
+
+/// What opens the line to type a field in.
+fn typing(f: u64) -> Do { if f == LANGUAGE { .Language } else { .Plug(.Type(f)) } }
+
+/// Whether what is typed must not be seen.
+fn Pages.hides(p: Pages) -> bool { p.edit_of >= PLUG && p.secret(p.edit_of) is .Some(_) }
+
+/// What is typed, as it is shown.
+fn Pages.typed_shown(p: Pages) -> str {
+    let s: str = p.edit.clone() ?? ""
+    if !p.hides() { return s }
+    let out: str = ""
+    for _ in s.chars() { out.push("•") }
+    out
+}
+
+// ---- what the user does ----
+
+/// The user chose one of the options of a plugin's field.
+fn Pages.pick_option(mut p: Pages, f: u64, at: u64) -> Job {
+    let .Some(k) = p.knob(f) else { return .Nothing }
+    if k.kind == "toggle" { return p.give(f, if at == 0 { "true" } else { "false" }) }
+    if at < k.choices.len() { p.give(f, k.choices[at].0) } else { .Nothing }
+}
+
+/// Puts a new value in line, unless it is the one there is.
+fn Pages.give(mut p: Pages, f: u64, value: str) -> Job {
+    let .Some(k) = p.knob(f) else { return .Nothing }
+    if k.value == value { return .Nothing }
+    let plain: bool = k.kind == "text" || k.kind == "choice"
+    let id: str = p.plugs.all[split_field(f).0].id.clone()
+    p.plugs.put(id, k.key, .Value { key: k.key.clone(), value: .Some(if plain { std.json.encode(value) } else { value.clone() }) })
+    // It is shown as it is, not as JSON.
+    if plain { for q in mut p.plugs.all { if q.id == id { for n in mut q.knobs { if n.key == k.key { n.value = value.clone() } } } } }
+    .Plugins
+}
+
+fn Pages.add_path(mut p: Pages, f: u64, path: str) {
+    let id: str = p.plugs.all[split_field(f).0].id.clone()
+    if p.knob(f) is .Some(k) {
+        if k.list.contains(path) { return }
+        p.mark_fresh(id, k.key, path)
+        p.plugs.put(id, k.key, .Path { key: k.key.clone(), add: path.clone(), gone: "" })
+    } else {
+        p.mark_fresh(id, "folders", path)
+        p.plugs.put(id, "folders", .Folder { path: path.clone(), on: true, write: false, added: true })
+    }
+}
+
+fn Pages.mark_fresh(mut p: Pages, id: str, part: str, path: str) {
+    let s: Seen = p.plugs.seen_of(id)
+    s.fresh.push((part.clone(), path.clone()))
+    p.plugs.seen.insert(id.clone(), s)
+}
+
+/// Enter in the line where a plugin's field is typed.
+fn Pages.typed_in(mut p: Pages, f: u64, said: str) -> Job {
+    let id: str = p.plugs.all[split_field(f).0].id.clone()
+    if p.secret(f) is .Some(s) {
+        p.plugs.put(id, "secret ${s.0}", .Secret { name: s.0.clone(), value: said.clone() })
+        return .Plugins
+    }
+    let .Some(k) = p.knob(f) else {
+        if said.trim() != "" { p.add_path(f, said.trim()) }
+        return .Plugins
+    }
+    match k.kind {
+        "paths" => if said.trim() != "" { p.add_path(f, said.trim()) },
+        "number" => {
+            // People type a decimal comma too.
+            let s: str = said.trim().clone()
+            if !s.contains(".") { s = s.replace(",", ".") }
+            let n: Option<f64> = (try std.num.parse_f64(s)).ok()
+            if n is .Some(x) && x.is_finite() { return p.give(f, bfazai.plugin.number_text(x)) }
+            p.plugs.fails.insert("$id/${k.key}", "That isn't a number.")
+        },
+        _ => return p.give(f, said),
+    }
+    .Plugins
+}
+
+/// Puts a dragged value on the slider's nearest step.
+fn Knob.snap(k: Knob, v: f64) -> f64 {
+    let x: f64 = std.f64.clamp(v, k.min, k.max)
+    if k.step > 0.0 { x = std.f64.clamp(((k.min + ((x - k.min) / k.step).round() * k.step) * 1.0e9).round() / 1.0e9, k.min, k.max) }
+    x
+}
+
+/// The value under the pointer of the slider that is held.
+fn Pages.slide_to(mut p: Pages, at: bfazai.Point) -> bool {
+    let .Some(s) = p.plugs.slid else { return false }
+    let .Some(k) = p.knob(s.0) else { return false }
+    let v: f64 = k.snap(k.min + (at.x - s.1.x) / s.1.w * (k.max - k.min))
+    if v == s.2 { return false }
+    p.plugs.slid = .Some((s.0, s.1, v))
+    true
+}
+
+/// The pointer went down on a slider.
+fn Pages.hold_slider(mut p: Pages, f: u64, at: bfazai.Point) {
+    for t in p.plugs.tracks { if t.0 == f { p.plugs.slid = .Some((f, t.1, -1.0e300)) } }
+    let _ = p.slide_to(at)
+}
+
+fn Pages.let_slider_go(mut p: Pages) -> Job {
+    let .Some(s) = std.mem.replace(mut p.plugs.slid, .None) else { return .Nothing }
+    p.give(s.0, bfazai.plugin.number_text(s.2))
+}
+
+/// The arrows move a slider by a step.
+fn Pages.nudge(mut p: Pages, f: u64, up: bool) -> Job {
+    let .Some(k) = p.knob(f) else { return .Nothing }
+    let by: f64 = if k.step > 0.0 { k.step } else { (k.max - k.min) / 20.0 }
+    p.give(f, bfazai.plugin.number_text(k.snap((std.num.parse_f64(k.value) ?? k.min) + if up { by } else { -by })))
+}
+
+fn Pages.plug(mut p: Pages, a: Plug) -> Job {
+    match a {
+        .Command => {
+            p.copied = .Some(.Plug(.Command))
+            return .Copy(INSTALL.clone())
+        },
+        .Reset(f) => {
+            let .Some(k) = p.knob(f) else { return .Nothing }
+            let id: str = p.plugs.all[split_field(f).0].id.clone()
+            let s: Seen = p.plugs.seen_of(id)
+            s.fresh.retain { x => x.0 != k.key }
+            p.plugs.seen.insert(id.clone(), s)
+            p.plugs.put(id, k.key, .Value { key: k.key.clone(), value: .None })
+            return .Plugins
+        },
+        .Type(f) => {
+            p.edit_of = f
+            // A secret and a path start empty: one can't be read, the other is a new one.
+            p.edit = .Some(if p.knob(f) is .Some(k) && k.kind != "paths" { k.value.clone() } else { "" })
+            return .Nothing
+        },
+        .Choose(f) => {
+            if p.plugs.choosing is .Some(_) { return .Nothing }
+            let id: str = p.plugs.all[split_field(f).0].id.clone()
+            let part: str = p.part_of(f)
+            let _ = p.plugs.fails.remove("$id/$part")
+            p.plugs.choosing = .Some((id, part))
+            let (files, write): (bool, bool) = if p.knob(f) is .Some(k) { (k.files, k.access == "write") } else { (false, false) }
+            return .Choose { files, title: if write { "Choose what the plugin can read, change and delete" } else { "Choose what the plugin can read" } }
+        },
+        .Slide(_) => return .Nothing,
+        .Drop(f, i) => {
+            let .Some(k) = p.knob(f) else { return .Nothing }
+            if i >= k.list.len() { return .Nothing }
+            p.plugs.put(p.plugs.all[split_field(f).0].id.clone(), k.key, .Path { key: k.key.clone(), add: "", gone: k.list[i].clone() })
+            return .Plugins
+        },
+        .Folder(i, n) => {
+            if i >= p.plugs.all.len() || n >= p.plugs.all[i].folders.len() { return .Nothing }
+            let f: bfazai.plugin.Folder = p.plugs.all[i].folders[n].clone()
+            p.plugs.put(p.plugs.all[i].id.clone(), "folder ${f.path}", .Folder { path: f.path.clone(), on: !f.on, write: f.write, added: f.added })
+            return .Plugins
+        },
+        .ShowAll(f) => p.fold(f, false),
+        .ShowGone(f) => p.fold(f, true),
+        .Open(i) => p.ask(i, .Nothing, true),
+        .No(i) => p.ask(i, .Nothing, false),
+        .Remove(i) => {
+            p.ask(i, .Remove, false)
+            // The keyboard lands on the way out.
+            p.focus = .Some(.Plug(.No(i)))
+        },
+        .Flip(i) => return p.flip(i),
+        .Yes(i) => {
+            if i >= p.plugs.all.len() { return .Nothing }
+            let q: Plugin = p.plugs.all[i].clone()
+            let asks: Asks = p.plugs.seen_of(q.id).asks
+            if asks == .Nothing || p.plugs.turning(q.id) { return .Nothing }
+            p.ask(i, .Nothing, false)
+            p.focus = .Some(.Plug(.Flip(i)))
+            p.plugs.put(q.id, "", if asks == .Remove { .Remove } else { .Turn { on: true, look: q.look } })
+            return .Plugins
+        },
+    }
+    .Nothing
+}
+
+/// Whether it is being turned on or off, or removed.
+fn Plugs.turning(p: Plugs, id: str) -> bool { p.line.any({ o => o.id == id && (o.change is .Turn { .. } || o.change is .Remove) }) }
+
+fn Pages.fold(mut p: Pages, f: u64, gone: bool) {
+    let id: str = p.plugs.all[split_field(f).0].id.clone()
+    let part: str = p.part_of(f)
+    let s: Seen = p.plugs.seen_of(id)
+    let list: Vec<str> = if gone { s.gone.clone() } else { s.all.clone() }
+    if list.contains(part) { list.retain { x => x != part } } else { list.push(part) }
+    if gone { s.gone = list } else { s.all = list }
+    p.plugs.seen.insert(id, s)
+}
+
+/// Puts a question on a plugin, in the place of one that is open elsewhere; or shows and hides its details.
+fn Pages.ask(mut p: Pages, i: u64, asks: Asks, turn: bool) {
+    if i >= p.plugs.all.len() { return }
+    let id: str = p.plugs.all[i].id.clone()
+    if !turn {
+        for q in p.plugs.all {
+            let s: Seen = p.plugs.seen_of(q.id)
+            s.asks = .Nothing
+            s.changed = false
+            p.plugs.seen.insert(q.id.clone(), s)
+        }
+    }
+    let s: Seen = p.plugs.seen_of(id)
+    if turn { s.open = !s.open } else { s.asks = asks }
+    p.plugs.seen.insert(id, s)
+}
+
+/// The switch. One that asks for permissions gets a question first; turning off never does.
+fn Pages.flip(mut p: Pages, i: u64) -> Job {
+    if i >= p.plugs.all.len() { return .Nothing }
+    let q: Plugin = p.plugs.all[i].clone()
+    if p.plugs.turning(q.id) { return .Nothing }
+    if q.on {
+        p.ask(i, .Nothing, false)
+        p.plugs.put(q.id, "", .Turn { on: false, look: "" })
+        return .Plugins
+    }
+    let _ = p.plugs.fails.remove("${q.id}/")
+    if !q.may.is_empty() || !q.own {
+        p.ask(i, .TurnOn, false)
+        p.focus = .Some(.Plug(.No(i)))
+        return .Nothing
+    }
+    p.plugs.put(q.id, "", .Turn { on: true, look: q.look })
+    .Plugins
+}
+
+// ---- how it looks ----
+
+fn quoted(all: Vec<str>) -> str { std.text.join(all.filter { s => s != "" }.map { s => "“$s”" }, "   ") }
+
+/// How many paths aren't on this computer.
+fn missing_text(n: u64, others: bool) -> str { "$n ${if others { "more " } else { "" }}that ${if n == 1 { "isn't" } else { "aren't" }} on this computer" }
+
+struct PathRow {
+    path: str
+    at: u64
+    asked: bool = false
+    on: bool = true
+    write: bool = false
+    gone: bool = false
+    keep: bool = false
+}
+
+/// The rows of a list of paths, long ones folded; a path with something to say about it never folds away.
+fn Pages.path_rows(p: Pages, k: bfazai.theme.Theme, f: u64, id: str, all: Vec<PathRow>, mut rows: Vec<Line>) {
+    let part: str = p.part_of(f)
+    let s: Seen = p.plugs.seen_of(id)
+    let here: Vec<PathRow> = all.filter { r => !r.gone || r.keep }
+    let gone: Vec<PathRow> = all.filter { r => r.gone && !r.keep }
+    let short: bool = here.len() > FOLD_OVER && !s.all.contains(part)
+    for i in 0..here.len() { if !short || i < FOLD_TO || here[i].keep || here[i].write { rows.push(p.path_line(k, f, id, here[i])) } }
+    if here.len() > FOLD_OVER { rows.push(Line { icon: "", tone: k.icon, title: if short { "Show all ${here.len()}" } else { "Show fewer" }, hint: "", hint_tone: k.muted, slim: true, link: .Some(.Plug(.ShowAll(f))) }) }
+    if gone.is_empty() { return }
+    rows.push(Line { icon: "", tone: k.icon, title: missing_text(gone.len(), !here.is_empty()), hint: "", hint_tone: k.muted, slim: true, link: .Some(.Plug(.ShowGone(f))) })
+    if s.gone.contains(part) { for r in gone { rows.push(p.path_line(k, f, id, r)) } }
+}
+
+fn Pages.path_line(p: Pages, k: bfazai.theme.Theme, f: u64, id: str, r: PathRow) -> Line {
+    let folders: bool = p.knob(f) is .None
+    let plugin: u64 = split_field(f).0
+    let why: str = if folders { p.plugs.fails.lookup("$id/folder ${r.path}") ?? "" } else { "" }
+    Line {
+        icon: "", tone: k.icon, title: clear(r.path), slim: true,
+        hint: if why != "" { why } else if r.write { "It can also change and delete what is in it." } else { "" }, hint_tone: k.warn,
+        control: if r.asked { .Toggle(r.on, .Plug(.Folder(plugin, r.at))) } else { .Cross(.Plug(if folders { .Folder(plugin, r.at) } else { .Drop(f, r.at) })) },
+    }
+}
+
+/// The rows for one setting.
+fn Pages.knob_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, f: u64, q: Plugin, n: Knob, w: f64, mut rows: Vec<Line>) {
+    let why: str = p.plugs.fails.lookup("${q.id}/${n.key}") ?? ""
+    let typing_now: bool = p.edit is .Some(_) && p.edit_of == f
+    let row: Line = Line { icon: "", tone: k.icon, title: n.label.clone(), hint: if typing_now && n.kind != "paths" { "Enter saves it, Esc keeps the old one" } else { n.hint.clone() }, hint_tone: k.muted, fix: why.clone(), bad: why != "" }
+    if if n.kind == "paths" { n.list != n.start_list } else { n.value != n.start } { row.reset = .Some(.Plug(.Reset(f))) }
+    if n.kind != "paths" {
+        row.control = if n.kind == "slider" { .Slider(f) } else { p.control_of(t, f, p.field(f), w) }
+        rows.push(row)
+        return
+    }
+    let about: str = if n.access == "read" { "It can read these." } else if n.access == "write" { "It can read, change and delete these." } else { "" }
+    if n.access == "write" { row.hint_tone = k.warn }
+    row.hint = sentence([n.hint.clone(), about])
+    if n.list.is_empty() { row.hint = sentence([row.hint.clone(), if n.files { "No files" } else { "No folders" }]) }
+    row.control = .Push(if n.files { "Add file…" } else { "Add folder…" }, .Plug(.Choose(f)))
+    rows.push(row)
+    if typing_now { rows.push(Line { icon: "", tone: k.icon, title: "Path", hint: "Like ~/Pictures. Enter adds it, Esc leaves it", hint_tone: k.muted, control: .Typing }) }
+    let s: Seen = p.plugs.seen_of(q.id)
+    let all: Vec<PathRow> = []
+    for i in 0..n.list.len() { all.push(PathRow { path: n.list[i].clone(), at: i, gone: n.missing.contains(n.list[i]), keep: s.fresh.any({ x => x.0 == n.key && x.1 == n.list[i] }) }) }
+    p.path_rows(k, f, q.id, all, mut rows)
+}
+
+/// The rows of one plugin's card.
+fn Pages.plugin_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, i: u64, w: f64) -> Vec<Line> {
+    let q: Plugin = p.plugs.all[i].clone()
+    let s: Seen = p.plugs.seen_of(q.id)
+    let busy: bool = p.plugs.turning(q.id)
+    let from: str = if q.own { "Comes with bfazai" } else if q.author != "" { "by ${q.author}" } else { "Author not named" }
+    let why: str = p.plugs.fails.lookup("${q.id}/") ?? ""
+    if why == "" && q.on && q.problem != "" { why = "Not running: ${q.problem}" }
+    let base: u64 = PLUG + i * PER
+    let rows: Vec<Line> = [Line {
+        icon: if s.open { bfazai.icons.DOWN } else { bfazai.icons.NEXT }, tone: k.icon, title: q.name.clone(), hint: if q.version == "" { from } else { "${q.version} · $from" }, hint_tone: k.muted,
+        fix: why.clone(), bad: why != "", control: .Toggle(q.on, .Plug(.Flip(i))), opens: .Some(.Plug(.Open(i))),
+    }]
+    if s.asks == .TurnOn {
+        let may: str = if q.may.is_empty() { bfazai.plugin.SEES_REQUESTS.clone() } else { "${std.text.join(q.may, "\n")}\n${bfazai.plugin.SEES_REQUESTS}" }
+        rows.push(Line { icon: bfazai.icons.SHIELD, tone: k.warn, title: if q.may.is_empty() { "Turn on ${q.name}? It asks for no permissions." } else { "Turn on ${q.name}? It may:" }, hint: may, hint_tone: k.text, fix: if s.changed { "What this plugin asks for has changed. Read the list again." } else { "" }, bad: s.changed, control: .Pair("Turn on", .Plug(.Yes(i)), "Cancel", .Plug(.No(i))) })
+    }
+    if s.asks == .Remove { rows.push(Line { icon: bfazai.icons.TRASH, tone: k.bad, title: "Remove ${q.name}?", hint: "This deletes its files and settings.", hint_tone: k.muted, control: .Pair("Remove", .Plug(.Yes(i)), "Cancel", .Plug(.No(i))) }) }
+    if !s.open { return rows }
+    if q.about != "" { rows.push(Line { icon: "", tone: k.icon, title: "About", hint: q.about.clone(), hint_tone: k.muted }) }
+    for n in 0..q.knobs.len() { p.knob_rows(t, k, base + n, q, q.knobs[n], w, mut rows) }
+    for n in 0..q.secrets.len() {
+        let f: u64 = base + SECRETS + n
+        let bad: str = p.plugs.fails.lookup("${q.id}/secret ${q.secrets[n].0}") ?? ""
+        rows.push(Line { icon: "", tone: k.icon, title: q.secrets[n].0.clone(), hint: if p.edit is .Some(_) && p.edit_of == f { "Enter saves it, or forgets it when empty; Esc keeps the old one" } else { "Only this plugin gets it" }, hint_tone: k.muted, fix: bad.clone(), bad: bad != "", control: p.control_of(t, f, p.field(f), w) })
+    }
+    if q.takes || !q.folders.is_empty() {
+        let f: u64 = base + ADD_FOLDER
+        let bad: str = p.plugs.fails.lookup("${q.id}/folders") ?? ""
+        rows.push(Line { icon: "", tone: k.icon, title: "Folders", hint: if q.folders.is_empty() { "No folders" } else { "It can read these." }, hint_tone: k.muted, fix: bad.clone(), bad: bad != "", control: if q.takes { .Push("Add folder…", .Plug(.Choose(f))) } else { .Nothing } })
+        if p.edit is .Some(_) && p.edit_of == f { rows.push(Line { icon: "", tone: k.icon, title: "Path", hint: "Like ~/Pictures. Enter adds it, Esc leaves it", hint_tone: k.muted, control: .Typing }) }
+        let all: Vec<PathRow> = []
+        for n in 0..q.folders.len() {
+            let o: bfazai.plugin.Folder = q.folders[n].clone()
+            all.push(PathRow { path: o.path.clone(), at: n, asked: !o.added, on: o.on, write: o.write, keep: s.fresh.any({ x => x.0 == "folders" && x.1 == o.path }) || p.plugs.fails.contains("${q.id}/folder ${o.path}") })
+        }
+        p.path_rows(k, f, q.id, all, mut rows)
+    }
+    if s.asks != .TurnOn { rows.push(Line { icon: "", tone: k.icon, title: "May", hint: if q.may.is_empty() { "Needs no permissions" } else { std.text.join(q.may, "\n") }, hint_tone: k.muted }) }
+    if quoted(q.say) != "" { rows.push(Line { icon: "", tone: k.icon, title: "Say", hint: quoted(q.say), hint_tone: k.muted }) }
+    if !q.own && !busy && s.asks != .Remove { rows.push(Line { icon: "", tone: k.icon, title: "Remove this plugin", hint: "", hint_tone: k.muted, control: .Push("Remove", .Plug(.Remove(i))) }) }
+    rows
+}
+
+fn Pages.plugins(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
+    let view: bfazai.Rect = b.header(mut t, "Plugins", b.panel.x + bfazai.theme.EDGE)
+    let (x, w) = column(view)
+    p.plugs.tracks.clear()
+    p.body_view = view
+    if !p.plugs.loaded {
+        b.nothing(mut t, view, bfazai.icons.PLUG, "Reading the plugins…", "")
+        return
+    }
+    b.look(view)
+    let y: f64 = view.y + 16.0 - p.body_at
+    if p.plugs.trouble != "" { y = p.card(mut b, mut t, x, y, w, [Line { icon: bfazai.icons.FAILED, tone: b.k.bad, title: "Something is wrong with the plugins", hint: p.plugs.trouble.clone(), hint_tone: b.k.muted }]) + 12.0 }
+    if p.plugs.all.is_empty() { y = p.card(mut b, mut t, x, y, w, [Line { icon: bfazai.icons.PLUG, tone: b.k.icon, title: "No plugins yet", hint: "A plugin teaches bfazai new things to do and new things you can say.", hint_tone: b.k.muted }]) + 12.0 }
+    for i in 0..p.plugs.all.len() {
+        let rows: Vec<Line> = p.plugin_rows(t, b.k, i, w)
+        y = p.card(mut b, mut t, x, y, w, rows) + 12.0
+    }
+    y = b.section(mut t, "Install a plugin", x, y + 4.0)
+    y = p.card(mut b, mut t, x, y, w, [Line { icon: bfazai.icons.PLUG, tone: b.k.icon, title: "Download the plugin as a zip file, then run this in a terminal:", hint: INSTALL.clone(), hint_tone: b.k.text, fix: "Install only plugins from people you trust.", control: .Push(if p.copied == .Some(.Plug(.Command)) { "Copied" } else { "Copy" }, .Plug(.Command)) }]) + bfazai.theme.SECTION_GAP
+    p.body_end = (y + p.body_at - view.y - view.h).max(0.0)
+    b.more(view, p.body_at, p.body_end)
+    b.everywhere()
+}
+
+/// The slider of a number: its value, then the track.
+fn Pages.slider(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, f: u64, right: f64, middle: f64) {
+    let .Some(k) = p.knob(f) else { return }
+    let v: f64 = std.num.parse_f64(k.value) ?? k.min
+    if p.plugs.slid is .Some(s) && s.0 == f { v = s.2 }
+    let track: bfazai.Rect = box(right - TRACK_W, middle - 2.0, TRACK_W, 4.0)
+    let part: f64 = if k.max > k.min { std.f64.clamp((v - k.min) / (k.max - k.min), 0.0, 1.0) } else { 0.0 }
+    b.fill(track, 2.0, b.k.switch_off)
+    b.fill(box(track.x, track.y, track.w * part, 4.0), 2.0, b.k.switch_on)
+    let what: Do = .Plug(.Slide(f))
+    b.plate(box(track.x + (track.w - 14.0) * part, middle - 7.0, 14.0, 14.0), 7.0, b.k.knob, if p.hover == .Some(what) { b.k.text } else { b.k.muted })
+    let said: str = with_unit(bfazai.plugin.number_text(v), k.unit)
+    b.write(mut t, said, track.x - 12.0 - t.width(said, bfazai.theme.STRONG), middle, bfazai.theme.STRONG, b.k.text)
+    p.plugs.tracks.push((f, track))
+    p.reach(mut b, box(track.x - 4.0, middle - 11.0, track.w + 8.0, 22.0), bfazai.theme.SMALL_R, what, FIELDS + f, true)
+}
+
+fn Pages.slider_width(p: Pages, t: bfazai.paint.Type, f: u64) -> f64 { if p.knob(f) is .Some(k) { TRACK_W + 12.0 + t.width(with_unit(bfazai.plugin.number_text(k.max), k.unit), bfazai.theme.STRONG).max(t.width(with_unit(bfazai.plugin.number_text(k.min), k.unit), bfazai.theme.STRONG)) } else { 0.0 } }
+
+/// What a control of the page is called, for a screen reader.
+fn Pages.plug_named(p: Pages, a: Plug, mut t: bfazai.spoken.Thing) {
+    match a {
+        .Open(i) => {
+            let q: view Plugin = p.plugs.all[i]
+            t.name = "${if p.plugs.seen_of(q.id).open { "Hide" } else { "Show" }} details of ${q.name}"
+            t.more = if q.version == "" { "" } else { q.version.clone() }
+        },
+        .Flip(i) => {
+            t.kind = .Check
+            t.name = "${p.plugs.all[i].name}, on or off"
+            t.on = p.plugs.all[i].on
+        },
+        .Yes(i) => t.name = "${if p.plugs.seen_of(p.plugs.all[i].id).asks == .Remove { "Remove" } else { "Turn on" }} ${p.plugs.all[i].name}",
+        .No(_) => t.name = "Cancel",
+        .Remove(i) => t.name = "Remove ${p.plugs.all[i].name}",
+        .Reset(f) => t.name = "Reset ${p.title_of(f)} to its default",
+        .Type(f) => t.name = "${p.title_of(f)}: ${typed_value(p.field(f))}",
+        .Slide(f) => t.name = "${p.title_of(f)}: ${p.field(f).other}",
+        .Folder(i, n) => {
+            let f: view bfazai.plugin.Folder = p.plugs.all[i].folders[n]
+            t.name = if f.added { "Remove ${clear(f.path)}" } else { "Use of ${clear(f.path)}" }
+            if !f.added {
+                t.kind = .Check
+                t.on = f.on
+            }
+        },
+        .Drop(f, i) => if p.knob(f) is .Some(k) && i < k.list.len() { t.name = "Remove ${clear(k.list[i])}" },
+        .Choose(f) => t.name = "Add to ${p.title_of(f)}",
+        .ShowAll(f) => t.name = "Show all or fewer of ${p.title_of(f)}",
+        .ShowGone(f) => t.name = "Those of ${p.title_of(f)} that aren't on this computer",
+        .Command => t.name = "Copy the command",
+    }
+}
+
+fn plug_id(a: Plug) -> u64 {
+    let (k, i, n): (u64, u64, u64) = match a {
+        .Open(i) => (0, i, 0),
+        .Flip(i) => (1, i, 0),
+        .Yes(i) => (2, i, 0),
+        .No(i) => (3, i, 0),
+        .Remove(i) => (4, i, 0),
+        .Reset(f) => (5, f, 0),
+        .Type(f) => (6, f, 0),
+        .Slide(f) => (7, f, 0),
+        .Folder(i, n) => (8, i, n),
+        .Drop(f, n) => (9, f, n),
+        .Choose(f) => (10, f, 0),
+        .ShowAll(f) => (11, f, 0),
+        .ShowGone(f) => (12, f, 0),
+        .Command => (13, 0, 0),
+    }
+    1_000_000_000_000 + ((k * 1_000_000 + i) * 10_000 + n)
+}

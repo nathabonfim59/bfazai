@@ -111,7 +111,7 @@ fn Room.run(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.F
         r.reader.watch(mut fds)
         let _ = bfazai.sys.wait(mut fds, r.rest(now))
         r.link.fill(0)
-        while r.link.next() is .Some(line) { r.told(std.json.Value.parse_bytes(line) catch { _ => continue })? }
+        while r.link.next() is .Some(line) { r.told(std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => continue })? }
         if r.link.ended || r.link.too_long { return }
         let _ = r.scheme.pump()
         let _ = r.conn.fill(0)

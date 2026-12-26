@@ -20,6 +20,7 @@ pub enum Do {
     Language
     Check
     Voice(Voicing)
+    Plug(Plug)
     /// Shows a step in full, or its start; and all of them.
     More(u64)
     Full
@@ -35,7 +36,7 @@ pub enum Do {
 }
 
 /// What the window has to carry out.
-pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group, Voice(Voicing) }
+pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group, Voice(Voicing), Plugins, Choose { files: bool, title: str } }
 
 /// Something the keyboard can reach. Tab goes from group to group, the arrows within one.
 @derive(Copy)
@@ -103,6 +104,7 @@ pub struct Pages {
     pub models_of: str = ""
     /// The Voice group of the settings.
     pub voice: Panel = Panel {}
+    pub plugs: Plugs = plugs()
     /// The desktop prefers light windows.
     pub light: bool = false
     /// The setting whose menu is open, the option the keyboard is on, and how far it is scrolled.
@@ -135,7 +137,8 @@ pub struct Pages {
     heard: Vec<Heard> = []
 }
 
-pub const TABS: [str; 3] = ["Conversations", "Settings", "Setup"]
+/// By their numbers; `ORDER` is how they stand.
+pub const TABS: [str; 4] = ["Conversations", "Settings", "Setup", "Plugins"]
 const THEMES: [str; 3] = ["", "light", "dark"]
 const EFFORTS: [str; 6] = ["", "low", "medium", "high", "xhigh", "max"]
 const MINUTE: u64 = 60_000_000_000
@@ -309,6 +312,10 @@ pub fn Pages.go(mut p: Pages, tab: u64) -> Job {
     p.reading = false
     p.body_at = 0.0
     if tab == 2 && p.report.is_empty() && !p.checking { return .Check }
+    if tab == PLUGINS {
+        p.look_at_plugins()
+        return .Plugins
+    }
     if tab == 1 { .List } else { .Nothing }
 }
 
@@ -340,6 +347,7 @@ pub fn Pages.click(mut p: Pages, at: bfazai.Point) -> Job {
     p.ring = false
     let .Some(what) = p.hit(at) else { return .Nothing }
     p.focus = .Some(what)
+    if what is .Plug(.Slide(f)) { p.hold_slider(f, at) }
     p.act(what)
 }
 
@@ -395,13 +403,14 @@ fn Pages.act(mut p: Pages, what: Do) -> Job {
                 return .Startup(i == 0)
             }
             if menu is .Some(m) { p.focus = .Some(.Open(m)) }
+            if field >= PLUG { return p.pick_option(field, i) }
             p.set(field, i)
             return .Save
         },
         .Open(field) => if menu != .Some(field) {
             p.edit = .None
             p.menu = .Some(field)
-            let f: Field = fields(p)[field].clone()
+            let f: Field = p.field(field)
             p.find = ""
             p.menu_on = if f.at < f.options.len() { f.at } else { 0 }
             p.menu_at = 0.0
@@ -444,6 +453,7 @@ fn Pages.act(mut p: Pages, what: Do) -> Job {
         },
         .Check => return .Check,
         .Voice(a) => return p.voicing(a),
+        .Plug(a) => return p.plug(a),
         _ => {},
     }
     .Nothing
@@ -473,7 +483,7 @@ fn found(name: str, find: str) -> bool {
 fn Pages.menu_list(p: Pages) -> Vec<Do> {
     let .Some(m) = p.menu else { return [] }
     let out: Vec<Do> = []
-    let all: Vec<str> = fields(p)[m].options.clone()
+    let all: Vec<str> = p.field(m).options.clone()
     for i in 0..all.len() { if found(all[i], p.find) { out.push(.Set(m, i)) } }
     if m == MODEL { out.push(.Edit) }
     out
@@ -540,6 +550,11 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
         let s: str = e.clone()
         match k {
             .Enter => {
+                if p.edit_of >= PLUG {
+                    p.edit = .None
+                    p.focus = .Some(typing(p.edit_of))
+                    return p.typed_in(p.edit_of, s)
+                }
                 if p.edit_of == LANGUAGE { p.settings.language = s.trim() } else { p.settings.model = s.trim() }
                 p.edit = .None
                 p.focus = .Some(if p.edit_of == LANGUAGE { .Language } else { .Open(MODEL) })
@@ -547,9 +562,9 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
             },
             .Escape => {
                 p.edit = .None
-                p.focus = .Some(if p.edit_of == LANGUAGE { .Language } else { .Open(MODEL) })
+                p.focus = .Some(if p.edit_of == MODEL { .Open(MODEL) } else { typing(p.edit_of) })
             },
-            _ => if bfazai.typing.edit(mut s, k, 200) { p.edit = .Some(s) },
+            _ => if bfazai.typing.edit(mut s, k, if p.edit_of >= PLUG { TYPED_MOST } else { 200 }) { p.edit = .Some(s) },
         }
         return .Nothing
     }
@@ -560,8 +575,8 @@ pub fn Pages.key(mut p: Pages, k: bfazai.typing.Key) -> Job {
     match k {
         .Tab => p.step(true, false),
         .BackTab => p.step(false, false),
-        .Right => p.step(true, true),
-        .Left => p.step(false, true),
+        .Right => if p.ring && p.focus is .Some(.Plug(.Slide(f))) { return p.nudge(f, true) } else { p.step(true, true) },
+        .Left => if p.ring && p.focus is .Some(.Plug(.Slide(f))) { return p.nudge(f, false) } else { p.step(false, true) },
         .Enter => if p.ring && p.focus is .Some(f) && p.reaches(f) { return p.act(f) },
         .Text(s) => if s == " " && p.ring && p.focus is .Some(f) && p.reaches(f) { return p.act(f) },
         .Up => return p.up_down(false),
@@ -584,7 +599,8 @@ fn Pages.reaches(p: Pages, what: Do) -> bool { p.stops.any({ s => s.what == what
 /// The arrows up and down change the page in the sidebar, the conversation in the list, and scroll elsewhere.
 fn Pages.up_down(mut p: Pages, down: bool) -> Job {
     if p.ring && p.focus is .Some(.Tab(i)) {
-        let to: u64 = if down { std.num.min(i + 1, 2) } else if i > 0 { i - 1 } else { 0 }
+        let at: u64 = ORDER.find_index({ x => x == i }) ?? 0
+        let to: u64 = ORDER[if down { std.num.min(at + 1, ORDER.len() - 1) } else if at > 0 { at - 1 } else { 0 }]
         p.focus = .Some(.Tab(to))
         return if to == p.tab { .Nothing } else { p.go(to) }
     }
@@ -641,7 +657,7 @@ fn Pages.first(p: Pages, group: u64) -> u64 {
         let chosen: bool = match p.stops[i].what {
             .Tab(t) => t == p.tab,
             .Pick(k) => k == p.picked,
-            .Set(f, k) => fields(p)[f].at == k,
+            .Set(f, k) => p.field(f).at == k,
             _ => false,
         }
         if chosen { return i }
@@ -727,6 +743,7 @@ pub fn Pages.grab(mut p: Pages, t: bfazai.paint.Type, at: bfazai.Point, word: bo
 /// The pointer moved with the button down; past an edge the words move along. Answers whether
 /// anything changed.
 pub fn Pages.drag(mut p: Pages, t: bfazai.paint.Type, at: bfazai.Point) -> bool {
+    if p.plugs.slid is .Some(_) { return p.slide_to(at) }
     if !p.holding { return false }
     let .Some(c) = p.chosen else { return false }
     let v: bfazai.Rect = p.body_view
@@ -738,7 +755,10 @@ pub fn Pages.drag(mut p: Pages, t: bfazai.paint.Type, at: bfazai.Point) -> bool 
     true
 }
 
-pub fn Pages.drop(mut p: Pages) { p.holding = false }
+pub fn Pages.drop(mut p: Pages) -> Job {
+    p.holding = false
+    p.let_slider_go()
+}
 
 /// Finds out when each line of the conversation that is read was said.
 pub fn Pages.date(mut p: Pages, now: i64) needs { std.sys.Clock } {

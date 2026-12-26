@@ -190,7 +190,7 @@ fn Stages.hear(mut s: Stages) needs { bfazai.sys.Sys } {
         }
         s.all[i].link.fill(s.all[i].child.stdout)
         while s.all[i].link.next() is .Some(line) {
-            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { _ => continue }
+            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => continue }
             match bfazai.plugin.text_of(v, "op") {
                 "done" => s.all[i].waits = false,
                 "mapped" => s.news.push(.Mapped),

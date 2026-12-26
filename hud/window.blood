@@ -26,6 +26,9 @@ enum Errand {
     Group
     /// `bfazai voice window` with these words.
     Voice(str)
+    /// `bfazai plugin window`: a change, and the file chooser.
+    Plugin
+    Chooser
 }
 
 /// A program whose output the window waits for.
@@ -217,7 +220,7 @@ fn Window.pointed(mut w: Window, mut m: bfazai.wl.Msg, now: u64) {
             let _ = m.u32()
             let left: bool = m.u32() == bfazai.desk.LEFT
             let down: bool = m.u32() == 1
-            if left && !down { w.pages.drop() }
+            if left && !down { w.do(w.pages.drop()) }
             if left && down && w.at is .Some(at) { w.click(at, now) }
         },
         4 => {
@@ -398,7 +401,10 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             .Quiet => w.end_voice("try"),
             _ => w.voice(exe, a.words()),
         },
+        .Plugins => {},
+        .Choose { files, title } => w.plugin(exe, .Chooser, "{\"what\":\"choose\",\"files\":$files,\"title\":${std.json.encode(title)}}"),
     }
+    w.next_order(exe)
     let engine: str = w.pages.unheard()
     let look: Errand = .Voice("list $engine")
     if w.pages.tab == 1 && engine != "" && !w.runs.any({ r => r.errand == look }) { w.voice(exe, "list $engine") }
@@ -426,6 +432,21 @@ fn Window.leave(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } {
     }
 }
 
+/// Carries out the next change of a plugin, one at a time.
+fn Window.next_order(mut w: Window, exe: str) needs { bfazai.sys.Sys, std.sys.Host } { if w.pages.next_order() is .Some(line) { w.plugin(exe, .Plugin, line) } }
+
+/// Runs `bfazai plugin window` and gives it a line. A secret in it is on no command line that way.
+fn Window.plugin(mut w: Window, exe: str, errand: Errand, line: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let before: u64 = w.runs.len()
+    w.start([exe.clone(), "plugin", "window"], errand)
+    if w.runs.len() == before { return }
+    let last: u64 = w.runs.len() - 1
+    // A pipe holds far more than the longest line that can be typed.
+    let _ = bfazai.sys.write_some(w.runs[last].child.stdin, std.bytes.of_str("$line\n").view_of())
+    bfazai.sys.close(w.runs[last].child.stdin)
+    w.runs[last].child.stdin = -1
+}
+
 fn Window.voice(mut w: Window, exe: str, words: str) needs { bfazai.sys.Sys, std.sys.Host } {
     let argv: Vec<str> = [exe.clone(), "voice", "window"]
     for s in words.split(" ") { argv.push(s.clone()) }
@@ -441,7 +462,7 @@ fn Window.group(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } {
 fn Window.start(mut w: Window, argv: Vec<str>, errand: Errand) needs { bfazai.sys.Sys, std.sys.Host } {
     let env: Vec<str> = []
     if errand == .Group { env = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"] } else { for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") } }
-    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: argv.clone(), env, cwd: "/", stdin: errand is .Voice(_) }) catch {
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: argv.clone(), env, cwd: "/", stdin: errand is .Voice(_) || errand == .Plugin || errand == .Chooser }) catch {
         e => {
             w.heard(errand, "${if errand is .Voice(_) { "! can't" } else { "Can't" }} run bfazai: ${e.text()}", -1)
             return
@@ -480,6 +501,14 @@ fn Window.heard(mut w: Window, errand: Errand, said: str, code: i32) needs { bfa
             // What it changed may have to be looked at again.
             w.jobs.push(.List)
         },
+        .Plugin => {
+            w.pages.order_done(said)
+            w.jobs.push(.Plugins)
+        },
+        .Chooser => {
+            w.pages.chosen_files(said)
+            w.jobs.push(.Plugins)
+        },
     }
 }
 
@@ -516,6 +545,7 @@ fn Window.fresh(mut w: Window, n: bfazai.feed.Fresh) needs { bfazai.sys.Sys, std
             w.pages.busy = false
         },
         .History => w.read_history(),
+        .Plugins(v) => w.pages.plugins_are(v),
         // A setting that changed elsewhere, as with ctl yolo. What is being typed stays.
         .Settings => w.pages.settings = bfazai.config.current() catch { bfazai.Fail { .. } => return },
     }
@@ -534,7 +564,8 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
         "conversations" => 0,
         "settings" => 1,
         "setup" => 2,
-        _ => fail bfazai.Fail { msg: "there is no page ${bfazai.quote(page)}; the pages are conversations, settings and setup" },
+        "plugins" => bfazai.pages.PLUGINS,
+        _ => fail bfazai.Fail { msg: "there is no page ${bfazai.quote(page)}; the pages are conversations, settings, plugins and setup" },
     }
     bfazai.sys.ignore_sigpipe()
     let exe: str = std.sys.Process.self_path() catch { _ => fail bfazai.Fail { msg: "can't find my own program file" } }
@@ -583,6 +614,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
             w.press(code, true)
         }
         for j in std.mem.take(mut w.jobs) { w.carry_out(j, exe) }
+        w.feed.plugins = w.pages.tab == bfazai.pages.PLUGINS
         for n in w.feed.pump(now) { w.fresh(n) }
         if w.pages.busy { w.worked_at = now }
         if w.clip.pump(now) {}

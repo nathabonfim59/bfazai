@@ -1,0 +1,208 @@
+namespace bfazai.pages
+
+const SAMPLE: str = r#"{"trouble":"","plugins":[
+{"id":"gallery","name":"Gallery","own":true,"enabled":true,"running":true,"look":"L1","version":"1.0.0","description":"Shows files full screen, so you can look through them and say what you think of each.","author":"","permissions":["Read files in ~/Pictures, ~/Documents","Show its own screens"],"folders":[],"takes_folders":false,
+ "settings":[
+  {"key":"folders","kind":"paths","label":"Folders to look in","hint":"Where it finds files by name","value":["~/Documents","~/Downloads","~/Pictures","~/Old"],"default":["~/Documents","~/Downloads","~/Pictures"],"access":"read","files":false,"missing":["~/Old"]},
+  {"key":"subfolders","kind":"slider","label":"Subfolders","hint":"How deep it looks","value":2,"default":2,"min":0,"max":5,"step":1,"unit":"deep"},
+  {"key":"opens","kind":"choice","label":"Opens with","value":"grid","default":"auto","step":1,"choices":[["auto","What fits"],["grid","All at once"],["one","One at a time"]]},
+  {"key":"names","kind":"toggle","label":"Show file names","value":true,"default":true,"step":1},
+  {"key":"most","kind":"number","label":"Most files","value":200,"default":200,"step":1},
+  {"key":"greeting","kind":"text","label":"Greeting","value":"","default":"","step":1}],
+ "secrets":[],"tools":["gallery_open"],"phrases":["open the gallery","next"],"problem":"","log":[]},
+{"id":"weather","name":"Weather","own":false,"enabled":false,"running":false,"look":"L2","version":"0.3.0","description":"Tells the weather.","author":"Ana","permissions":["Contact api.example.com","Read files in ~/Weather"],"folders":[{"path":"~/Weather","on":true,"write":true,"added":false},{"path":"~/Mine","on":true,"write":false,"added":true}],"takes_folders":true,"settings":[],"secrets":[{"name":"API_KEY","set":false}],"tools":[],"phrases":[],"problem":"","log":[]},
+{"id":"broken","name":"Broken","own":false,"enabled":true,"running":false,"look":"L3","version":"1.0.0","description":"","author":"","permissions":[],"folders":[],"takes_folders":false,"settings":[],"secrets":[],"tools":[],"phrases":[],"problem":"main.lua:3: attempt to call a nil value","log":[]}]}"#
+
+fn sampled() -> std.json.Value { std.json.Value.parse(SAMPLE.replace("\n", "")) ?? .Null }
+
+/// The page after the list arrived.
+fn page_of_plugins() -> Pages {
+    let p: Pages = Pages {}
+    assert p.go(PLUGINS) is .Plugins
+    assert p.next_order() is .Some(l) && l.contains("\"look\"")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    p
+}
+
+/// What the next line for the child says under `key` of its params.
+fn param(line: Option<str>, key: str) -> str {
+    let v: std.json.Value = std.json.Value.parse(line ?? "") ?? .Null
+    if key == "what" { return bfazai.plugin.text_of(v, "what") }
+    if v.get_view("params") is .Some(q) && q.get_view(key) is .Some(x) { x.encode() } else { "" }
+}
+
+fn at_field(plugin: u64, k: u64) -> u64 { PLUG + plugin * PER + k }
+
+test "turning a plugin on asks first, and the yes is to what was shown" {
+    let p: Pages = page_of_plugins()
+    assert press(mut p, .Plug(.Flip(1))) is .Nothing && !p.orders_wait()
+    drawn(mut p)
+    // The keyboard is on the way out.
+    assert p.focus == .Some(.Plug(.No(1))) && offers(p, .Plug(.Yes(1)))
+    assert press(mut p, .Plug(.No(1))) is .Nothing && !p.orders_wait()
+    let _ = press(mut p, .Plug(.Flip(1)))
+    assert press(mut p, .Plug(.Yes(1))) is .Plugins
+    assert p.plugs.all[1].on && !p.plugs.real[1].on
+    let line: Option<str> = p.next_order()
+    std.r#test.assert_eq("what", param(line, "what"), "enable")
+    std.r#test.assert_eq("look", param(line, "Look"), "\"L2\"")
+    // One at a time.
+    assert p.next_order() is .None
+    p.order_done("{\"error\":\"the plugin's files changed meanwhile; look at its permissions again\",\"list\":${sampled().encode()}}")
+    let s: Seen = p.plugs.seen_of("weather")
+    assert s.asks == .TurnOn && s.changed && !p.plugs.all[1].on
+}
+
+test "turning off never asks, and removing does" {
+    let p: Pages = page_of_plugins()
+    assert press(mut p, .Plug(.Flip(0))) is .Plugins
+    std.r#test.assert_eq("off", param(p.next_order(), "what"), "disable")
+    let q: Pages = page_of_plugins()
+    let _ = press(mut q, .Plug(.Open(2)))
+    assert press(mut q, .Plug(.Remove(2))) is .Nothing && !q.orders_wait()
+    assert press(mut q, .Plug(.Yes(2))) is .Plugins
+    std.r#test.assert_eq("remove", param(q.next_order(), "what"), "remove")
+    // What comes with bfazai stays.
+    let r: Pages = page_of_plugins()
+    let _ = press(mut r, .Plug(.Open(0)))
+    drawn(mut r)
+    assert !offers(r, .Plug(.Remove(0)))
+}
+
+test "of two quick changes of a list neither undoes the other" {
+    let p: Pages = page_of_plugins()
+    let f: u64 = at_field(0, 0)
+    p.add_path(f, "~/A")
+    p.add_path(f, "~/B")
+    std.r#test.assert_eq("shown at once", p.plugs.all[0].knobs[0].list, ["~/Documents", "~/Downloads", "~/Pictures", "~/Old", "~/A", "~/B"])
+    std.r#test.assert_eq("the first", param(p.next_order(), "Setting"), "[\"~/Documents\",\"~/Downloads\",\"~/Pictures\",\"~/Old\",\"~/A\"]")
+    // The first is refused: the second doesn't bring it back, and says nothing about it.
+    p.order_done("{\"error\":\"~/A is off limits\",\"list\":${sampled().encode()}}")
+    std.r#test.assert_eq("the second", param(p.next_order(), "Setting"), "[\"~/Documents\",\"~/Downloads\",\"~/Pictures\",\"~/Old\",\"~/B\"]")
+    std.r#test.assert_eq("why", p.plugs.fails.lookup("gallery/folders"), .Some("~/A is off limits"))
+}
+
+test "settings of every kind are changed on the page" {
+    let p: Pages = page_of_plugins()
+    let _ = press(mut p, .Plug(.Open(0)))
+    // A long page: whatever is out of sight is reached the same way.
+    assert p.act(.Set(at_field(0, 3), 1)) is .Plugins
+    std.r#test.assert_eq("switch", param(p.next_order(), "Setting"), "false")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    assert p.act(.Set(at_field(0, 2), 2)) is .Plugins
+    std.r#test.assert_eq("choice", param(p.next_order(), "Setting"), "\"one\"")
+    std.r#test.assert_eq("shown", p.plugs.all[0].knobs[2].value, "one")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    let _ = p.act(.Plug(.Reset(at_field(0, 2))))
+    std.r#test.assert_eq("default", param(p.next_order(), "Setting"), "null")
+    std.r#test.assert_eq("default shown", p.plugs.all[0].knobs[2].value, "auto")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    let _ = p.act(.Plug(.Type(at_field(0, 4))))
+    for k in [bfazai.typing.Key.EraseAll, .Text("1"), .Text("2"), .Text(","), .Text("5")] { let _ = p.key(k) }
+    assert p.key(.Enter) is .Plugins
+    std.r#test.assert_eq("decimal comma", param(p.next_order(), "Setting"), "12.5")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    let _ = p.act(.Plug(.Type(at_field(0, 4))))
+    let _ = p.key(.Text("x"))
+    let _ = p.key(.Enter)
+    assert p.next_order() is .None && p.plugs.fails.lookup("gallery/most") is .Some(_)
+}
+
+test "a slider is dragged, and moved with the arrows" {
+    let p: Pages = page_of_plugins()
+    let _ = press(mut p, .Plug(.Open(0)))
+    drawn(mut p)
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let track: bfazai.Rect = p.plugs.tracks[0].1
+    assert p.click(bfazai.Point { x: track.x + track.w, y: track.y }) is .Nothing
+    assert p.drag(t, bfazai.Point { x: track.x + track.w * 0.61, y: track.y + 200.0 })
+    // Not while it is held.
+    assert !p.orders_wait()
+    assert p.drop() is .Plugins
+    std.r#test.assert_eq("on a step", param(p.next_order(), "Setting"), "3")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    p.ring = true
+    p.focus = .Some(.Plug(.Slide(at_field(0, 1))))
+    assert p.key(.Left) is .Plugins
+    std.r#test.assert_eq("a step down", param(p.next_order(), "Setting"), "1")
+}
+
+test "a secret is never shown, and its line is not on the page" {
+    let p: Pages = page_of_plugins()
+    let _ = p.act(.Plug(.Type(at_field(1, SECRETS))))
+    for k in ["h", "u", "s", "h"] { let _ = p.key(.Text(k.clone())) }
+    std.r#test.assert_eq("dots", p.typed_shown(), "••••")
+    drawn(mut p)
+    for t in p.spoken(true).all { assert !t.more.contains("hush") && !t.name.contains("hush") }
+    assert p.key(.Enter) is .Plugins
+    std.r#test.assert_eq("value", param(p.next_order(), "Value"), "\"hush\"")
+    assert p.plugs.all[1].secrets[0].1
+}
+
+test "folders are switched off, and those the user added are taken back" {
+    let p: Pages = page_of_plugins()
+    let _ = p.act(.Plug(.Folder(1, 0)))
+    assert !p.plugs.all[1].folders[0].on
+    let line: Option<str> = p.next_order()
+    std.r#test.assert_eq("off", param(line, "On"), "false")
+    p.order_done("{\"error\":\"\",\"list\":${sampled().encode()}}")
+    let _ = p.act(.Plug(.Folder(1, 1)))
+    std.r#test.assert_eq("gone", p.plugs.all[1].folders.len(), 1)
+}
+
+test "without a file chooser the path is typed" {
+    let p: Pages = page_of_plugins()
+    assert p.act(.Plug(.Choose(at_field(0, 0)))) is .Choose { files, .. } && !files
+    // Not a second one.
+    assert p.act(.Plug(.Choose(at_field(1, ADD_FOLDER)))) is .Nothing
+    p.chosen_files("{\"error\":\"no such service\"}")
+    assert p.edit is .Some(_) && p.edit_of == at_field(0, 0)
+    for k in ["~", "/", "N"] { let _ = p.key(.Text(k.clone())) }
+    assert p.key(.Enter) is .Plugins
+    assert param(p.next_order(), "Setting").ends_with(",\"~/N\"]")
+    let q: Pages = page_of_plugins()
+    let _ = q.act(.Plug(.Choose(at_field(1, ADD_FOLDER))))
+    q.chosen_files("{\"paths\":[\"/home/ana/X\",\"/home/ana/Y\"]}")
+    std.r#test.assert_eq("both", q.plugs.all[1].folders.len(), 4)
+}
+
+test "every control of the page can be reached and has a name" {
+    let p: Pages = page_of_plugins()
+    for i in 0..3 { let _ = p.act(.Plug(.Open(i))) }
+    let _ = p.act(.Plug(.Flip(1)))
+    drawn(mut p)
+    let ids: Set<u64> = Set.new()
+    for s in p.stops { assert ids.insert(id_of(s.what)) }
+    for t in p.spoken(true).all { assert t.name != "" }
+    // Tab goes all the way round.
+    let met: Set<u64> = Set.new()
+    for _ in 0..p.stops.len() + 2 {
+        let _ = p.key(.Tab)
+        drawn(mut p)
+        if p.focus is .Some(f) { let _ = met.insert(id_of(f)) }
+    }
+    for a in [Plug.Open(0), .Flip(2), .Yes(1), .Remove(2), .Command, .Slide(at_field(0, 1))] { assert met.contains(id_of(.Plug(a))) }
+}
+
+test "the page of plugins is drawn" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let dir: str = std.sys.Env.var("BFAZAI_SHEETS") ?? ""
+        if dir != "" {
+            let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
+            for light in [false, true] {
+                let p: Pages = page_of_plugins()
+                p.light = light
+                let all: Vec<bfazai.paint.Canvas> = [p.draw(980.0, 760.0, 1.0, mut t, 0)]
+                let _ = p.act(.Plug(.Open(0)))
+                all.push(p.draw(980.0, 1000.0, 1.0, mut t, 0))
+                p.body_at = 700.0
+                let _ = p.act(.Plug(.Open(0)))
+                let _ = p.act(.Plug(.Open(1)))
+                let _ = p.act(.Plug(.Flip(1)))
+                all.push(p.draw(980.0, 1000.0, 1.0, mut t, 0))
+                for i in 0..all.len() { bfazai.paint.sheet("$dir/plugins-$i-${if light { "light" } else { "dark" }}.png", [all[i].clone()], 1, if i == 0 { 760 } else { 1000 })? }
+                bfazai.paint.sheet("$dir/plugins-small-${if light { "light" } else { "dark" }}.png", [p.draw(480.0, 500.0, 2.0, mut t, 0)], 1, 1000)?
+            }
+        }
+    }
+}

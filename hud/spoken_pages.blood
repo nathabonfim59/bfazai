@@ -39,12 +39,16 @@ fn id_of(d: Do) -> u64 {
             .Quiet => 225,
             .Try(k) => 230 + k,
         },
-        .Open(f) => 500 + f,
+        .Plug(a) => plug_id(a),
+        .Open(f) => if f < PLUG { 500 + f } else { 2_000_000_000_000 + f },
         .Pick(i) => 1000 + i,
-        .Set(f, i) => 100_000 + f * 10_000 + i,
+        .Set(f, i) => if f < PLUG { 100_000 + f * 10_000 + i } else { 3_000_000_000_000 + f * 10_000 + i },
         .More(i) => 1_000_000 + i,
     }
 }
+
+/// A field of those, or of a plugin.
+fn Pages.one_of(p: Pages, all: Vec<Field>, f: u64) -> Field { if f < all.len() { all[f].clone() } else { p.field(f) } }
 
 /// What something is called and what it is.
 fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
@@ -62,15 +66,15 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
             t.on = i == p.picked
         },
         .Set(f, i) => {
-            t.name = if all[f].flag { all[f].title.clone() } else { "${all[f].title}: ${all[f].options[i]}" }
-            t.kind = if all[f].flag { .Check } else { .Radio }
-            t.on = if all[f].flag { all[f].at == 0 } else { all[f].at == i }
-            t.more = all[f].hint.clone()
+            t.name = if p.one_of(all, f).flag { p.one_of(all, f).title.clone() } else { "${p.one_of(all, f).title}: ${p.one_of(all, f).options[i]}" }
+            t.kind = if p.one_of(all, f).flag { .Check } else { .Radio }
+            t.on = if p.one_of(all, f).flag { p.one_of(all, f).at == 0 } else { p.one_of(all, f).at == i }
+            t.more = p.one_of(all, f).hint.clone()
         },
         .Open(f) => {
             t.kind = .Choice
-            t.name = "${all[f].title}: ${value(all[f])}"
-            t.more = all[f].hint.clone()
+            t.name = "${p.one_of(all, f).title}: ${value(p.one_of(all, f))}"
+            t.more = p.one_of(all, f).hint.clone()
         },
         .Language => {
             t.name = "${all[LANGUAGE].title}: ${typed_value(all[LANGUAGE])}"
@@ -78,8 +82,8 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
         },
         .Still => {
             t.kind = .Entry
-            t.name = all[p.edit_of].title.clone()
-            t.more = p.edit.clone() ?? ""
+            t.name = p.one_of(all, p.edit_of).title.clone()
+            t.more = p.typed_shown()
             t.focus = p.edit is .Some(_)
         },
         .More(i) => {
@@ -101,6 +105,7 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
         .Binds => t.name = if p.copied == .Some(.Binds) { "Copied" } else { "Copy the shortcuts" },
         .Group => t.name = "Add me to the input group",
         .Voice(a) => t.name = p.voice_name(a),
+        .Plug(a) => p.plug_named(a, mut t),
         .Edit => t.name = "Type a name",
         .Shut => t.name = "Close",
     }
@@ -134,7 +139,7 @@ pub fn Pages.spoken(p: Pages, front: bool) -> bfazai.spoken.Scene {
         let t: bfazai.spoken.Thing = p.named(rows[i], all)
         t.id += 10_000_000
         t.kind = .Option
-        if rows[i] is .Set(f, k) { t.name = all[f].options[k].clone() } else if p.find != "" { t.name = "Use ${p.find}" }
+        if rows[i] is .Set(f, k) { t.name = p.one_of(all, f).options[k].clone() } else if p.find != "" { t.name = "Use ${p.find}" }
         t.at = p.menu_box
         t.focus = i == p.menu_on
         scene.all.push(t)

@@ -5,6 +5,9 @@ namespace bfazai.feed
 const EVERY: u64 = 400_000_000
 /// How long to leave a daemon alone that isn't there.
 const AWAY: u64 = 2_000_000_000
+/// How often to look at the plugins, and when to ask for the rest after that.
+const LIST_EVERY: u64 = 1_200_000_000
+const SOON: u64 = 100_000_000
 const MAX_ANSWER: u64 = 33554432
 
 pub struct Feed {
@@ -23,6 +26,10 @@ pub struct Feed {
     read_at: Map<str, i64>
     /// The daemon answers.
     pub up: bool = false
+    /// Somebody looks at the plugins, so their list is asked for too: when next, and how it was last.
+    pub plugins: bool = false
+    list_at: u64 = 0
+    list: str = ""
 }
 
 /// What is new.
@@ -33,6 +40,8 @@ pub enum Fresh {
     Gone
     History
     Settings
+    /// The list of plugins, when it changed.
+    Plugins(std.json.Value)
 }
 
 pub fn open(path: str) -> Feed needs { std.sys.Host } {
@@ -112,7 +121,14 @@ pub fn Feed.pump(mut f: Feed, now: u64) -> Vec<Fresh> needs { bfazai.sys.Sys, st
             f.up = f.fd >= 0
             if !f.up { f.next = now + AWAY }
         }
-        if f.fd >= 0 && !f.asked {
+        if !f.plugins { f.list = "" }
+        if f.fd >= 0 && !f.asked && f.plugins && now >= f.list_at {
+            f.asked = true
+            f.list_at = now + LIST_EVERY
+            f.next = now + SOON
+            f.io.put("{\"id\":2,\"method\":\"plugin.list\",\"params\":null}")
+            let _ = f.io.flush(f.fd)
+        } else if f.fd >= 0 && !f.asked {
             f.asked = true
             f.io.put("{\"id\":1,\"method\":\"ctl.conversation\",\"params\":{\"Known\":${std.json.encode(f.known)}}}")
             let _ = f.io.flush(f.fd)
@@ -125,6 +141,12 @@ pub fn Feed.pump(mut f: Feed, now: u64) -> Vec<Fresh> needs { bfazai.sys.Sys, st
 fn Feed.read(mut f: Feed, line: Vec<u8>) -> Option<Fresh> {
     let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return .None }
     let .Some(r) = v.get_view("result") else { return .None }
+    if r.get_view("plugins") is .Some(_) {
+        let now: str = std.text.from_utf8_lossy(line.view_of())
+        if now == f.list || !f.plugins { return .None }
+        f.list = now
+        return .Some(.Plugins(r.to_owned()))
+    }
     let .Some(c) = r.get_view("conversation") else { return .None }
     let .Some(k) = r.get_view("known") else { return .None }
     f.known = k.as_str() ?? ""

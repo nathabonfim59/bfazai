@@ -42,7 +42,7 @@ fn fitted(w: f64, h: f64, box_w: f64, box_h: f64, most: f64) -> (u64, u64) {
 
 /// What tells one version of a file from another, or "" when it isn't there.
 pub fn stamp_of(path: str) -> str needs { bfazai.sys.Sys } {
-    let i: bfazai.sys.Info = bfazai.sys.at_path(path) catch { _ => return "" }
+    let i: bfazai.sys.Info = bfazai.sys.at_path(path) catch { bfazai.sys.SysError { .. } => return "" }
     "${i.modified}.${i.nanos} ${i.size}"
 }
 
