@@ -116,6 +116,13 @@ pub struct Job {
     /// The browser command under way.
     command: str = ""
     timed_out: bool = false
+    /// For a shell command: its keeper, the mark it is known by, what ended with it and what didn't,
+    /// and since when its time stands still (0: it runs).
+    kept: Option<bfazai.keeper.Kept> = .None
+    mark: str = ""
+    ended: Vec<str> = []
+    stays: Vec<str> = []
+    held: u64 = 0
 }
 
 pub struct Tools {
@@ -133,6 +140,10 @@ pub struct Tools {
     pub browser: bfazai.browser.Bridge = bfazai.browser.Bridge {}
     /// Openers left running; they only have to be reaped.
     left: Vec<bfazai.sys.Child> = []
+    /// Commands that were stopped and are still ending.
+    ending: Vec<Leaving> = []
+    /// How a command's keeper is started; only tests change it.
+    pub keeper: bfazai.keeper.Starter = .Bfazai
 }
 
 pub fn open() -> Tools needs { std.sys.Env } {

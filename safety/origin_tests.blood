@@ -19,7 +19,7 @@ struct Door {
 }
 
 fn door(dir: str) -> Door needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
-    let exe: str = std.sys.Process.self_path() catch { _ => "" }
+    let exe: str = std.sys.Process.self_path() ?? ""
     let args: Vec<str> = std.os.args()
     Door { listener: bfazai.sys.unix_listen("$dir/s")?, client: "$CLIENT=$dir/s $exe ${if args.is_empty() { "0" } else { args[0].clone() }}" }
 }
@@ -127,4 +127,11 @@ test "who can't be told is a command's while one runs, and who is gone always" {
         assert next(d, Commands {}) == "a command"
         bfazai.sys.close(d.listener)
     }
+}
+
+test "a command is refused what counts as the user's word, and nothing that only stops or reads" {
+    for m in ["ctl.talk", "ctl.ask", "ctl.type", "ctl.resume", "ctl.new", "ctl.approve", "ctl.deny", "tools.list", "tools.call", "tools.cancel", "browser.attach", "browser.poll", "browser.reply"] { assert refusal(m).is_some() }
+    // Yolo and settings ask where they are changed.
+    for m in ["ctl.cancel", "ctl.show", "ctl.status", "ctl.yolo", "ctl.settings"] { assert refusal(m) is .None }
+    assert refusal("ctl.approve") == .Some("only you can do this: a command that bfazai runs can't answer for you")
 }

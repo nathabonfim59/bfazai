@@ -50,6 +50,7 @@ struct Waiting {
     shown: Option<bfazai.Approval> = .None
 }
 
+@derive(Copy)
 struct Verdict {
     ticket: u64
     said: Said

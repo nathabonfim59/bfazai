@@ -1,0 +1,25 @@
+/// The commands of the brain's own calls, kept in `Brain.commands` from start to end.
+namespace bfazai.brain
+
+/// Takes the running call further.
+fn Brain.advance(mut b: Brain, now: u64) -> Option<bfazai.tools.Reply> needs { bfazai.sys.Sys, std.sys.Host } {
+    let mark: str = b.calls[0].job[0].command_mark()
+    b.calls[0].job[0].hold(b.asking_for(mark), now)
+    let r: Option<bfazai.tools.Reply> = b.tools.advance(mut b.hud, mut b.calls[0].job[0], now)
+    let pid: i32 = b.calls[0].job[0].command_pid()
+    if mark == "" && pid > 0 {
+        mark = b.calls[0].job[0].command_mark()
+        b.commands.begin(mark, "A command")
+        b.commands.started(mark, pid)
+    }
+    if r is .Some(_) { b.commands.forget(mark) }
+    r
+}
+
+/// Follows stopped commands to their end; until then they are still known.
+fn Brain.tend(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    for g in b.tools.ended(now) {
+        b.commands.forget(g.mark)
+        if g.trouble != "" { b.notice(g.trouble) }
+    }
+}

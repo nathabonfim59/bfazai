@@ -1,5 +1,22 @@
 namespace bfazai.keeper
 
+/// For a test, which begins with `if stood_in() { return }`: it is started again as the keeper.
+pub fn pretend() -> Starter needs { std.sys.Env } {
+    let args: Vec<str> = std.os.args()
+    .Test(if args.is_empty() { "0" } else { args[0].clone() })
+}
+
+/// Whether this process was started by `pretend`; then it has done a keeper's work.
+pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let name: str = bfazai.sys.own_name()
+    if !name.starts_with("$NAME [") { return false }
+    let args: Vec<str> = []
+    let all: std.json.Value = std.json.Value.parse(name[NAME.len() + 1..name.len()]) catch { std.json.Bad { .. } => std.json.Value.Null }
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) { args.push(x.as_str() ?? "") } }
+    keep(args)
+    true
+}
+
 /// Starts `script` below a keeper.
 fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
     start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", script.clone()], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=m1"], cwd: "/" })?
@@ -31,8 +48,8 @@ fn report(s: State) -> Report {
 }
 
 fn alive(pid: str) -> bool needs { bfazai.sys.Sys } {
-    let n: u64 = std.num.parse_u64(pid.trim()) catch { _ => return false }
-    bfazai.sys.look(n.to_i32()) is .Found(p) && !p.exiting
+    let n: u64 = std.num.parse_u64(pid.trim()) ?? 0
+    n > 0 && bfazai.sys.look(n.to_i32()) is .Found(p) && !p.exiting
 }
 
 /// Starts a process every way that gets away from a group, a parent or the environment. Each prints

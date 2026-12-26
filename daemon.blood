@@ -21,6 +21,7 @@ fn text(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x
 fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> needs { bfazai.sys.Sys, std.sys.Host } {
     let error: str = ""
     let result: str = ""
+    if r.from.ours && bfazai.origin.refusal(r.method) is .Some(why) { return .Some(Asked { error: why.clone() }) }
     match r.method {
         "ctl.talk" => error = talk(mut b, text(r.params, "Action")),
         "ctl.ask" => {
@@ -34,11 +35,23 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
         "ctl.approve" => if !b.decide(true) { error = "nothing is waiting for approval" },
         "ctl.deny" => if !b.decide(false) { error = "nothing is waiting for approval" },
         "ctl.show" => if text(r.params, "What") == "hud" { b.hud.reveal(std.sys.Clock.now()) } else { error = "show: unknown window ${bfazai.quote(text(r.params, "What"))}; use hud or window" },
-        "ctl.yolo" => match try { yolo(mut b, text(r.params, "Mode"))? } {
+        "ctl.yolo" => if r.from.ours && turns_on(b, text(r.params, "Mode")) {
+            b.want_yolo(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.from)
+            return .None
+        } else { match try { yolo(mut b, text(r.params, "Mode"))? } {
             .Ok(s) => result = "{\"approvals\":\"$s\"}",
             .Err(e) => error = e.msg.clone(),
+        } },
+        "ctl.settings" => {
+            let new: Result<bfazai.config.Settings, bfazai.Fail> = try bfazai.config.parse(text(r.params, "Settings"))
+            match new {
+                .Ok(s) => {
+                    if r.from.ours && b.want_settings(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.from, s) { return .None }
+                    error = try { b.set_settings(s)?; "" } catch { bfazai.Fail { msg } => msg }
+                },
+                .Err(e) => error = e.msg.clone(),
+            }
         },
-        "ctl.settings" => error = try { b.set_settings(bfazai.config.parse(text(r.params, "Settings"))?)?; "" } catch { bfazai.Fail { msg } => msg },
         "ctl.status" => result = b.status(),
         "tools.list" => result = b.tool_list(),
         "tools.call" => {
@@ -76,6 +89,8 @@ fn talk(mut b: bfazai.brain.Brain, action: str) -> str needs { bfazai.sys.Sys, s
     ""
 }
 
+fn turns_on(b: bfazai.brain.Brain, mode: str) -> bool { b.settings.approvals != .Yolo && (mode == "on" || mode == "toggle") }
+
 fn yolo(mut b: bfazai.brain.Brain, mode: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let on: bool = match mode {
         "on" => true,
@@ -83,7 +98,8 @@ fn yolo(mut b: bfazai.brain.Brain, mode: str) -> str needs { bfazai.sys.Sys, std
         "toggle" => b.settings.approvals != .Yolo,
         _ => fail bad("ctl.yolo: mode must be on, off or toggle, not ${bfazai.quote(mode)}"),
     }
-    b.set_approvals(if on { .Yolo } else { .Consequential })?
+    // Off never means fewer questions than before.
+    b.set_approvals(if on { .Yolo } else if b.settings.approvals == .Everything { .Everything } else { .Consequential })?
     b.settings.approvals.name()
 }
 
@@ -121,7 +137,15 @@ fn pause_for(due: u64, now: u64) -> i32 {
 /// Runs until SIGINT or SIGTERM.
 pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail bad("WAYLAND_DISPLAY is not set; bfazai runs inside a Wayland session") }
-    let settings: bfazai.config.Settings = bfazai.config.load()?
+    let found: bfazai.config.Settings = bfazai.config.load()?
+    let judged: bfazai.config.Judged = bfazai.config.guard(found) catch {
+        bfazai.Fail { msg } => {
+            // Only the copy of settings that weaken nothing failed.
+            std.sys.Stdio.eprintln("bfazai: $msg")
+            bfazai.config.Judged { use: found.clone(), weaker: [] }
+        }
+    }
+    let settings: bfazai.config.Settings = judged.use.clone()
     let exe: str = std.sys.Process.self_path() catch { _ => fail bad("can't find my own program file") }
     bfazai.sys.ignore_sigpipe()
     let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => fail bad("can't watch for signals") }
@@ -143,6 +167,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         b.trace = trace >= 0
     }
     b.check_desktop()
+    if !judged.weaker.is_empty() { b.found_outside(found, judged.weaker) }
     let icons: Vec<bfazai.tray.Tray> = []
     if !o.headless && bfazai.tray.open(b.state(), b.settings.approvals == .Yolo) is .Some(t) { icons.push(move t) }
     let windows: Vec<bfazai.sys.Child> = []
@@ -183,7 +208,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
 
 fn serve(mut b: bfazai.brain.Brain, mut server: bfazai.ipc.Server, trace: i32) needs { bfazai.sys.Sys, std.sys.Host } {
     let gone: Vec<u64> = []
-    for r in server.pump(mut gone) {
+    for r in server.pump(b.commands, mut gone) {
         if handle(mut b, r) is .Some(a) { server.reply(r.conn, r.id, a.result, a.error) }
     }
     for c in gone { b.hung_up(c) }

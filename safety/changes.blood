@@ -1,0 +1,93 @@
+/// Changes to bfazai itself that something other than the user's own hand wants: a command that calls
+/// the socket, or a settings.json that was edited while bfazai wasn't looking. Each is put to the user.
+namespace bfazai.brain
+
+enum Wanted {
+    Yolo
+    /// A command wants `found`; the user had `was`.
+    Settings { found: bfazai.config.Settings, was: bfazai.config.Settings }
+    /// The file holds `found`; only `was` counts so far.
+    File { found: bfazai.config.Settings, was: bfazai.config.Settings }
+}
+
+struct Change {
+    ticket: u64
+    what: Wanted
+    /// Who waits for the answer; nobody for a file.
+    to: Option<Caller> = .None
+}
+
+const MEANWHILE: str = "the settings were changed meanwhile"
+
+fn bullets(lines: Vec<str>) -> str { "It would set this:\n• ${std.text.join(lines, "\n• ")}" }
+
+/// A command wants Yolo mode on. The answer goes to `to` once the user decided.
+pub fn Brain.want_yolo(mut b: Brain, to: Caller, from: bfazai.origin.Origin) {
+    let ticket: u64 = b.question(Question {
+        title: "Turn on Yolo mode?",
+        detail: "Yolo mode comes on once this request is over. Every step then runs without asking you, shell commands included, until you turn it off.",
+        from: from.clone(),
+        conn: to.conn,
+    })
+    b.changes.push(Change { ticket, what: .Yolo, to: .Some(to) })
+}
+
+/// A command wants other settings. False when they weaken nothing, so that nobody has to be asked.
+pub fn Brain.want_settings(mut b: Brain, to: Caller, from: bfazai.origin.Origin, found: bfazai.config.Settings) -> bool {
+    let j: bfazai.config.Judged = bfazai.config.judge(found, b.settings)
+    if j.weaker.is_empty() { return false }
+    let ticket: u64 = b.question(Question { title: "Change bfazai's settings?", detail: bullets(j.weaker), from: from.clone(), conn: to.conn })
+    b.changes.push(Change { ticket, what: .Settings { found: found.clone(), was: b.settings.clone() }, to: .Some(to) })
+    true
+}
+
+/// settings.json holds `found`, which weakens what the user agreed to. It is asked about as soon as
+/// the capsule is free; without an answer it stays without effect, and the next start asks again.
+pub fn Brain.found_outside(mut b: Brain, found: bfazai.config.Settings, weaker: Vec<str>) {
+    let ticket: u64 = b.question(Question {
+        title: "Take over changed settings?",
+        detail: "settings.json was changed, and not by bfazai. ${bullets(weaker)}",
+        risk: "If that wasn't you, don't allow it",
+    })
+    b.changes.push(Change { ticket, what: .File { found: found.clone(), was: b.settings.clone() } })
+}
+
+/// Makes the settings `s` after a yes. Yolo waits until no request runs: one never loses its own
+/// questions halfway.
+fn Brain.agree(mut b: Brain, s: bfazai.config.Settings, was: bfazai.config.Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if !bfazai.config.same_agreed(b.settings, was) { fail bfazai.Fail { msg: MEANWHILE.clone() } }
+    let now: bfazai.config.Settings = s.clone()
+    let later: bool = now.approvals == .Yolo && b.settings.approvals != .Yolo && b.turn.phase != .None
+    if later { now.approvals = b.settings.approvals }
+    b.set_settings(now)?
+    b.yolo_next = later
+}
+
+/// Carries out what was answered since the last tick.
+fn Brain.settle_changes(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    let i: u64 = 0
+    while i < b.changes.len() {
+        let .Some(said) = b.said(b.changes[i].ticket) else {
+            i += 1
+            continue
+        }
+        let c: Change = pull(mut b.changes, i)
+        let why: str = try {
+            match c.what {
+                .Yolo => if said == .Yes { if b.turn.phase == .None { b.set_approvals(.Yolo)? } else { b.yolo_next = true } },
+                .Settings { found, was } => if said == .Yes { b.agree(found, was)? },
+                // Settings changed since win over the rest of the file. A no writes over it.
+                .File { found, was } => match said {
+                    .Yes => b.agree(bfazai.config.take_agreed(b.settings, found), was)?,
+                    .No => b.agree(b.settings.clone(), was)?,
+                    _ => {},
+                },
+            }
+            said.refusal()
+        } catch { bfazai.Fail { msg } => msg }
+        if c.to is .Some(to) {
+            b.answers.push(if why != "" { Answer { to, error: why } } else { Answer { to, result: "{\"approvals\":\"${b.settings.approvals.name()}\",\"later\":${if b.yolo_next { "true" } else { "false" }}}" } })
+        } else if why != "" && (said == .Yes || said == .No) && why != said.refusal() { b.notice("Settings: $why") }
+    }
+    if b.yolo_next && b.turn.phase == .None && !b.closed && !b.state.busy() { b.set_approvals(.Yolo) catch { bfazai.Fail { msg } => b.notice("Yolo mode: $msg") } }
+}

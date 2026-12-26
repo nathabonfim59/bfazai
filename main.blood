@@ -52,6 +52,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         },
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
+        "bfazai-keeper" => bfazai.keeper.keep(rest),
         "doctor" => {
             let n: u64 = bfazai.doctor.run()?
             if n > 0 { fail Fail { msg: if n == 1 { "1 setup problem to fix" } else { "$n setup problems to fix" } } }
@@ -110,7 +111,9 @@ fn ctl(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail, std.
     if !["talk", "type", "ask", "show", "yolo", "cancel", "resume", "new", "approve", "deny", "status"].any({ k => k == what }) {
         fail Fail { msg: "unknown ctl command ${quote(what)}\n\n$USAGE" }
     }
-    let got: std.json.Value = bfazai.ipc.call("ctl.$what", params, 5000)?
+    // A command that wants Yolo mode waits for the user's answer.
+    let got: std.json.Value = bfazai.ipc.call("ctl.$what", params, if what == "yolo" { 130000 } else { 5000 })?
     if what == "status" { std.sys.Stdio.write_out("${bfazai.visible.json(std.json.encode(got))}\n")? }
     if what == "yolo" && got.get_view("approvals") is .Some(a) { std.sys.Stdio.write_out("approvals: ${a.as_str() ?? ""}\n")? }
+    if what == "yolo" && got.get_view("later") is .Some(l) && l.as_bool() == .Some(true) { std.sys.Stdio.write_out("Yolo mode comes on when this request is over\n")? }
 }

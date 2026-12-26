@@ -1,0 +1,116 @@
+/// Running a shell command below a keeper, so that nothing it starts outlives it.
+namespace bfazai.tools
+
+/// A command the request is done with, whose programs are still ending.
+struct Leaving {
+    kept: bfazai.keeper.Kept
+    mark: str
+}
+
+/// How the end of a stopped command went: `trouble` is for the user, or "".
+pub struct Gone {
+    pub mark: str
+    pub trouble: str
+}
+
+const LOST: str = "the process that watches over the command ended too early, so what it started may still be running"
+
+/// The mark a running command is known by, or "".
+pub fn Job.command_mark(j: Job) -> str { j.mark.clone() }
+
+/// The process everything the command starts is below, 0 when there is none.
+pub fn Job.command_pid(j: Job) -> i32 { if j.kept is .Some(k) { k.child.pid } else { 0 } }
+
+/// Stops or starts the command's time limit, for as long as the user is asked something for it.
+pub fn Job.hold(mut j: Job, on: bool, now: u64) {
+    if on == (j.held != 0) { return }
+    if !on && j.until != 0 { j.until += now - j.held }
+    j.held = if on { now } else { 0 }
+}
+
+fn shell(mut t: Tools, mut j: Job, now: u64) -> Option<Reply> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let .Run { name, argv, secs, .. } = j.work else { return .None }
+    if !j.started {
+        j.started = true
+        let raw: Vec<u8> = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail bfazai.Fail { msg: "tools: $name: no random numbers" } }
+        j.mark = std.enc.hex_str(raw)
+        let env: Vec<str> = clean_env()
+        env.push("${bfazai.origin.MARK}=${j.mark}")
+        let cwd: str = home()?
+        j.kept = .Some(bfazai.keeper.start(t.keeper, bfazai.sys.Spawn { argv: argv.clone(), env, cwd }) catch { e => fail bfazai.Fail { msg: "tools: $name: ${e.text()}" } })
+        j.until = now + secs * 1000 * bfazai.MS
+    }
+    let k: bfazai.keeper.Kept = std.mem.take(mut j.kept) ?? return .None
+    let quiet: bool = drain(k.child.stdout, mut j.out, mut j.out_dropped, CLIPBOARD_MAX)
+    quiet = drain(k.child.stderr, mut j.err, mut j.err_dropped, CLIPBOARD_MAX) && quiet
+    if j.exit == .Running {
+        if j.held == 0 && !j.timed_out && now >= j.until {
+            j.timed_out = true
+            k.stop(now)
+        }
+        match k.look(now) {
+            .Running => {},
+            .Lost => {
+                t.let_go(mut k)
+                fail bfazai.Fail { msg: "tools: $name: $LOST" }
+            },
+            .Over(r) => {
+                if r.error != "" || (r.stopped && !j.timed_out) {
+                    t.let_go(mut k)
+                    fail bfazai.Fail { msg: "tools: $name: ${if r.error != "" { r.error.clone() } else { "the command was stopped from outside bfazai" }}" }
+                }
+                j.exit = if r.code >= 0 { .Code(r.code) } else { .Signal(0) }
+                j.ended = r.ended.clone()
+                j.stays = r.left.clone()
+                j.until = now + 1000 * bfazai.MS
+            },
+        }
+    }
+    if j.exit == .Running || (!quiet && now < j.until) {
+        j.kept = .Some(k)
+        j.due = now + 10 * bfazai.MS
+        return .None
+    }
+    t.let_go(mut k)
+    .Some(command_reply(j, secs, !quiet))
+}
+
+/// Leaves a keeper that has reported only to be reaped.
+fn Tools.let_go(mut t: Tools, mut k: bfazai.keeper.Kept) needs { bfazai.sys.Sys } {
+    k.child.close_pipes()
+    t.left.push(k.child)
+}
+
+/// Stops a command behind the request, which needn't wait for it.
+fn Tools.stop_command(mut t: Tools, mut j: Job) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if std.mem.take(mut j.kept) is .Some(taken) {
+        let k = taken
+        k.stop(std.sys.Clock.now())
+        k.child.close_pipes()
+        t.ending.push(Leaving { kept: k, mark: j.mark.clone() })
+    }
+}
+
+pub fn Tools.watch_ending(t: Tools, mut fds: Vec<bfazai.sys.PollFd>) { for l in t.ending { fds.push(bfazai.sys.PollFd { fd: l.kept.ready_fd(), events: bfazai.sys.POLLIN, revents: 0 }) } }
+
+/// The stopped commands that have ended since the last call.
+pub fn Tools.ended(mut t: Tools, now: u64) -> Vec<Gone> needs { bfazai.sys.Sys } {
+    let out: Vec<Gone> = []
+    let still: Vec<Leaving> = []
+    let all: Vec<Leaving> = std.mem.take(mut t.ending)
+    while !all.is_empty() {
+        let l: Leaving = all.pop() catch { NotFound { .. } => break }
+        let trouble: str = match l.kept.look(now) {
+            .Running => {
+                still.push(l)
+                continue
+            },
+            .Lost => "bfazai couldn't stop a command it started; it may still be running.",
+            .Over(r) => if r.left.is_empty() { "" } else { "bfazai couldn't stop all of a command it started; this still runs: ${std.text.join(r.left, ", ")}." },
+        }
+        t.left.push(l.kept.child)
+        out.push(Gone { mark: l.mark.clone(), trouble })
+    }
+    t.ending = still
+    out
+}
