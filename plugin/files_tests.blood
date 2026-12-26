@@ -33,7 +33,7 @@ test "a plugin reaches its data and what it was given, nothing else" {
         let dir: str = t.path()
         defer std.r#test.TempDir.close_quiet(move t)
         let a: Reach = home(dir)?
-        a.now = Access { grants: [Grant { path: "$dir/Pics" }, Grant { path: "$dir/Notes", write: true }, Grant { path: "$dir/bin", write: true }, Grant { path: "$dir/own", write: true }] }
+        a.now = Access { grants: [Grant { path: "$dir/Pics", real: "$dir/Pics" }, Grant { path: "$dir/Notes", real: "$dir/Notes", write: true }, Grant { path: "$dir/bin", real: "$dir/bin", write: true }, Grant { path: "$dir/own", real: "$dir/own", write: true }] }
         std.test.assert_eq("a picture", read(mut a, "~/Pics/a.png"), "Pics/a.png")
         std.test.assert_eq("through ..", read(mut a, "~/Pics/../.ssh/id"), "denied")
         std.test.assert_eq("missing", read(mut a, "~/Pics/none"), "missing")
@@ -76,7 +76,7 @@ test "what the user switched off stays off, by any way in" {
         let dir: str = t.path()
         defer std.r#test.TempDir.close_quiet(move t)
         let a: Reach = home(dir)?
-        a.now = Access { grants: [Grant { path: "$dir/Pics", write: true }], off: ["$dir/Pics/private"] }
+        a.now = Access { grants: [Grant { path: "$dir/Pics", real: "$dir/Pics", write: true }], off: ["$dir/Pics/private"] }
         link("private", "$dir/Pics/alias")?
         for p in ["private/p.png", "alias/p.png", "trips/../private/p.png"] { std.test.assert_eq(p, read(mut a, "~/Pics/$p"), "denied") }
         std.test.assert_eq("a new one", write(mut a, "~/Pics/alias/new"), "denied")
@@ -110,7 +110,7 @@ test "one file given is that file alone, and a test stays in its home" {
         std.sys.Fs.remove("$dir/Pics/a.png")?
         link("trips/t.png", "$dir/Pics/a.png")?
         std.test.assert_eq("a link now", read(mut a, "~/Pics/a.png"), "denied")
-        a.now = Access { grants: [Grant { path: "$dir/Notes" }] }
+        a.now = Access { grants: [Grant { path: "$dir/Notes", real: "$dir/Notes" }] }
         a.only = "$dir/Pics"
         std.test.assert_eq("outside the test", read(mut a, "~/Notes/n.md"), "denied")
     }
@@ -128,7 +128,7 @@ test "the user is only asked about folders a plugin can have" {
             .Ok(_) => std.test.assert_eq(bad, "allowed", "denied"),
             .Err(e) => if e.why != .Denied { std.test.assert_eq(bad, e.msg, "denied") },
         } }
-        assert check_user_path(dir, private, "$dir/Pics/")? == UserFolder { path: "$dir/Pics", real: "$dir/Pics" }
+        assert check_user_path(dir, private, "$dir/Pics/")? == UserFolder { path: "$dir/Pics", real: "$dir/Pics", id: place_id("$dir/Pics", false) }
         assert (try check_user_path(dir, private, "$dir/Pics", true)) is .Err(_)
         assert check_user_path(dir, private, "$dir/Pics/a.png", true)?.path == "$dir/Pics/a.png"
     }
@@ -156,4 +156,52 @@ test "text for people hides nothing" {
     assert clean_block("  a\r\n\tb ", 10) == "a\n\tb"
     assert cut_bytes(std.text.repeat("é", 100), 100).starts_with("éé")
     assert low("ÁBÇ") == "ábç"
+}
+
+test "a yes is for the folder, not for its name" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("reach")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a: Reach = home(dir)?
+        a.now = Access { grants: [Grant { path: "$dir/Notes" }] }
+        std.test.assert_eq("never agreed to", read(mut a, "~/Notes/n.md"), "denied")
+        let id: str = place_id("$dir/Notes", false)
+        assert id != "" && id == place_id("$dir/Notes/n.md", true) && id != place_id("$dir/Pics", false)
+        a.now = Access { grants: [Grant { path: "$dir/Notes", real: "$dir/Notes", id }, Grant { path: "$dir/New/it", real: "$dir/New/it", write: true }] }
+        std.test.assert_eq("agreed to", read(mut a, "~/Notes/n.md"), "Notes/n.md")
+        std.sys.Fs.remove_tree("$dir/Notes")?
+        std.sys.Fs.make_dir_all("$dir/Notes")?
+        std.sys.write_text("$dir/Notes/n.md", "another")?
+        std.test.assert_eq("another one in its place", read(mut a, "~/Notes/n.md"), "denied")
+        // One that wasn't there at the yes is from then on the one that was made.
+        std.test.assert_eq("made", write(mut a, "~/New/it/a"), "ok")
+        assert a.made.len() == 1 && a.made[0].1 == place_id("$dir/New/it", false)
+        std.sys.Fs.remove_tree("$dir/New/it")?
+        std.sys.Fs.make_dir_all("$dir/New/it")?
+        std.test.assert_eq("swapped after", write(mut a, "~/New/it/a"), "denied")
+    }
+}
+
+test "keys, browsers and what starts by itself are never given" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("reach")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a: Reach = home(dir)?
+        for d in [".config/google-chrome/Default", ".config/tool", ".local/share/applications"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+        link("$dir/.config/google-chrome", "$dir/Pics/web")?
+        let keys: Vec<Chain> = key_spots(dir, [])
+        for bad in [".config/google-chrome", ".config/google-chrome/Default", ".config", "Pics/web", ".ssh"] { assert (try find_place(dir, [], ["$dir/own"], "$dir/$bad", false, keys)) is .Err(_) }
+        let p: Place = find_place(dir, [], ["$dir/own"], "$dir/.config/tool", false, keys)?
+        assert p.settings && p.real == "$dir/.config/tool"
+        assert !find_place(dir, [], ["$dir/own"], "$dir/Pics", false, keys)?.settings
+        a.now = Access { grants: [Grant { path: "$dir/Notes", real: "$dir/Notes", write: true }, Grant { path: "$dir/.local/share/applications", real: "$dir/.local/share/applications", write: true }] }
+        std.test.assert_eq("a launcher", write(mut a, "~/Notes/x.desktop"), "denied")
+        std.test.assert_eq("a unit", write(mut a, "~/Notes/.config/systemd/user/x"), "denied")
+        std.test.assert_eq("applications", write(mut a, "~/.local/share/applications/x"), "denied")
+        std.test.assert_eq("a note", write(mut a, "~/Notes/x"), "ok")
+        for bad in ["~/.ssh", "~/.config", "~/.mozilla/x", "/home/me/.config/gh", "C:\\Users\\me\\AppData\\Local\\Google\\Chrome"] { if folder_problem(bad) == "" { std.test.assert_eq(bad, "allowed", "refused") } }
+        assert folder_problem("~/.config/tool") == "" && folder_problem("~/Pictures") == ""
+    }
 }

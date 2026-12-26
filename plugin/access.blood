@@ -22,6 +22,8 @@ pub struct UserFolder {
     pub path: str
     /// Where that led when the user agreed; if it changes, it no longer counts.
     pub real: str
+    /// The folder itself, "" on disks that number their files anew each time: see `place_id`.
+    pub id: str = ""
     pub write: bool = false
 }
 
@@ -32,6 +34,7 @@ pub struct Entry {
     pub path: str
     /// "" gives no access.
     pub real: str = ""
+    pub id: str = ""
     pub access: str
     pub file: bool = false
     /// It stayed from the default: agreed to as a permission.
@@ -43,6 +46,8 @@ pub struct Choices {
     pub folders: Vec<UserFolder> = []
     /// Folders switched off, as full paths.
     pub off: Vec<str> = []
+    /// Where the plugin's own folders led at the yes.
+    pub places: Vec<Place> = []
     /// Key and saved JSON.
     pub settings: Vec<(str, std.json.Value)> = []
 }
@@ -59,10 +64,13 @@ pub struct Grant {
     pub file: bool = false
     /// The plugin's own folder: nothing limits it.
     pub own: bool = false
-    /// What the user named: it counts only while it leads to `real`, and also inside a folder that is
-    /// switched off.
+    /// What the user named: it counts also inside a folder that is switched off. Otherwise it is from
+    /// plugin.json.
     pub user: bool = false
+    /// It counts only while it leads to `real`, which is that folder: see `Place` and `UserFolder`.
     pub real: str = ""
+    pub id: str = ""
+    pub settings: bool = false
 }
 
 pub struct Access {
@@ -92,7 +100,7 @@ pub fn Setting.entries(s: Setting, home: str, saved: Option<std.json.Value>) -> 
     if saved is .Some(v) && v is .List { items } && items.len() <= PATHS_MOST {
         let out: Vec<Entry> = []
         for i in 0..items.len() {
-            let e: Entry = Entry { path: text_of(items[i], "path"), real: text_of(items[i], "real"), access: text_of(items[i], "access"), file: flag_of(items[i], "file"), fallback: flag_of(items[i], "default") }
+            let e: Entry = Entry { path: text_of(items[i], "path"), real: text_of(items[i], "real"), id: text_of(items[i], "id"), access: text_of(items[i], "access"), file: flag_of(items[i], "file"), fallback: flag_of(items[i], "default") }
             if expand_home(home, e.path) is .None || !plain(e.path) || !has(["none", "read", "write"], e.access) { return s.entries(home, .None) }
             out.push(e)
         }
@@ -105,7 +113,7 @@ pub fn Setting.entries(s: Setting, home: str, saved: Option<std.json.Value>) -> 
 
 pub fn entries_json(list: Vec<Entry>) -> str {
     let out: Vec<str> = []
-    for e in list { out.push("{\"path\":${std.json.encode(e.path)},\"real\":${std.json.encode(e.real)},\"access\":\"${e.access}\",\"file\":${e.file},\"default\":${e.fallback}}") }
+    for e in list { out.push("{\"path\":${std.json.encode(e.path)},\"real\":${std.json.encode(e.real)},\"id\":\"${e.id}\",\"access\":\"${e.access}\",\"file\":${e.file},\"default\":${e.fallback}}") }
     "[${std.text.join(out, ",")}]"
 }
 
@@ -128,18 +136,24 @@ pub fn needs_more(m: Manifest, home: str, you: Choices) -> bool {
 /// never gives more than the user agreed to for it.
 pub fn access_of(m: Manifest, home: str, you: Choices, asked: bool = false) -> Access {
     let a: Access = Access { off: you.off.clone() }
-    for p in m.permissions.read { if expand_home(home, p) is .Some(full) { a.grants.push(Grant { path: full.clone(), shown: tilde(home, full) }) } }
-    for p in m.permissions.write { if expand_home(home, p) is .Some(full) { a.grants.push(Grant { path: full.clone(), shown: tilde(home, full), write: true }) } }
+    for l in [(m.permissions.read.clone(), false), (m.permissions.write.clone(), true)] {
+        for p in l.0 {
+            let full: str = expand_home(home, p) ?? continue
+            let at: Place = you.place(full)
+            a.grants.push(Grant { path: full.clone(), shown: tilde(home, full), write: l.1, real: at.real, id: at.id, settings: at.settings })
+        }
+    }
     for s in m.settings {
         if s.kind != .Paths { continue }
         for e in s.entries(home, you.saved(s.key)) {
             let access: str = if !asked && rank(s.access) > rank(e.access) { e.access.clone() } else { s.access.clone() }
             if access == "none" { continue }
             let full: str = expand_home(home, e.path) ?? continue
-            a.grants.push(Grant { path: full.clone(), shown: tilde(home, full), from: .Setting, write: access == "write", file: s.files || !asked && e.file, user: !e.fallback, real: e.real.clone() })
+            let at: Place = if e.fallback { you.place(full) } else { Place { path: "", real: e.real.clone(), id: e.id.clone() } }
+            a.grants.push(Grant { path: full.clone(), shown: tilde(home, full), from: .Setting, write: access == "write", file: s.files || !asked && e.file, user: !e.fallback, real: at.real, id: at.id, settings: at.settings })
         }
     }
-    for f in you.folders { a.grants.push(Grant { path: f.path.clone(), shown: tilde(home, f.path), from: .User, write: f.write, user: true, real: f.real.clone() }) }
+    for f in you.folders { a.grants.push(Grant { path: f.path.clone(), shown: tilde(home, f.path), from: .User, write: f.write, user: true, real: f.real.clone(), id: f.id.clone() }) }
     a
 }
 
@@ -179,25 +193,40 @@ const SYSTEM: [str; 24] = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/
 /// Too broad themselves; a folder in them is fine.
 const SHARED: [str; 8] = ["/tmp", "/private/tmp", "/mnt", "/media", "/run/media", "/volumes", "/home", "/users"]
 /// They keep keys, passwords and sessions, wherever they are.
-const SECRET: [str; 18] = [".ssh", ".gnupg", ".gpg", ".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".password-store", ".mozilla", ".thunderbird", ".pki", ".vault-token", ".1password", ".bitwarden", "keyrings", "kwalletd"]
+const SECRET: [str; 23] = [".ssh", ".gnupg", ".gpg", ".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".password-store", ".mozilla", ".thunderbird", ".pki", ".netrc", "_netrc", ".git-credentials", ".pgpass", ".vault-token", ".1password", ".bitwarden", "keyrings", "keychains", "kwalletd"]
 
-/// Why no plugin gets `dir`, or "". Upper case never matters: some disks ignore it.
-pub fn off_limits(home: str, private: Vec<str>, dir: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+/// Why no plugin gets `dir`, or "", by its name alone. Upper case never matters: some disks ignore it.
+fn off_limits_name(home: str, private: Vec<str>, dir: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
     let d: str = low(dir)
     let in_home: bool = false
     for h in [low(home), low(real_path(home))] {
-        if inside(d, h) { return "is too broad: name a folder inside it" }
+        if inside(d, h) { return WHY_BROAD }
         if !inside(h, d) { continue }
         in_home = true
         let rest: str = d[h.len() + 1..d.len()].clone()
-        if rest.starts_with(".") || rest == "snap" || rest.starts_with("snap/") { return "is where programs keep settings, sessions and keys" }
+        if rest.starts_with(".") || inside("snap", rest) { return WHY_PROGRAMS }
     }
-    for p in private { for q in [low(p), low(real_path(p))] { if inside(q, d) || inside(d, q) { return "holds files of bfazai or of other programs" } } }
-    for part in d.split("/") { if has(SECRET, part) || part == "keychains" { return "is where keys or passwords are kept" } }
-    if d == "/" || has(SHARED, d) { return "is too broad: name a folder inside it" }
-    if in_home || inside("/run/media", d) || inside("/private/tmp", d) || inside("/var/home", d) { return "" }
+    for p in private { for q in [low(p), low(real_path(p))] { if inside(q, d) || inside(d, q) { return WHY_OTHERS } } }
+    for part in d.split("/") { if has(SECRET, part) { return WHY_KEYS } }
+    if d == "/" || has(SHARED, d) { return WHY_BROAD }
+    if in_home || inside("/run/media", d) || inside("/private/tmp", d) || inside("/var/home", d) || inside("/private/var/folders", d) { return "" }
     for p in SYSTEM { if inside(p, d) { return "belongs to the system" } }
     ""
+}
+
+/// Why no plugin gets the folder `path`, which leads to `real`, or "". The folders on the way to it are also
+/// compared by what they are.
+pub fn off_limits(home: str, private: Vec<str>, path: str, real: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+    let at: Chain = chain_of(real)
+    let names: Vec<str> = [path.clone(), real.clone()]
+    if at.from(home) is .Some(rel) { names.push(std.path.join(home, rel)) }
+    for n in names {
+        let why: str = off_limits_name(home, private, n)
+        if why != "" { return why }
+    }
+    if at.holds(home) { return WHY_BROAD }
+    for p in private { if at.touches(p) { return WHY_OTHERS } }
+    key_limits(home, path, real, key_spots(home, private))
 }
 
 /// Resolves the links of as much of `p` as exists.
@@ -218,13 +247,11 @@ pub fn real_path(p: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
 pub fn check_user_path(home: str, private: Vec<str>, path: str, file: bool = false) -> UserFolder needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
     if !path.starts_with("/") || !plain(path) || path.len() > 1024 { fail No { msg: "the path isn't valid" } }
     let p: str = std.path.normalize(path)
-    // Before the disk is looked at: an error must not tell whether a private file exists.
-    let why: str = off_limits(home, private, p)
+    // As far as there is something: an error must not tell whether a private file exists.
+    let real: str = real_path(p)
+    let why: str = off_limits(home, private, p, real)
     if why != "" { fail denied("${tilde(home, p)} $why") }
     let info: bfazai.sys.Info = bfazai.sys.at_path(p) catch { e => fail plain_error(p, e) }
-    let real: str = std.sys.Fs.resolve(p) catch { _ => fail No { msg: "can't tell where $p leads" } }
-    why = off_limits(home, private, real)
-    if why != "" { fail denied("${tilde(home, p)} $why") }
     if info.what != (if file { .File } else { .Folder }) { fail No { msg: "$p isn't a ${if file { "file" } else { "folder" }}" } }
-    UserFolder { path: p, real }
+    UserFolder { path: p, real, id: place_id(real, file) }
 }

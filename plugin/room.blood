@@ -202,11 +202,14 @@ fn shown_name(name: str) -> str {
 
 fn Room.serve_call(mut r: Room, name: str, args: [lua.Value]) -> Vec<lua.Value> needs { bfazai.sys.Sys, std.sys.Host } fails { lua.Error } {
     let full: str = shown_name(name)
-    try {
+    let got: Result<Vec<lua.Value>, No> = try {
         r.allowed(name, full)?
         r.check()?
         r.perform(name, args)?
-    } catch { No { why, msg } => {
+    }
+    // From now on the user's yes is for the folder that was made.
+    for m in std.mem.take(mut r.files.made) { r.send("{\"op\":\"made\",\"path\":${json_text(m.0.path)},\"real\":${json_text(m.0.real)},\"id\":\"${m.0.id}\",\"made\":\"${m.1}\"}") }
+    try { got? } catch { No { why, msg } => {
         if why == .Denied { r.files.refused = true }
         if why == .Halt { fail lua.Error { kind: .Limit, message: msg } }
         fail lua.Error.host(if msg.starts_with("fazai.") { msg } else { "$full: $msg" })
@@ -619,9 +622,10 @@ fn Room.allow(mut r: Room, path: str, mode: lua.Value) -> Vec<lua.Value> needs {
     let ok: bool = if write { (try r.files.find(path, true)) is .Ok(_) } else { (try r.files.stat(path)) is .Ok(_) }
     r.files.refused = refused
     if ok { return [.Bool(true)] }
+    if r.files.now.grants.filter({ g => g.from == .User }).len() >= USER_FOLDERS_MOST { return [.Nil, lua.Value.from_str("failed"), lua.Value.from_str("the user already allowed $USER_FOLDERS_MOST folders")] }
     let full: str = r.files.expand(path)
     // A file stands for the folder it is in.
-    if off_limits(r.files.home, r.files.private, full) == "" && try { bfazai.sys.at_path(full)? } is .Ok(i) && i.what != .Folder { full = std.path.parent(full) ?? "/" }
+    if off_limits(r.files.home, r.files.private, full, real_path(full)) == "" && try { bfazai.sys.at_path(full)? } is .Ok(i) && i.what != .Folder { full = std.path.parent(full) ?? "/" }
     let f: Result<UserFolder, No> = try {
         let f: UserFolder = check_user_path(r.files.home, r.files.private, full)?
         r.files.check_grant(f.path, f.real)?
@@ -633,7 +637,7 @@ fn Room.allow(mut r: Room, path: str, mode: lua.Value) -> Vec<lua.Value> needs {
         .Ok(f) => {
             if r.dry { return [.Bool(false), lua.Value.from_str("refused")] }
             r.calling = true
-            let got: Result<std.json.Value, No> = try r.request("{\"op\":\"allow\",\"path\":${json_text(f.path)},\"real\":${json_text(f.real)},\"write\":$write}")
+            let got: Result<std.json.Value, No> = try r.request("{\"op\":\"allow\",\"path\":${json_text(f.path)},\"real\":${json_text(f.real)},\"id\":\"${f.id}\",\"write\":$write}")
             r.calling = false
             let a: std.json.Value = got?
             let kind: str = text_of(a, "kind")
@@ -744,7 +748,7 @@ fn Room.save_store(mut r: Room) needs { bfazai.sys.Sys, std.sys.Fs } {
 
 pub fn access_json(a: Access) -> str {
     let out: Vec<str> = []
-    for g in a.grants { out.push("{\"path\":${json_text(g.path)},\"shown\":${json_text(g.shown)},\"from\":\"${match g.from { .User => "user", .Setting => "setting", .Permissions => "" }}\",\"write\":${g.write},\"file\":${g.file},\"user\":${g.user},\"real\":${json_text(g.real)}}") }
+    for g in a.grants { out.push("{\"path\":${json_text(g.path)},\"shown\":${json_text(g.shown)},\"from\":\"${match g.from { .User => "user", .Setting => "setting", .Permissions => "" }}\",\"write\":${g.write},\"file\":${g.file},\"user\":${g.user},\"real\":${json_text(g.real)},\"id\":\"${g.id}\"}") }
     "\"grants\":[${std.text.join(out, ",")}],\"off\":${json_list(a.off)}"
 }
 
@@ -753,7 +757,7 @@ fn access_from(v: std.json.Value) -> Access {
     if v.get_view("grants") is .Some(l) && l is .List { items } {
         for i in 0..items.len() {
             let x: view std.json.Value = items[i]
-            a.grants.push(Grant { path: text_of(x, "path"), shown: text_of(x, "shown"), from: match text_of(x, "from") { "user" => .User, "setting" => .Setting, _ => .Permissions }, write: flag_of(x, "write"), file: flag_of(x, "file"), user: flag_of(x, "user"), real: text_of(x, "real") })
+            a.grants.push(Grant { path: text_of(x, "path"), shown: text_of(x, "shown"), from: match text_of(x, "from") { "user" => .User, "setting" => .Setting, _ => .Permissions }, write: flag_of(x, "write"), file: flag_of(x, "file"), user: flag_of(x, "user"), real: text_of(x, "real"), id: text_of(x, "id") })
         }
     }
     a

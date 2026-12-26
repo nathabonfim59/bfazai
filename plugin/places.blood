@@ -1,0 +1,253 @@
+/// Where a folder really is, and which places no plugin gets. The lists are the same on every system: a
+/// plugin is too, and a name that means nothing on one does no harm there.
+namespace bfazai.plugin
+
+/// Below the home folder: they hold keys, passwords or the profiles of browsers, or are bfazai's and fazai's own.
+/// `SECRET` has those with a name that says so wherever it is.
+const KEY_PLACES: [str; 141] = [
+    ".config/bfazai", ".local/state/bfazai", ".local/share/bfazai", ".cache/bfazai", "Library/Application Support/bfazai", "Library/Caches/bfazai",
+    "AppData/Roaming/bfazai", "AppData/Local/bfazai", ".config/fazai", ".local/state/fazai", ".local/share/fazai", ".cache/fazai",
+    "Library/Application Support/fazai", "Library/Caches/fazai", "AppData/Roaming/fazai", "AppData/Local/fazai", ".config/google-chrome",
+    ".config/google-chrome-beta", ".config/google-chrome-unstable", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge",
+    ".config/microsoft-edge-beta", ".config/microsoft-edge-dev", ".config/vivaldi", ".config/opera", ".config/net.imput.helium", ".config/mozilla",
+    ".config/zen", ".config/librewolf", ".zen", ".librewolf", ".waterfox", ".floorp", ".config/qutebrowser", ".local/share/qutebrowser",
+    ".config/epiphany", ".local/share/epiphany", ".config/thunderbird", ".var/app/com.google.Chrome", ".var/app/com.google.ChromeDev",
+    ".var/app/org.chromium.Chromium", ".var/app/com.brave.Browser", ".var/app/com.microsoft.Edge", ".var/app/com.vivaldi.Vivaldi",
+    ".var/app/com.opera.Opera", ".var/app/org.mozilla.firefox", ".var/app/org.mozilla.Thunderbird", ".var/app/app.zen_browser.zen",
+    ".var/app/io.gitlab.librewolf-community", ".var/app/com.onepassword.OnePassword", ".var/app/com.bitwarden.desktop",
+    ".var/app/org.keepassxc.KeePassXC", "snap/firefox", "snap/chromium", "snap/brave", "snap/opera", "snap/vivaldi", "snap/thunderbird", "snap/bitwarden",
+    "snap/1password", "Library/Safari", "Library/Cookies", "Library/HTTPStorages", "Library/WebKit", "Library/Thunderbird", "Library/Passwords",
+    "Library/Containers/com.apple.Safari", "Library/Group Containers/2BUA8C4S2C.com.1password", "Library/Application Support/Google/Chrome",
+    "Library/Application Support/Google/Chrome Beta", "Library/Application Support/Google/Chrome Canary", "Library/Application Support/Chromium",
+    "Library/Application Support/BraveSoftware", "Library/Application Support/Microsoft Edge", "Library/Application Support/Vivaldi",
+    "Library/Application Support/com.operasoftware.Opera", "Library/Application Support/Firefox", "Library/Application Support/zen",
+    "Library/Application Support/librewolf", "Library/Application Support/Arc", "Library/Application Support/net.imput.helium",
+    "Library/Application Support/1Password", "Library/Application Support/Bitwarden", "Library/Application Support/KeePassXC", "Library/Application",
+    "Support/com.apple.TCC", "AppData/Local/Google/Chrome", "AppData/Local/Google/Chrome Beta", "AppData/Local/Google/Chrome SxS",
+    "AppData/Local/Chromium", "AppData/Local/BraveSoftware", "AppData/Local/Microsoft/Edge", "AppData/Local/Vivaldi", "AppData/Local/imput",
+    "AppData/Local/Mozilla", "AppData/Roaming/Mozilla", "AppData/Roaming/Thunderbird", "AppData/Roaming/zen", "AppData/Local/zen",
+    "AppData/Roaming/librewolf", "AppData/Local/librewolf", "AppData/Roaming/Opera Software", "AppData/Local/Opera Software",
+    "AppData/Roaming/Microsoft/Credentials", "AppData/Local/Microsoft/Credentials", "AppData/Roaming/Microsoft/Crypto",
+    "AppData/Roaming/Microsoft/Protect", "AppData/Local/Microsoft/Protect", "AppData/Roaming/Microsoft/Vault", "AppData/Local/Microsoft/Vault",
+    "AppData/Roaming/Microsoft/SystemCertificates", "AppData/Local/Microsoft/TokenBroker", "AppData/Local/Microsoft/IdentityCache",
+    "AppData/Local/1Password", "AppData/Roaming/1Password", "AppData/Roaming/Bitwarden", "AppData/Roaming/Bitwarden CLI", "AppData/Roaming/KeePassXC",
+    "AppData/Roaming/KeePass", "AppData/Roaming/gnupg", "AppData/Roaming/gcloud", "AppData/Roaming/GitHub CLI", ".config/1Password", ".config/op",
+    ".config/Bitwarden", ".config/Bitwarden CLI", ".config/keepassxc", ".config/gh", ".config/gcloud", ".config/hub", ".config/rclone", ".config/sops",
+    ".config/age", ".config/doctl", ".config/containers", ".local/share/keyrings", ".local/share/kwalletd", ".local/share/gnupg",
+    ".local/share/password-store", ".local/share/pki",
+]
+
+/// They hold what the system or a program runs by itself, wherever a folder of that name is.
+const START_ANYWHERE: [str; 13] = [
+    ".config/autostart", ".config/systemd", ".config/environment.d", ".local/share/systemd", ".local/share/dbus-1", ".local/share/applications",
+    "Library/LaunchAgents", "Library/LaunchDaemons", "Microsoft/Windows/Start Menu", "WindowsPowerShell", "Documents/PowerShell", "PowerShell/Modules",
+    "PowerShell/Scripts",
+]
+
+/// The same, but only in the home folder: elsewhere the names mean nothing.
+const START_HOME: [str; 71] = [
+    ".config/autostart", ".config/systemd", ".config/environment.d", ".local/share/systemd", ".local/share/dbus-1", ".local/share/applications",
+    ".config/autostart-scripts", ".config/plasma-workspace", ".config/fish", ".config/nushell", ".config/powershell", ".config/niri", ".config/sway",
+    ".config/hypr", ".config/i3", ".config/git", ".config/nvim", ".local/share/nautilus/scripts", ".local/share/kio/servicemenus", ".local/bin",
+    "Applications", ".profile", ".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases", ".zshrc", ".zshenv", ".zprofile", ".zlogin",
+    ".zlogout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".inputrc", ".xprofile", ".xinitrc", ".xsession", ".xsessionrc", ".xserverrc",
+    ".pam_environment", ".gitconfig", ".vimrc", ".ideavimrc", ".emacs", ".emacs.d", ".vim", ".tmux.conf", ".screenrc", ".hammerspoon",
+    "Library/LaunchAgents", "Library/LaunchDaemons", "Library/StartupItems", "Library/Scripts", "Library/Services", "Library/Application Scripts",
+    "Library/Input Methods", "Library/QuickLook", "Library/Spotlight", "Library/PreferencePanes", "Library/Screen Savers", "Library/Workflows",
+    "AppData/Roaming/Microsoft/Windows/Start Menu", "AppData/Roaming/Microsoft/Word/STARTUP", "AppData/Roaming/Microsoft/Excel/XLSTART",
+    "AppData/Roaming/Microsoft/AddIns", "AppData/Roaming/Microsoft/Templates", "Documents/WindowsPowerShell", "Documents/PowerShell",
+]
+
+/// Where the environment can put what is otherwise in these folders of the home folder.
+const USER_DIRS: [str; 6] = [".config", ".local/share", ".local/state", ".cache", "AppData/Roaming", "AppData/Local"]
+
+const WHY_BROAD: str = "is too broad: name a folder inside it"
+const WHY_PROGRAMS: str = "is where programs keep settings, sessions and keys"
+const WHY_OTHERS: str = "holds files of bfazai or of other programs"
+const WHY_KEYS: str = "is where keys, passwords or the profile of a browser are kept"
+const WHY_HOLDS_KEYS: str = "holds places with keys, passwords or browser profiles: name a folder inside it"
+
+/// Where a path led at the user's yes. Of a folder of plugin.json, or the default of a setting, they
+/// agree to the folder, not to its name.
+@derive(Eq)
+pub struct Place {
+    pub path: str
+    pub real: str
+    /// As in `UserFolder`; also "" for a folder that wasn't there yet.
+    pub id: str = ""
+    /// Other programs keep their settings there, which the question says.
+    pub settings: bool = false
+}
+
+/// A folder and those around it that exist, for telling places by what they are: through a second mount or
+/// another spelling a private folder is still the same.
+pub struct Chain {
+    path: str
+    on: Vec<(str, bfazai.sys.Info)> = []
+}
+
+fn chain_of(p: str) -> Chain needs { bfazai.sys.Sys } {
+    let c: Chain = Chain { path: p.clone() }
+    let at: str = p.clone()
+    loop {
+        if try { bfazai.sys.at_path(at)? } is .Ok(i) { c.on.push((at.clone(), i)) }
+        at = std.path.parent(at) catch { std.NotFound { .. } => return c }
+    }
+}
+
+/// The way from `place` down to the folder, when it is `place` or in it.
+fn Chain.from(c: Chain, place: str) -> Option<str> needs { bfazai.sys.Sys } {
+    let .Ok(info) = try bfazai.sys.at_path(place) else { return .None }
+    for d in c.on { if d.1.same(info) { return .Some(if c.path == d.0 { "" } else { c.path[(if d.0 == "/" { 1 } else { d.0.len() + 1 })..c.path.len()].clone() }) } }
+    .None
+}
+
+/// Whether `place` is the folder, or in it.
+fn Chain.holds(c: Chain, place: str) -> bool needs { bfazai.sys.Sys, std.sys.Fs } {
+    let .Ok(info) = try bfazai.sys.at_path(c.path) else { return false }
+    if place == "" { return false }
+    for d in chain_of(real_path(place)).on { if d.1.same(info) { return true } }
+    false
+}
+
+fn Chain.touches(c: Chain, place: str) -> bool needs { bfazai.sys.Sys, std.sys.Fs } { c.from(place) is .Some(_) || c.holds(place) }
+
+/// Whether `c` is the folder `place`, or in it.
+fn Chain.is_in(c: Chain, place: Chain) -> bool {
+    if place.on.is_empty() || place.on[0].0 != place.path { return false }
+    for d in c.on { if d.1.same(place.on[0].1) { return true } }
+    false
+}
+
+/// Which places of a list are on this disk. `private` is as in `off_limits`: the environment can have moved them.
+fn spots(list: [str], home: str, private: Vec<str>) -> Vec<Chain> needs { bfazai.sys.Sys, std.sys.Fs } {
+    let out: Vec<Chain> = []
+    for n in list {
+        let at: Vec<str> = ["$home/$n"]
+        for d in USER_DIRS { if n.starts_with("$d/") { for p in private { at.push("$p${n[d.len()..n.len()]}") } } }
+        for p in at { if (try bfazai.sys.at_path(p)) is .Ok(_) { out.push(chain_of(real_path(p))) } }
+    }
+    out
+}
+
+pub fn key_spots(home: str, private: Vec<str>) -> Vec<Chain> needs { bfazai.sys.Sys, std.sys.Fs } { spots(KEY_PLACES, home, private) }
+
+pub fn start_spots(home: str, private: Vec<str>) -> Vec<Chain> needs { bfazai.sys.Sys, std.sys.Fs } { spots(START_HOME, home, private) }
+
+/// Why a plugin can't have the folder with these names, or "". `in_home` is the way to it from the home
+/// folder, "" when it isn't in there.
+fn key_name(path: str, in_home: str) -> str {
+    for part in low(path).split("/") { if has(SECRET, part) { return WHY_KEYS } }
+    if in_home == "" { return "" }
+    let rel: str = low(in_home)
+    let holds: bool = false
+    for k in KEY_PLACES {
+        let l: str = low(k)
+        if inside(l, rel) { return WHY_KEYS }
+        if inside(rel, l) { holds = true }
+    }
+    if holds { WHY_HOLDS_KEYS } else { "" }
+}
+
+/// The way from the home folder to `n`, whatever the case; `.None` when it isn't in it.
+fn below_home(home: str, n: str) -> Option<str> needs { std.sys.Fs, bfazai.sys.Sys } {
+    for h in [home.clone(), real_path(home)] {
+        if low(h) == low(n) { return .Some("") }
+        if inside(low(h), low(n)) { return .Some(n[h.len() + 1..n.len()].clone()) }
+    }
+    .None
+}
+
+/// Why no plugin gets the folder `path`, which leads to `real`, whatever plugin.json says, or "". It goes by
+/// the names and by what the folders are.
+pub fn key_limits(home: str, path: str, real: str, keys: Vec<Chain>) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+    let at: Chain = chain_of(real)
+    let names: Vec<str> = [path.clone(), real.clone()]
+    if at.from(home) is .Some(rel) { names.push(std.path.join(home, rel)) }
+    for n in names {
+        if n == "/" || has(SHARED, low(n)) { return WHY_BROAD }
+        let rel: Option<str> = below_home(home, n)
+        if rel is .Some(r) && r == "" { return WHY_BROAD }
+        let why: str = key_name(n, rel ?? "")
+        if why != "" { return why }
+    }
+    if at.holds(home) { return WHY_BROAD }
+    for k in keys { if at.is_in(k) { return WHY_KEYS } }
+    for k in keys { if k.is_in(at) { return WHY_HOLDS_KEYS } }
+    ""
+}
+
+/// Whether a file at `target`, a real path, would be run or read by a program without anybody asking for it.
+pub fn starts_itself(home: str, target: str, starts: Vec<Chain>) -> bool needs { std.sys.Fs, bfazai.sys.Sys } {
+    let t: str = low(target)
+    if t.ends_with(".desktop") || t.ends_with("profile.ps1") { return true }
+    for p in START_ANYWHERE { if "$t/".contains("/${low(p)}/") { return true } }
+    if below_home(home, target) is .Some(rel) { for p in START_HOME { if inside(low(p), low(rel)) { return true } } }
+    let at: Chain = chain_of(target)
+    for s in starts { if at.is_in(s) { return true } }
+    false
+}
+
+/// Where `path` really is, for people, or "" when its name says so already.
+pub fn leads(home: str, path: str, real: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+    let h: str = real_path(home)
+    if real == "" || path == real || inside(home, path) && std.path.join(h, if path == home { "" } else { path[home.len() + 1..path.len()].clone() }) == real { return "" }
+    let to: str = tilde(home, real)
+    if to != real { to } else { tilde(h, real) }
+}
+
+/// What is kept of a real path besides the path: the folder itself, so another one put in its place doesn't
+/// count. Programs save a file by replacing it, so for a file it is the folder it is in.
+pub fn place_id(real: str, file: bool) -> str needs { bfazai.sys.Sys } { bfazai.sys.lasting_id(if file { std.path.parent(real) ?? "/" } else { real.clone() }) }
+
+/// Finds where a path of plugin.json leads, and refuses what no yes can give.
+pub fn find_place(home: str, private: Vec<str>, protected: Vec<str>, path: str, file: bool, keys: Vec<Chain>) -> Place needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
+    let p: Place = Place { path: path.clone(), real: real_path(path) }
+    let why: str = key_limits(home, path, p.real, keys)
+    if why != "" {
+        let to: str = leads(home, path, p.real)
+        fail denied("${tilde(home, path)}${if to == "" { "" } else { ", which leads to $to," }} $why")
+    }
+    Reach { home: home.clone(), data: "", protected: protected.clone() }.check_grant(tilde(home, path), p.real)?
+    p.id = place_id(p.real, file)
+    for n in [p.path.clone(), p.real.clone()] {
+        let o: str = off_limits_name(home, private, n)
+        if o == WHY_PROGRAMS || o == WHY_OTHERS { p.settings = true }
+    }
+    p
+}
+
+/// What a yes to the plugin agrees to: where each of its own folders leads. What the user switched off isn't
+/// part of it. The second is what is refused, one per line.
+pub fn places_now(m: Manifest, home: str, private: Vec<str>, protected: Vec<str>, you: Choices) -> (Vec<Place>, str) needs { std.sys.Fs, bfazai.sys.Sys } {
+    let a: Access = access_of(m, home, you, true)
+    let out: Vec<Place> = []
+    let wrong: Vec<str> = []
+    if a.grants.is_empty() { return (out, "") }
+    let keys: Vec<Chain> = key_spots(home, private)
+    for g in a.grants {
+        if g.user || !a.works(g) || out.any({ p => p.path == g.path }) { continue }
+        match try find_place(home, private, protected, g.path, g.file, keys) {
+            .Ok(p) => out.push(p),
+            .Err(e) => wrong.push(e.msg.clone()),
+        }
+    }
+    (out, std.text.join(wrong, "\n"))
+}
+
+pub fn Choices.place(c: Choices, full: str) -> Place {
+    for p in c.places { if p.path == full { return p.clone() } }
+    Place { path: "", real: "" }
+}
+
+/// Why `g` isn't any more what the user agreed to, or "". A folder that isn't there can still be made.
+/// `real` is where it leads, as the caller found it and goes on to use it: looked up twice, a link could
+/// answer differently each time.
+pub fn Grant.moved(g: Grant, real: str) -> str needs { bfazai.sys.Sys } {
+    if g.real == "" { return "you haven't agreed yet to where it leads" }
+    if g.real != real { return "leads somewhere else since you allowed it" }
+    if g.id == "" { return "" }
+    let at: str = if g.file { std.path.parent(real) ?? "/" } else { real.clone() }
+    if !g.user && try { bfazai.sys.look_link(at)? } is .Err(e) && e.code == bfazai.sys.ENOENT { return "" }
+    if bfazai.sys.lasting_id(at) == g.id { "" } else { "is another folder than the one you allowed" }
+}

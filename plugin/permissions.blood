@@ -94,7 +94,11 @@ pub fn folder_problem(s: str) -> str {
         if part == "." || part == ".." { return "can't have . or .. in it" }
         named = true
     }
-    if named { "" } else { "is too broad: name a folder inside it" }
+    if !named { return WHY_BROAD }
+    let parts: Vec<str> = rest.split("/").filter { p => p != "" }
+    // In somebody's home folder, whichever way it is written.
+    let at: u64 = if s.starts_with("~/") { 0 } else if parts.len() > 2 && (low(parts[0]) == "home" || low(parts[0]) == "users") { 2 } else { parts.len() }
+    key_name(std.text.join(parts, "/"), std.text.join(parts.slice(at, parts.len()), "/"))
 }
 
 /// The grant in a canonical form, one text per permission, sorted.
