@@ -131,7 +131,10 @@ test "what a command leaves running is ended and named, what opens stays" {
     }
 }
 
+/// How many of the two programs of the test below are there. Some shells stay above their last command and
+/// others become it. macOS doesn't say whose a `sleep` with a session of its own is, so there all count.
 fn sleeping(all: Vec<bfazai.sys.Proc>) -> u64 {
+    if std.os.macos() { return all.len() }
     let n: u64 = 0
     for p in all { if p.name == "sleep" { n += 1 } }
     n
@@ -149,7 +152,6 @@ test "a stopped command ends behind the request" {
         assert pid > 0 && j.command_mark().len() == 32 && alive(pid)
         let below: Vec<bfazai.sys.Proc> = []
         let family: bfazai.sys.Family = bfazai.sys.Family {}
-        // Some shells stay above their last command and others become it.
         while sleeping(below) < 2 && std.sys.Clock.now() < j.until {
             let _ = bfazai.sys.wait_one(-1, 0, 5)
             below = bfazai.sys.below(pid, mut family) ?? []
