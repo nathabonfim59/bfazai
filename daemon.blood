@@ -141,15 +141,20 @@ fn choose(mut b: bfazai.brain.Brain, a: bfazai.tray.Action) needs { bfazai.sys.S
         .Pause => b.hold(),
         .Resume => b.resume(),
         .Open => {},
+        .Talks => {},
+        .Plugins => {},
         .Quit => {},
     }
 }
 
-/// Opens the window in a process of its own.
-fn window(exe: str) -> Option<bfazai.sys.Child> needs { bfazai.sys.Sys, std.sys.Host } {
+/// The page of the window that an entry of the tray opens.
+fn page_for(a: bfazai.tray.Action) -> Option<str> { match a { .Open => .Some("window"), .Talks => .Some("conversations"), .Plugins => .Some("plugins"), _ => .None } }
+
+/// Opens the window in a process of its own, which hands over to one that is open.
+fn window(exe: str, page: str) -> Option<bfazai.sys.Child> needs { bfazai.sys.Sys, std.sys.Host } {
     let env: Vec<str> = []
     for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
-    try { .Some(bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe.clone(), "window"], env, cwd: "/", capture: false })?) } catch { bfazai.sys.SysError { .. } => .None }
+    try { .Some(bfazai.sys.spawn(bfazai.sys.Spawn { argv: [exe.clone(), "window", page.clone()], env, cwd: "/", capture: false })?) } catch { bfazai.sys.SysError { .. } => .None }
 }
 
 /// The shortcuts to talk and to type, as settings write them, "" for none.
@@ -170,6 +175,14 @@ fn pause_for(due: u64, now: u64) -> i32 {
     if due == 0 { return 1000 }
     if due <= now { return 0 }
     std.num.min((due - now + bfazai.MS - 1) / bfazai.MS, 1000).to_i32()
+}
+
+/// What bfazai says when it has no terminal, and what it said the last time.
+fn own_log() needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let dir: str = "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai/logs"
+    std.sys.Fs.make_dir_all(dir)?
+    if std.sys.Fs.exists("$dir/bfazai.log")? { let _ = try std.sys.Fs.rename("$dir/bfazai.log", "$dir/bfazai.old.log") }
+    bfazai.sys.leave_console("$dir/bfazai.log")
 }
 
 /// Runs until SIGINT or SIGTERM.
@@ -195,6 +208,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     }
     let path: str = bfazai.ipc.socket_path()
     let server: bfazai.ipc.Server = bfazai.ipc.open(path)?
+    if !o.headless && bfazai.sys.own_console() { try { own_log()? } catch { std.sys.IoError { .. } => {} } }
     let hud: bfazai.hud.Hud = if o.headless { bfazai.hud.none() } else { bfazai.hud.open(settings.hud_edge == "bottom") }
     hud.set_yolo(settings.approvals == .Yolo)
     let b: bfazai.brain.Brain = bfazai.brain.new(settings, exe, path, move hud)
@@ -229,7 +243,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         }
         if picked.contains(.Quit) { break }
         if !picked.is_empty() {
-            for a in picked { if a != .Open { choose(mut b, a) } else if windows.is_empty() && window(exe) is .Some(c) { windows.push(c.clone()) } }
+            for a in picked { if page_for(a) is .Some(page) { if windows.len() < 4 && window(exe, page) is .Some(c) { windows.push(c.clone()) } } else { choose(mut b, a) } }
             continue
         }
         let _ = bfazai.sys.wait(mut fds, pause_for(b.due(), std.sys.Clock.now()))

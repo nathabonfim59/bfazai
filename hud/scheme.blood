@@ -18,6 +18,8 @@ pub struct Scheme {
     /// The answer came, or none will.
     pub known: bool = false
     pub light: bool = false
+    /// The colors of a high-contrast theme, see `bfazai.theme.contrast`; empty without one.
+    pub contrast: Vec<u32> = []
 }
 
 /// No bus: the window stays dark.
@@ -27,7 +29,7 @@ pub fn none() -> Scheme { Scheme { c: bfazai.bus.Conn { fd: -1, dead: "none", in
 pub fn open() -> Scheme needs { bfazai.sys.Sys, std.sys.Env } {
     if std.os.windows() {
         let s: Scheme = none()
-        s.light = bfazai.sys.wants_light()
+        s.look()
         return s
     }
     let addr: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
@@ -58,6 +60,19 @@ fn Scheme.give_up(mut s: Scheme) needs { bfazai.sys.Sys } {
     s.known = true
 }
 
+/// Asks Windows; whether something changed.
+fn Scheme.look(mut s: Scheme) -> bool needs { bfazai.sys.Sys } {
+    let colors: Vec<u32> = bfazai.sys.contrast_colors()
+    let light: bool = if colors.is_empty() { bfazai.sys.wants_light() } else { bright(colors[0]) }
+    let same: bool = light == s.light && colors == s.contrast
+    s.light = light
+    s.contrast = colors
+    !same
+}
+
+/// Whether dark words are what can be read on it.
+fn bright(c: u32) -> bool { (c >> 16 & 255) * 299 + (c >> 8 & 255) * 587 + (c & 255) * 114 > 127_500 }
+
 pub fn Scheme.watch(s: Scheme, mut fds: Vec<bfazai.sys.PollFd>) {
     if s.c.fd >= 0 { fds.push(bfazai.sys.PollFd { fd: s.c.fd, events: if s.c.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
 }
@@ -65,8 +80,7 @@ pub fn Scheme.watch(s: Scheme, mut fds: Vec<bfazai.sys.PollFd>) {
 /// Reads what is there; true when the preference became known or changed.
 pub fn Scheme.pump(mut s: Scheme) -> bool needs { bfazai.sys.Sys } {
     if std.os.windows() {
-        let was: bool = std.mem.replace(mut s.light, bfazai.sys.wants_light())
-        return was != s.light
+        return s.look()
     }
     if s.c.fd < 0 { return false }
     let known: bool = s.known

@@ -263,6 +263,10 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_opacity(win: u64, key: u32, alpha: u8, how: u32) -> i32 = "SetLayeredWindowAttributes";
     @target(os: "windows") fn u_round_region(x: i32, y: i32, r: i32, b: i32, w: i32, h: i32) -> u64 = "CreateRoundRectRgn";
     @target(os: "windows") fn u_set_region(win: u64, area: u64, paint: i32) -> i32 = "SetWindowRgn";
+    @target(os: "windows") fn u_color(what: i32) -> u32 = "GetSysColor";
+    @target(os: "windows") fn w_console_users(@ptr mut ids: [u32], n: u32) -> u32 = "GetConsoleProcessList";
+    @target(os: "windows") fn w_leave_console() -> i32 = "FreeConsole";
+    @target(os: "windows") fn u_end_menu() -> i32 = "EndMenu";
     @target(os: "windows") fn u_keep_out(win: u64, how: u32) -> i32 = "SetWindowDisplayAffinity";
     @target(os: "windows") fn u_kept_out(win: u64, @ptr mut how: [u32]) -> i32 = "GetWindowDisplayAffinity";
     @target(os: "windows") fn u_iconic(win: u64) -> i32 = "IsIconic";

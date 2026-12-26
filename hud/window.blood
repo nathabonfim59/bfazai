@@ -337,6 +337,7 @@ fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } fails { bfa
     if w.dirty {
         w.pages.date(now)
         w.pages.light = w.scheme.light
+        w.pages.contrast = w.scheme.contrast.clone()
         c = w.pages.draw(w.w, w.h, s, mut w.letters, now)
         if w.letters.learn() {
             w.pages.paper_of = ""

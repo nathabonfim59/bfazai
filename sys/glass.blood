@@ -104,6 +104,7 @@ pub fn out_of_captures() -> bool needs { Sys } {
             let kind: Vec<u16> = wide(n)
             let long: u64 = kind.len()
             let of: u64 = Sys.w_address16(mut kind.items.slice_mut(0, long), NUL, 0)
+            defer keep(kind)
             let win: u64 = 0
             for _ in 0..256 {
                 win = Sys.u_find_window(0, win, of, 0)
@@ -125,6 +126,7 @@ pub fn new_window(framed: bool, title: str, at: Box, host: bool = false) -> u64 
         let name: Vec<u16> = wide(if framed { "bfazai.window" } else { "bfazai.glass" })
         let n: u64 = name.len()
         let where: u64 = Sys.w_address16(mut name.items.slice_mut(0, n), NUL, 0)
+        defer keep(name)
         // Redrawn when its size changes, room for three numbers, our icon and the arrow.
         let c: Vec<u64> = [80 | (3u64 << 32), Sys.window_cb().raw(), 24u64 << 32, me, Sys.u_icon(me, 1), Sys.u_cursor(0, 32512), 0, 0, where, 0]
         // The second time it is there already.
@@ -192,7 +194,9 @@ pub fn lift_glass() needs { Sys } { if std.os.target() is .Windows {
     let title: Vec<u16> = wide("bfazai")
     let (n, m): (u64, u64) = (kind.len(), title.len())
     let of: u64 = Sys.w_address16(mut kind.items.slice_mut(0, n), NUL, 0)
+    defer keep(kind)
     let named: u64 = Sys.w_address16(mut title.items.slice_mut(0, m), NUL, 0)
+    defer keep(title)
     let win: u64 = 0
     for _ in 0..16 {
         win = Sys.u_find_window(0, win, of, named)
@@ -378,6 +382,22 @@ fn preference(key: str, name: str, usual: u32) -> u32 needs { Sys } {
 
 /// Whether programs are to be light, as Windows has it when nothing was chosen.
 pub fn wants_light() -> bool needs { Sys } { preference("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "AppsUseLightTheme", 1) != 0 }
+
+/// The colors of the high-contrast theme that is on, as 0xRRGGBB: windows, their words, what is selected, its
+/// words, what is off, and links. Empty without one.
+pub fn contrast_colors() -> Vec<u32> needs { Sys } {
+    let out: Vec<u32> = []
+    if std.os.target() is .Windows {
+        let about: Vec<u32> = [16, 0, 0, 0]
+        if Sys.u_wish(0x42, 16, mut about.items.slice_mut(0, 4), 0) != 0 && about[1] & 1 == 1 {
+            for i in [5i32, 8, 13, 14, 17, 26] {
+                let c: u32 = Sys.u_color(i)
+                out.push((c & 255) << 16 | (c & 0xff00) | (c >> 16 & 255))
+            }
+        }
+    }
+    out
+}
 
 /// Whether windows may move and fade.
 pub fn wants_motion() -> bool needs { Sys } {

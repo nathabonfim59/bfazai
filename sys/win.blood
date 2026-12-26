@@ -11,6 +11,9 @@ const KILLED: u32 = 0xc000_0009
 
 fn wide(s: str) -> Vec<u16> { std.sys.utf8_to_utf16_nul(s.replace("\0", "")) }
 
+/// To be deferred for a value whose address Windows was given: it is freed after its last use otherwise.
+fn keep<T>(_v: T) {}
+
 /// How long a text is in the units that Windows counts.
 pub fn units(s: str) -> u64 { wide(s).len() - 1 }
 
@@ -397,6 +400,29 @@ pub fn begin() needs { Sys, std.sys.Host } {
     }
 }
 
+/// Whether Windows opened a console window for this process alone. One of a terminal's isn't, and neither is
+/// one that the output doesn't go to.
+pub fn own_console() -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let ids: Vec<u32> = [0, 0]
+        let mode: Vec<u32> = [0]
+        for i in [0xffff_fff5u32, 0xffff_fff4u32] { if Sys.w_get_mode(Sys.w_std(i), mut mode.items.slice_mut(0, 1)) == 0 { return false } }
+        return Sys.w_console_users(mut ids.items.slice_mut(0, 2), 2) == 1
+    }
+    false
+}
+
+/// Lets go of the console window, which closing by hand would end this process, and writes what it says to
+/// `log` from then on.
+pub fn leave_console(log: str) needs { Sys } { if std.os.target() is .Windows {
+    // Only adds to it, others may read and remove it, and it starts empty.
+    let h: u64 = Sys.w_create_file(wide(log.replace("/", "\\")), 4, 7, 0, 2, 0x80, 0)
+    if h == NO_HANDLE { return }
+    let _ = Sys.w_set_std(0xffff_fff5, h)
+    let _ = Sys.w_set_std(0xffff_fff4, h)
+    let _ = Sys.w_leave_console()
+} }
+
 /// What programs on Windows need of the environment, without anything that could be a secret.
 const NEEDED: [str; 25] = [
     "BFAZAI_SEEN_IN_CAPTURES", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "USERNAME", "USERDOMAIN", "HOMEDRIVE", "HOMEPATH", "COMPUTERNAME",
@@ -776,13 +802,15 @@ fn w_nt_open(dir: i32, name: str, access: u32, share: u32, how: u32, options: u3
         let text: Vec<u16> = wide(name)
         let n: u64 = text.len()
         let s: Vec<u64> = [((n - 1) * 2) | ((n * 2) << 16), Sys.w_address16(mut text.items.slice_mut(0, n), NUL, 0)]
+        defer keep(text)
         // Without regard to case.
         let about: Vec<u64> = [48, dir.to_u64(), Sys.w_address(mut s.items.slice_mut(0, 2), NUL, 0), 0x40, 0, 0]
+        defer keep(s)
         let h: Vec<u64> = [0]
         let io: Vec<u64> = [0, 0]
         // SYNCHRONIZE, FILE_READ_ATTRIBUTES; FILE_SYNCHRONOUS_IO_NONALERT, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT
         let rc: u32 = Sys.w_nt_create(mut h.items.slice_mut(0, 1), access | 0x10_0080, about, mut io.items.slice_mut(0, 2), 0, 0x80, share, how, options | 0x20_4020, 0, 0)
-        if rc == 0 && !text.is_empty() && !s.is_empty() { return .Ok(h[0].to_i32()) }
+        if rc == 0 { return .Ok(h[0].to_i32()) }
         return .Err(w_nt_code(rc))
     }
     .Err(38)

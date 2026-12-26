@@ -117,6 +117,8 @@ pub struct Pages {
     pub plugs: Plugs = plugs()
     /// The desktop prefers light windows.
     pub light: bool = false
+    /// The colors of a high-contrast theme, which goes before the choice.
+    pub contrast: Vec<u32> = []
     /// The setting whose menu is open, the option the keyboard is on, and how far it is scrolled.
     menu: Option<u64> = .None
     menu_on: u64 = 0

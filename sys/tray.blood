@@ -28,6 +28,11 @@ pub fn tray_told(win: u64, what: u32, w: u64, l: u64) -> u64 { provide { Sys } {
                 let _ = Sys.u_post(win, 0, 0, 0)
                 return 0
             },
+            // `close_menu` asks for it.
+            0x8002 => {
+                let _ = Sys.u_end_menu()
+                return 0
+            },
             0x312 => {
                 if w < 8 { note_told(win, TRAY_KEYS << w) }
                 return 0
@@ -47,6 +52,7 @@ pub fn tray_window() -> u64 needs { Sys } {
         let name: Vec<u16> = wide("bfazai.tray")
         let n: u64 = name.len()
         let where: u64 = Sys.w_address16(mut name.items.slice_mut(0, n), NUL, 0)
+        defer keep(name)
         let _ = Sys.u_class([80, Sys.tray_cb().raw(), 16u64 << 32, me, 0, 0, 0, 0, where, 0])
         let win: u64 = Sys.u_create(0x80, name, wide("bfazai"), 0x8000_0000u32, 0, 0, 0, 0, 0, 0, me, 0)
         if win != 0 { let _ = Sys.u_set_long(win, KEPT_BAR, Sys.u_message(wide("TaskbarCreated")).to_u64()) }
@@ -119,6 +125,32 @@ pub struct Offer {
     pub marked: bool
 }
 
+/// Closes the menu of the icon if it is open, whichever of our processes shows it, and sees that it is gone.
+pub fn close_menu() needs { Sys } { if std.os.target() is .Windows {
+    let (kind, menu): (Vec<u16>, Vec<u16>) = (wide("bfazai.tray"), wide("#32768"))
+    let (n, m): (u64, u64) = (kind.len(), menu.len())
+    let win: u64 = Sys.u_find_window(0, 0, Sys.w_address16(mut kind.items.slice_mut(0, n), NUL, 0), 0)
+    defer keep(kind)
+    if win == 0 { return }
+    let named: u64 = Sys.w_address16(mut menu.items.slice_mut(0, m), NUL, 0)
+    defer keep(menu)
+    let pid: Vec<u32> = [0]
+    let own: u32 = Sys.u_owner_of(win, mut pid.items.slice_mut(0, 1))
+    for turn in 0..40 {
+        let at: u64 = 0
+        let open: bool = false
+        for _ in 0..64 {
+            at = Sys.u_find_window(0, at, named, 0)
+            if at == 0 { break }
+            // The thread that has the icon's window.
+            if Sys.u_is_visible(at) != 0 && Sys.u_owner_of(at, mut pid.items.slice_mut(0, 1)) == own { open = true }
+        }
+        if !open { return }
+        if turn == 0 { let _ = Sys.u_post(win, 0x8002, 0, 0) }
+        Sys.w_sleep(5)
+    }
+} }
+
 /// Shows a menu at the pointer and answers what was chosen, 0 for nothing. It waits for that.
 pub fn choose_from(win: u64, all: Vec<Offer>) -> u64 needs { Sys } {
     if std.os.target() is .Windows {
@@ -127,7 +159,7 @@ pub fn choose_from(win: u64, all: Vec<Offer>) -> u64 needs { Sys } {
         let p: Vec<u32> = [0, 0]
         let _ = Sys.u_pointer_at(mut p.items.slice_mut(0, 2))
         // Without this it stays open when one clicks elsewhere.
-        let _ = Sys.u_to_front(win)
+        take_front(win)
         let id: i32 = Sys.u_popup_at(menu, 0x182, near(p[0]), near(p[1]), 0, win, 0)
         let _ = Sys.u_post(win, 0, 0, 0)
         let _ = Sys.u_drop_menu(menu)

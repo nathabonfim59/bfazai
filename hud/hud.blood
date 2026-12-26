@@ -719,6 +719,7 @@ pub fn Hud.clear(mut h: Hud, id: str) {
 /// Takes everything off the screen and waits until the compositor did, so a screenshot shows the
 /// desktop alone.
 pub fn Hud.hide(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
+    bfazai.sys.close_menu()
     if bfazai.sys.out_of_captures() {
         // The lists a page opens are windows of the browser's.
         h.stages.hide(true)
@@ -792,6 +793,8 @@ pub fn Hud.pass_through(mut h: Hud, on: bool) needs { bfazai.sys.Sys, std.sys.Cl
 
 /// Gives the keyboard back to the window that had it, before keys are typed into that.
 pub fn Hud.free_keys(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
+    // They would go to an open menu instead.
+    bfazai.sys.close_menu()
     if !h.on || !h.focused || h.capsule.is_empty() || h.wants_keys() { return }
     h.ask_keys()
     h.wait_done()

@@ -131,6 +131,31 @@ pub fn light() -> Theme {
     }
 }
 
+/// The set for a high-contrast theme of the system's, whose colors aren't to be changed: those of windows,
+/// their words, what is selected, its words, what is off, and links.
+pub fn contrast(c: Vec<u32>) -> Theme {
+    let (back, text, on, off, link): (u32, u32, u32, u32, u32) = (c[0], c[1], c[2], c[4], c[5])
+    // Words on it keep the color they have elsewhere.
+    let (near, picked): (u32, u32) = (blend(back, on, 12), blend(back, on, 28))
+    Theme {
+        ground: back, panel: back, panel_line: text, card: back, line: text, chosen: picked,
+        nav_on: picked, nav_hover: near, picked, hover: near,
+        button: back, button_hover: near, button_line: text,
+        field: back, field_line: text, track: back, thumb: near, thumb_line: text,
+        menu: back, menu_line: text, switch_off: off, switch_on: on, knob: back,
+        key: back, key_line: text,
+        text, muted: text, icon: text, accent: link, focus: on,
+        ok: text, warn: text, bad: text, brand: text, shadow: 0.0,
+    }
+}
+
+/// `n` of a hundred parts of `b` in `a`.
+fn blend(a: u32, b: u32, n: u32) -> u32 {
+    let out: u32 = 0
+    for at in [16u32, 8, 0] { out |= (((a >> at) & 255) * (100 - n) + ((b >> at) & 255) * n) / 100 << at }
+    out
+}
+
 // ---- the capsule ----
 
 pub const PLATE: u32 = 0x161616
