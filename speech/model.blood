@@ -88,6 +88,10 @@ fn Model.sized(m: Model, p: Piece) -> bool needs { std.sys.Host } {
     } catch { std.sys.IoError { .. } => false }
 }
 
+fn deleted(path: str) -> bool needs { std.sys.Host } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
 /// Deletes the model and nothing else that may be in its folder. A missing model is fine.
 pub fn Model.remove(m: Model) needs { std.sys.Host } fails { bfazai.Fail } {
     let left: u64 = 0
@@ -98,7 +102,7 @@ pub fn Model.remove(m: Model) needs { std.sys.Host } fails { bfazai.Fail } {
     m.sweep(0)
     if left > 0 { fail bfazai.Fail { msg: "couldn't remove the voice model from ${m.dir}" } }
     // Fails when something else is in there, which then stays.
-    std.sys.Fs.remove(m.dir) catch { std.sys.IoError { .. } => {} }
+    let _ = deleted(m.dir)
 }
 
 /// Deletes what downloads left behind `older` nanoseconds ago or more.
@@ -109,7 +113,7 @@ fn Model.sweep(m: Model, older: i64) needs { std.sys.Host } {
         if !e.name.starts_with(TEMP) { continue }
         let path: str = "${m.dir}/${e.name}"
         let old: bool = try { now - std.sys.Fs.stat(path)?.modified.ns >= older } catch { std.sys.IoError { .. } => false }
-        if old || older == 0 { std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => {} } }
+        if old || older == 0 { let _ = deleted(path) }
     }
 }
 
@@ -306,7 +310,7 @@ fn Download.finish(mut d: Download, p: Piece) needs { bfazai.sys.Sys, std.sys.Ho
 fn Download.drop_temp(mut d: Download) needs { bfazai.sys.Sys, std.sys.Host } {
     bfazai.sys.close(d.file)
     d.file = -1
-    if d.temp != "" { std.sys.Fs.remove(d.temp) catch { std.sys.IoError { .. } => {} } }
+    if d.temp != "" { let _ = deleted(d.temp) }
     d.temp = ""
 }
 

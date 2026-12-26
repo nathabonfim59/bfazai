@@ -173,7 +173,8 @@ pub fn Pages.progress(mut p: Pages, said: str) -> bool {
     if all.len() < 2 { return false }
     let two: Vec<str> = all[all.len() - 2].split(" ")
     if two.len() != 2 { return false }
-    let (done, total) = try { (std.num.parse_u64(two[0])?, std.num.parse_u64(two[1])?) } catch { _ => return false }
+    let done: u64 = std.num.parse_u64(two[0]) ?? 0
+    let total: u64 = std.num.parse_u64(two[1]) ?? 0
     if total == 0 || done == p.voice.done { return false }
     p.voice.done = std.num.min(done, total)
     p.voice.total = total
@@ -254,8 +255,7 @@ fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f6
     }
     let local: bool = s.speak_engine == "local"
     let known: bool = v.looked == s.speak_engine
-    // A model that is only missing has its own row, with the download.
-    let wrong: bool = known && v.problem != "" && v.model != "absent"
+    let wrong: bool = p.broken()
     if wrong {
         rows.push(Line {
             icon: bfazai.icons.WARN, tone: k.warn, title: "It can't speak", hint: "${capital(v.problem)}.", hint_tone: k.warn,
@@ -264,7 +264,7 @@ fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f6
         })
         if local { rows.push(Line { icon: bfazai.icons.SPEAKER, tone: k.icon, title: "System voice", hint: "The voices this computer already has, in English and Portuguese.", hint_tone: k.muted, control: .Push("Use the system voice", .Voice(.UseSystem)) }) }
     }
-    if local { p.model_rows(k, known, wrong, mut rows) } else if !wrong {
+    if local { p.model_rows(k, mut rows) } else if !wrong {
         for i in 0..2 {
             let f: Field = all[VOICE_EN + i].clone()
             let gone: bool = known && f.at > f.options.len() - 1
@@ -280,8 +280,13 @@ fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f6
     rows
 }
 
+/// Whether the chosen engine can't speak. A model that is only missing has its own row, with the download.
+fn Pages.broken(p: Pages) -> bool { p.voice.looked == p.settings.speak_engine && p.voice.problem != "" && p.voice.model != "absent" }
+
 /// The local model: what it is, how far its download is, and a test.
-fn Pages.model_rows(p: Pages, k: bfazai.theme.Theme, known: bool, wrong: bool, mut rows: Vec<Line>) {
+fn Pages.model_rows(p: Pages, k: bfazai.theme.Theme, mut rows: Vec<Line>) {
+    let known: bool = p.voice.looked == "local"
+    let wrong: bool = p.broken()
     let v: Panel = p.voice.clone()
     let here: bool = v.model == "here" || v.model == "borrowed"
     let busy: bool = v.downloading || v.removing

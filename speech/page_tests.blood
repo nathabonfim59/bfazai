@@ -139,6 +139,7 @@ test "the keyboard reaches every button of the group, at any size" {
 test "every state of the group can be drawn" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let dir: str = std.sys.Env.var("BFAZAI_WINDOW_SHEETS") ?? ""
+        assert states().len() == 9
         if dir != "" { voice_sheets(dir)? }
     }
 }
@@ -146,32 +147,9 @@ test "every state of the group can be drawn" {
 fn voice_sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
     let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
     for light in [false, true] {
-        let all: Vec<Pages> = [Pages { tab: 1 }, speaking("")]
-        let p: Pages = speaking("local")
-        p.voiced("list local", local_said("the voice model isn't downloaded", "absent"))
-        all.push(p.clone())
-        let _ = p.act(.Voice(.Download))
-        let _ = p.progress("30000000 65000000\n")
-        all.push(p.clone())
-        p.voiced("download", "ok\n")
-        p.voiced("list local", local_said("", "here"))
-        all.push(p.clone())
-        p.voiced("list local", local_said("the fazai-voice program isn't installed", ""))
-        all.push(p.clone())
-        p = speaking("system")
-        p.voiced("list system", "$HAVE\nok\n")
-        p.settings.speak_voice_pt = "rhvoice/Gone"
-        let _ = p.act(.Voice(.Try(0)))
-        all.push(p.clone())
-        p.voiced("try en", "! no sound came out\n")
-        p.ring = true
-        p.focus = .Some(.Voice(.Try(0)))
-        all.push(p.clone())
-        p.voiced("list system", "! speech-dispatcher isn't installed\n")
-        all.push(p.clone())
         for w in [900.0f64, 480.0] {
             let shots: Vec<bfazai.paint.Canvas> = []
-            for one in all {
+            for one in states() {
                 let q: Pages = one.clone()
                 q.light = light
                 q.body_at = 100_000.0
@@ -180,4 +158,31 @@ fn voice_sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys
             bfazai.paint.sheet("$dir/voice-${if w > 500.0 { "wide" } else { "small" }}-${if light { "light" } else { "dark" }}.png", shots, 3, 960)?
         }
     }
+}
+
+fn states() -> Vec<Pages> {
+    let all: Vec<Pages> = [Pages { tab: 1 }, speaking("")]
+    let p: Pages = speaking("local")
+    p.voiced("list local", local_said("the voice model isn't downloaded", "absent"))
+    all.push(p.clone())
+    let _ = p.act(.Voice(.Download))
+    let _ = p.progress("30000000 65000000\n")
+    all.push(p.clone())
+    p.voiced("download", "ok\n")
+    p.voiced("list local", local_said("", "here"))
+    all.push(p.clone())
+    p.voiced("list local", local_said("the fazai-voice program isn't installed", ""))
+    all.push(p.clone())
+    p = speaking("system")
+    p.voiced("list system", "$HAVE\nok\n")
+    p.settings.speak_voice_pt = "rhvoice/Gone"
+    let _ = p.act(.Voice(.Try(0)))
+    all.push(p.clone())
+    p.voiced("try en", "! no sound came out\n")
+    p.ring = true
+    p.focus = .Some(.Voice(.Try(0)))
+    all.push(p.clone())
+    p.voiced("list system", "! speech-dispatcher isn't installed\n")
+    all.push(p.clone())
+    all
 }

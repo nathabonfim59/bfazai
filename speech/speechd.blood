@@ -215,7 +215,7 @@ fn System.start(mut s: System, now: u64) -> str needs { bfazai.sys.Sys, std.sys.
     let env: Vec<str> = []
     for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
     let argv: Vec<str> = [s.program.clone(), "--spawn", "--communication-method", "unix_socket", "--socket-path", s.socket.clone()]
-    s.starter.push(bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", capture: false }) catch { _ => return "speech-dispatcher didn't start" })
+    s.starter.push(bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", capture: false }) catch { bfazai.sys.SysError { .. } => return "speech-dispatcher didn't start" })
     s.start_by = now + s.times.start
     ""
 }
@@ -269,8 +269,8 @@ fn System.connect(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host 
 
 /// Closes the connection, or leaves it in good order when a message may still play.
 fn System.hang_up(mut s: System, now: u64) needs { bfazai.sys.Sys } {
-    while !s.talk.is_empty() {
-        let t: Talk = s.talk.remove(0) catch { NotFound { .. } => return }
+    for gone in std.mem.take(mut s.talk) {
+        let t: Talk = gone.clone()
         if t.message is .None {
             bfazai.sys.close(t.fd)
             continue
@@ -337,8 +337,8 @@ pub fn System.idle(s: System) -> bool { s.talk.is_empty() && s.look.is_empty() &
 pub fn System.pump(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     s.await_start(now)
     let still: Vec<Talk> = []
-    while !s.leaving.is_empty() {
-        let t: Talk = s.leaving.remove(0) catch { NotFound { .. } => break }
+    for gone in std.mem.take(mut s.leaving) {
+        let t: Talk = gone.clone()
         if t.left(now) { bfazai.sys.close(t.fd) } else { still.push(t) }
     }
     s.leaving = still

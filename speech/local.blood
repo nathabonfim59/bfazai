@@ -80,8 +80,8 @@ fn is_program(path: str) -> bool needs { std.sys.Host } {
 /// Where the program is, or "": beside bfazai, in the lib folders of the same prefix, where fazai's
 /// own package installs it, then in PATH.
 pub fn find_helper() -> str needs { std.sys.Host } {
-    let me: str = std.sys.Process.self_path() catch { _ => "" }
-    let dir: str = std.path.parent(me) catch { NotFound { .. } => "" }
+    let me: str = std.sys.Process.self_path() ?? ""
+    let dir: str = std.path.parent(me) ?? ""
     let places: Vec<str> = if dir == "" { [] } else { ["$dir/$HELPER", "$dir/../lib/bfazai/$HELPER", "$dir/../lib/fazai/$HELPER"] }
     places.push("/usr/lib/fazai/$HELPER")
     for p in places { if is_program(p) { return p.clone() } }
@@ -161,7 +161,7 @@ fn Local.start(mut l: Local) -> str needs { bfazai.sys.Sys, std.sys.Host } {
     let env: Vec<str> = []
     for k in LOCAL_ENV { if std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
     // The root and not bfazai's own folder, which could then not be unmounted or deleted.
-    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", stdin: true }) catch { _ => return "the voice program couldn't be started" }
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", stdin: true }) catch { bfazai.sys.SysError { .. } => return "the voice program couldn't be started" }
     l.run.push(Helper { child, io: bfazai.sys.lines(MAX_EVENT) })
     ""
 }
@@ -209,8 +209,8 @@ pub fn Local.kill(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
 
 /// Lets the helper go, and with it the line that plays.
 pub fn Local.rest(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
-    while !l.run.is_empty() {
-        let h: Helper = l.run.remove(0) catch { NotFound { .. } => return }
+    for gone in std.mem.take(mut l.run) {
+        let h: Helper = gone.clone()
         bfazai.sys.close(h.child.stdin)
         h.child.stdin = -1
         h.leave_by = now + QUIT_GRACE
@@ -226,8 +226,8 @@ fn Local.over(mut l: Local, move e: End) {
 
 /// Kills the helper. It is reaped later.
 fn Local.end_helper(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
-    while !l.run.is_empty() {
-        let h: Helper = l.run.remove(0) catch { NotFound { .. } => return }
+    for gone in std.mem.take(mut l.run) {
+        let h: Helper = gone.clone()
         let _ = h.child.kill_group()
         h.leave_by = std.num.max(now, 1)
         l.leaving.push(h)
@@ -267,8 +267,8 @@ pub fn Local.idle(l: Local) -> bool { l.run.is_empty() && l.leaving.is_empty() }
 
 pub fn Local.pump(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
     let still: Vec<Helper> = []
-    while !l.leaving.is_empty() {
-        let h: Helper = l.leaving.remove(0) catch { NotFound { .. } => break }
+    for gone in std.mem.take(mut l.leaving) {
+        let h: Helper = gone.clone()
         if h.child.try_wait() != .Running {
             // What it may have started goes with it.
             let _ = h.child.kill_group()
@@ -276,7 +276,7 @@ pub fn Local.pump(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
             continue
         }
         if now >= h.leave_by { let _ = h.child.kill_group() }
-        still.push(h)
+        still.push(h.clone())
     }
     l.leaving = still
     if !l.run.is_empty() { l.listen(now) }

@@ -40,7 +40,7 @@ pub fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bf
         return
     }
     let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => fail wrong("can't watch for signals") }
-    defer w.close() catch { std.sys.IoError { .. } => {} }
+    defer { let _ = try { w.close()?; true } catch { std.sys.IoError { .. } => false } }
     let stop: i32 = if std.sys.Signals.poll_fd(w) is .Some(fd) { fd.raw_fd() } else { -1 }
     if what == "test" {
         let (text, wav) = test_words(rest)?
