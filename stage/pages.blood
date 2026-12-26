@@ -310,7 +310,8 @@ fn Page.watch(mut p: Page, now: u64) -> u64 {
     if p.asked == 0 { p.asked = now }
     if now >= p.asked + ANSWER_TIME {
         p.state = .Hung
-        return 0
+        // At once, so that whoever asks shows it before resting.
+        return now + 1
     }
     p.asked + ANSWER_TIME
 }

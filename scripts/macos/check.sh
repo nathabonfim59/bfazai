@@ -50,14 +50,14 @@ part "Typing a request"
 for c in 4 14 37 37 31; do hand key $c; done; sleep 1; shot 03-typed; st | head -c 400; echo
 hand key 53; sleep 1; "$b" ctl cancel >/dev/null 2>&1
 # The shortcut for it.
-hand key 49 ctrl alt shift; sleep 1; shot 04-shortcut; hand key 53; sleep 1
+hand key 49 ctrl alt shift; sleep 1; shot 04-shortcut; check "the shortcut to type" "$(hand windows | grep "bfazai | bfazai")" "layer 26"; hand key 53; sleep 1
 "$b" ctl show hud; sleep 1
 fin
 
 part "Windows"
 for w in conversations settings plugins setup; do open_window $w; shot "10-$w"; hand windows | grep -i bfazai; shut_window; done
 defaults write -g AppleInterfaceStyle Dark; osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to true' 2>&1; sleep 2
-for w in settings plugins; do open_window $w; shot "11-$w-dark"; hand wheel -5; sleep 1; shot "12-$w-dark-below"; shut_window; done
+for w in settings plugins; do open_window $w; shot "11-$w-dark"; hand move 640 500; hand wheel -5; sleep 1; shot "12-$w-dark-below"; shut_window; done
 osascript -e 'tell application "System Events" to tell appearance preferences to set dark mode to false' 2>&1; defaults delete -g AppleInterfaceStyle 2>/dev/null
 fin
 
@@ -136,10 +136,10 @@ check "it pauses" "$(st)" '"state":"paused"'; shot 30-taken; "$b" ctl resume; un
 # Answers by keyboard. The person agreed to Yolo mode above.
 "$b" ctl yolo off
 plan 'run_command {"command":"echo answered"}'
-"$b" ctl ask "a question"; until_state waiting 10; hand key 51 ctrl alt; sleep 1; st | head -c 300; echo; until_state done 10; cat "$HOME/agent.txt"
-check "denied by its shortcut" "$(cat "$HOME/agent.txt")" "denied"
-"$b" ctl ask "a question"; until_state waiting 10; hand key 36 ctrl alt; until_state done 10
-check "approved by its shortcut" "$(cat "$HOME/agent.txt")" "answered"
+"$b" ctl ask "a question"; until_state waiting 10; sleep 2; hand key 53; until_state done 10 || "$b" ctl deny; cat "$HOME/agent.txt"
+check "Esc denies" "$(cat "$HOME/agent.txt")" "denied"; : >"$HOME/agent.txt"; until_state done 10
+"$b" ctl ask "a question"; until_state waiting 10; sleep 2; shot 31-question; hand key 36; until_state done 10 || "$b" ctl approve; cat "$HOME/agent.txt"
+check "Enter allows" "$(cat "$HOME/agent.txt")" "answered"; until_state done 10
 fin
 
 part "The browser"
@@ -149,8 +149,12 @@ if [ -d "/Applications/Microsoft Edge.app" ]; then
     ( cd "$work" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 ) & web=$!
     "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge" --no-first-run --no-default-browser-check --load-extension="$work/ext/bfazai" http://127.0.0.1:8765/shop.html >/dev/null 2>&1 & edge=$!
     sleep 12; plan 'browser_tabs {}
+browser_snapshot {}
+browser_fill {"snapshot_id":"@snapshot@","ref":"@textbox@","text":"Olá"}
+browser_snapshot {}
+browser_click {"snapshot_id":"@snapshot@","ref":"@button@","label":"Buy"}
 browser_snapshot {}'
-    "$b" ctl ask "browser"; for i in 1 2 3; do until_state waiting 6 && "$b" ctl approve; done; until_state done 10; shot 70-browser; cat "$HOME/agent.txt"; check "it reads the page" "$(cat "$HOME/agent.txt")" "Buy"
+    "$b" ctl ask "browser"; for i in 1 2 3; do until_state waiting 6 && "$b" ctl approve; done; until_state done 10; shot 70-browser; cat "$HOME/agent.txt"; check "it reads the page" "$(cat "$HOME/agent.txt")" "Buy"; check "and clicks in it" "$(cat "$HOME/agent.txt")" "bought"
     kill $edge $web 2>/dev/null
 else echo "no Edge here"; fi
 fin

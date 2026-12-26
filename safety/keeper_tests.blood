@@ -20,7 +20,7 @@ pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
 /// Starts `script` below a keeper.
 fn keeping(script: str) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
     // A program that macOS sees for the first time is looked at before it runs.
-    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 2") } else { script }
+    let line: str = if std.os.macos() { script.replace("sleep 0.4", "sleep 6") } else { script }
     start(pretend(), bfazai.sys.Spawn { argv: ["/bin/sh", "-c", bfazai.sys.line_here(line)], env: ["PATH=/usr/bin:/bin", "BFAZAI_COMMAND=m1"], cwd: "/" })?
 }
 

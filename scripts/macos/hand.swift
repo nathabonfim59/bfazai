@@ -3,7 +3,13 @@ import AppKit
 let a = Array(CommandLine.arguments.dropFirst())
 func n(_ i: Int) -> Double { i < a.count ? Double(a[i]) ?? 0 : 0 }
 func mouse(_ t: CGEventType, _ p: CGPoint) { CGEvent(mouseEventSource: nil, mouseType: t, mouseCursorPosition: p, mouseButton: .left)?.post(tap: .cghidEventTap); usleep(60000) }
-func key(_ code: Int, _ flags: CGEventFlags) { for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down); e?.flags = flags; e?.post(tap: .cghidEventTap); usleep(60000) } }
+// With the modifiers pressed as keys too: shortcuts of the system go by what is down.
+func key(_ code: Int, _ flags: CGEventFlags) {
+    let mods: [(CGEventFlags, Int)] = [(.maskControl, 59), (.maskAlternate, 58), (.maskShift, 56), (.maskCommand, 55)]
+    var now: CGEventFlags = []
+    for (m, c) in mods where flags.contains(m) { now.insert(m); let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(c), keyDown: true); e?.flags = now; e?.post(tap: .cghidEventTap); usleep(40000) }
+    defer { for (m, c) in mods where flags.contains(m) { now.remove(m); let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(c), keyDown: false); e?.flags = now; e?.post(tap: .cghidEventTap); usleep(40000) } }
+    for down in [true, false] { let e = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: down); e?.flags = flags; e?.post(tap: .cghidEventTap); usleep(60000) } }
 let p = CGPoint(x: n(1), y: n(2))
 switch a.first {
 case "move": mouse(.mouseMoved, p)

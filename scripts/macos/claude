@@ -34,13 +34,14 @@ for line in sys.stdin:
         if not step.strip(): continue
         name, args = step.split(" ", 1)
         # "@some words@" stands for the first element of the last list whose line has these words, "@snapshot@" for the list.
-        args = args.replace("@snapshot@", next((l.split()[1] for l in last.splitlines() if l.startswith("Snapshot:")), "none"))
+        args = args.replace("@snapshot@", next((l.split()[1] for l in last.splitlines() if l.startswith("Snapshot")), "none"))
         while args.count("@") >= 2:
             want = args.split("@")[1]
-            args = args.replace(f"@{want}@", next((l.split("ref=")[1].split()[0] for l in last.splitlines() if "ref=" in l and want in l), "9999"))
+            line = next((l for l in last.splitlines() if want in l and ("ref=" in l or "@e" in l)), "ref=9999")
+            args = args.replace(f"@{want}@", line.split("ref=")[1].split()[0] if "ref=" in line else line.split()[0].replace("@", "\\u0040"))
         r = rpc("tools/call", {"name": name, "arguments": json.loads(args)})
         text = "".join(c.get("text", "[" + c["type"] + "]") for c in r["content"]) if isinstance(r, dict) and "content" in r else json.dumps(r)
-        if name == "elements": last = text
+        if name in ("elements", "browser_snapshot"): last = text
         log(f"> {name} {args}\n{text[:2500]}")
     out({"type": "assistant", "uuid": f"u{n}", "message": {"id": f"m{n}", "content": [{"type": "text", "text": "All done with the plan."}]}})
     out({"type": "result", "subtype": "success", "is_error": False, "result": "All done with the plan.", "total_cost_usd": 0})
