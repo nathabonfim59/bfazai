@@ -281,7 +281,7 @@ fn shorten(s: str, n: u64) -> str {
 /// since the title is on the screen anyway.
 fn Filter.private(f: Filter, s: str) -> bool {
     if s.contains("@") || s.contains("://") || std.text.ascii_lower_str(s).starts_with("www.") || found(f.secret, s) { return true }
-    if s.starts_with("/") || s.starts_with("~/") || s.contains(":\\") || std.text.count(s, "/") > 1 { return true }
+    if s.starts_with("/") || s.starts_with("~/") || s.starts_with("\\\\") || s.contains(":\\") || std.text.count(s, "/") > 1 { return true }
     let digits: u64 = 0
     let run: Run = Run {}
     for c in s.chars() {

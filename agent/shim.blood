@@ -78,8 +78,8 @@ fn shim(text: str) -> Option<Shim> {
     .Some(f)
 }
 
-/// The program and first words that a command file stands for, with no command prompt between.
-fn unwrapped(file: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+/// The program and first words that a command file stands for, with no command prompt between. `path` is where to look for Node.js.
+pub fn unwrapped(file: str, path: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Fs } fails { bfazai.Fail } {
     let raw: Vec<u8> = std.sys.Fs.read(file) catch { std.sys.IoError { .. } => fail bfazai.Fail { msg: "$file can't be read" } }
     let text: str = if raw.len() > SHIM_MOST { "" } else { std.text.from_utf8_lossy(raw) }
     let .Some(s) = shim(text) else { fail bfazai.Fail { msg: "$file isn't a command file as npm writes it, and bfazai starts no other" } }
@@ -88,7 +88,7 @@ fn unwrapped(file: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails
     if !(std.sys.Fs.exists(target) ?? false) { fail bfazai.Fail { msg: "$file names a program that isn't there" } }
     if !s.node { return [target] }
     let node: str = "$dir/node.exe"
-    if !(std.sys.Fs.exists(node) ?? false) { node = bfazai.sys.program_at("node.exe", std.sys.Env.var("PATH") ?? "") }
+    if !(std.sys.Fs.exists(node) ?? false) { node = bfazai.sys.program_at("node.exe", path) }
     if node == "" { fail bfazai.Fail { msg: "$file needs Node.js, which isn't in PATH" } }
     [node, target]
 }

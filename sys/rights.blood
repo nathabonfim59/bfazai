@@ -73,6 +73,54 @@ fn my_account() -> str needs { Sys } {
     ""
 }
 
+/// What an app from the Store is started by: a file with nothing in it but where the program is, which is
+/// the third of its texts. "" for any other data.
+fn alias_of(b: std.bytes.Bytes) -> str {
+    if b.len() < 12 || four(b, 0) != 0x8000_001b { return "" }
+    let end: u64 = 8 + (four(b, 4) & 0xffff).to_u64()
+    if end > b.len() { return "" }
+    let units: Vec<u16> = []
+    let ends: u64 = 0
+    let at: u64 = 12
+    while at + 1 < end {
+        let u: u16 = b.byte(at).to_u16() | b.byte(at + 1).to_u16() << 8
+        at += 2
+        if u != 0 {
+            if ends == 2 { units.push(u) }
+            continue
+        }
+        ends += 1
+        if ends == 3 {
+            units.push(0u16)
+            return narrow(units).replace("\\", "/")
+        }
+    }
+    ""
+}
+
+/// The program that such a file starts, or "" for any other file.
+pub fn app_alias(path: str) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let fd: i32 = w_open_place(path, true, 0x80, 7)
+        if fd < 0 { return "" }
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(16384)
+        let n: Vec<u32> = [0]
+        let ok: bool = Sys.w_control(fd.to_u64(), 0x000900a8, 0, 0, mut b.slice_mut(0, 16384), 16384, mut n.items.slice_mut(0, 1), 0) != 0
+        w_close(fd)
+        if !ok { return "" }
+        b.truncate(n[0].to_u64())
+        return alias_of(b)
+    }
+    ""
+}
+
+/// Whether a program is where Windows keeps apps from the Store. It alone writes there and checks them;
+/// others often can't read it.
+pub fn packaged(path: str) -> bool needs { std.sys.Env } {
+    let dir: str = std.sys.Env.var("ProgramW6432") ?? std.sys.Env.var("ProgramFiles") ?? ""
+    dir != "" && std.text.ascii_lower_str(slashes(path)).starts_with(std.text.ascii_lower_str("${slashes(dir)}/WindowsApps/"))
+}
+
 /// Whether only the user and administrators can change a file or folder, and also what it leads to.
 pub fn only_mine(path: str) -> bool needs { Sys } {
     if std.os.target() is .Windows {
@@ -85,6 +133,8 @@ pub fn only_mine(path: str) -> bool needs { Sys } {
             let ok: bool = Sys.a_rights(fd.to_u64(), 5, mut b.slice_mut(0, 16384), 16384, mut n.items.slice_mut(0, 1)) != 0
             w_close(fd)
             if !ok || others_change(b, me) != "" { return false }
+            // It leads nowhere that can be opened.
+            if links && app_alias(path) != "" { return true }
         }
         return true
     }
@@ -110,6 +160,18 @@ fn rights_of(owner: Vec<u32>, who: Vec<u32>, mask: u32, kind: u8 = 0, flags: u8 
         for x in l { b.push_u32_le(x) }
     }
     b
+}
+
+test "what an app's alias starts" {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let said: str = "Pack\0Pack!App\0C:\\Program Files\\WindowsApps\\a.exe\x000\0"
+    b.push_u32_le(0x8000_001b)
+    b.push_u32_le(4 + 2 * said.len().to_u32())
+    b.push_u32_le(3)
+    for i in 0..said.len() { b.push_u16_le(said.byte(i).to_u16()) }
+    assert alias_of(b) == "C:/Program Files/WindowsApps/a.exe"
+    b.truncate(b.len() - 4)
+    assert alias_of(b) == "" && alias_of(std.bytes.Bytes.new()) == ""
 }
 
 test "who can change a file on Windows" {

@@ -41,13 +41,35 @@ fn trusted(d: str) -> bool needs { bfazai.sys.Sys } {
     i.what == .Folder && bfazai.sys.only_mine(d)
 }
 
+/// Where no plugin may write: programs are started from there. bfazai's own folder is one, wherever it is.
+pub fn closed_folders(home: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, bfazai.sys.Sys } {
+    let out: Vec<str> = program_folders(home)
+    let me: str = tidy(bfazai.sys.slashes(std.sys.Process.self_path() ?? ""))
+    if me == "" { return out }
+    for exe in [me.clone(), real_path(me)] {
+        let dir: str = up_of(exe) ?? continue
+        let more: Vec<str> = [dir.clone()]
+        for x in ["lib", "share"] { for n in ["bfazai", "fazai"] { more.push("${up_of(dir) ?? dir}/$x/$n") } }
+        let up: str = dir.clone()
+        loop {
+            if low(up).ends_with(".app") { more.push(up.clone()) }
+            up = up_of(up) ?? break
+        }
+        for d in more { if !out.contains(d) { out.push(d.clone()) } }
+    }
+    out
+}
+
 /// Finds a program, or "".
 pub fn find_program(home: str, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env } {
     for d in program_folders(home) {
         if !trusted(d) { continue }
         if std.os.windows() {
-            // What can be started without a shell in between.
-            for p in ["$d/$name.exe", "$d/$name"] { if std.text.ascii_lower_str(p).ends_with(".exe") && try { bfazai.sys.at_path(p)? } is .Ok(f) && f.what == .File { return p.clone() } }
+            // What can be started without a shell in between: a program, or npm's command file for one.
+            for p in ["$d/$name.exe", "$d/$name.cmd", "$d/$name"] {
+                if !low(p).ends_with(".exe") && !low(p).ends_with(".cmd") { continue }
+                if try { bfazai.sys.at_path(p)? } is .Ok(f) && f.what == .File || bfazai.sys.app_alias(p) != "" { return p.clone() }
+            }
             continue
         }
         if try { bfazai.sys.at_path("$d/$name")? } is .Ok(i) && i.what == .File && i.mode & 0o111 != 0 { return "$d/$name" }
@@ -55,25 +77,43 @@ pub fn find_program(home: str, name: str) -> str needs { bfazai.sys.Sys, std.sys
     ""
 }
 
-fn Room.program(r: Room, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { No } {
+/// Where a program is, and what it really starts: the alias of an app can't be opened as a file.
+fn behind(p: str) -> Option<str> needs { bfazai.sys.Sys, std.sys.Fs } {
+    let alias: str = if std.os.windows() { bfazai.sys.app_alias(p) } else { "" }
+    if alias != "" { .Some(alias) } else { resolved(p) }
+}
+
+/// What starts the program: its path, or Node.js and a script for npm's command file.
+fn Room.program(r: Room, name: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { No } {
     let p: str = find_program(r.files.home, name)
     if p == "" { fail No { msg: "$name isn't installed, or isn't in a folder of PATH bfazai trusts" } }
     // A link called "notes" to bash is still bash, and a program the plugin could have written itself is
     // not the one the user agreed to.
-    let real: str = resolved(p) ?? fail No { msg: "can't tell what $name is" }
+    let real: str = behind(p) ?? fail No { msg: "can't tell what $name is" }
     let base: str = std.path.file_name_in(std.path.host_flavor(), real) ?? name
+    let start: Vec<str> = [p.clone()]
     if std.os.windows() {
-        // Windows loads libraries from beside a program before any other place.
-        for x in [p.clone(), real.clone(), up_of(real) ?? real.clone()] { if !bfazai.sys.only_mine(x) { fail denied("others on this computer can change $x") } }
-        if low(base).ends_with(".exe") { base = base[0..base.len() - 4].clone() }
+        if low(real).ends_with(".cmd") { start = bfazai.agent.unwrapped(real, std.text.join(r.trusted_folders(), ";")) catch { bfazai.Fail { msg } => fail No { msg } } }
+        for f in [p.clone(), real.clone()] { r.unchanged(f)? }
+        for f in start { r.unchanged(f)? }
+        for e in [".exe", ".cmd"] { if low(base).ends_with(e) { base = base[0..base.len() - 4].clone() } }
     }
     let why: str = forbidden(base)
     if why != "" && base != "busybox" && base != "toybox" { fail denied("$name is really $base, and $why") }
     let mine: Vec<str> = [r.files.data.clone()]
     // Switched off or not: it may have written there before.
     for g in r.files.now.grants { if g.write { mine.push(g.path.clone()) } }
-    for d in mine { if inside(real_path(d), real) || inside(d, p) { fail denied("$name is in a folder this plugin can write to") } }
-    p
+    for f in start { for d in mine { if inside(real_path(d), behind(f) ?? f) || inside(real_path(d), real) || inside(d, p) || inside(d, f) { fail denied("$name is in a folder this plugin can write to") } } }
+    start
+}
+
+/// Refuses a file on Windows that others can change, by itself, where it leads or what is beside it: Windows
+/// loads libraries from there before any other place.
+fn Room.unchanged(r: Room, file: str) needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { No } {
+    for f in [file.clone(), behind(file) ?? file.clone()] {
+        if bfazai.sys.packaged(f) { continue }
+        for x in [f.clone(), up_of(f) ?? f.clone()] { if !bfazai.sys.only_mine(x) { fail denied("others on this computer can change $x") } }
+    }
 }
 
 fn Room.listed(r: Room, argv: Vec<str>) fails { No } {
@@ -91,13 +131,19 @@ fn Room.listed(r: Room, argv: Vec<str>) fails { No } {
 
 /// The path of a program named in permissions.commands, or "".
 fn Room.which(r: Room, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } {
-    for rule in r.manifest.permissions.commands { if rule.split(" ")[0] == name { return r.program(name) ?? "" } }
+    for rule in r.manifest.permissions.commands { if rule.split(" ")[0] == name {
+        // The last is what is about it; before it is only Node.js.
+        let p: Vec<str> = r.program(name) catch { No { .. } => return "" }
+        return p[p.len() - 1].clone()
+    } }
     ""
 }
 
+fn Room.trusted_folders(r: Room) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Env } { program_folders(r.files.home).filter { d => trusted(d) } }
+
 /// The environment for a plugin's programs: never what could hold a key, and a PATH of trusted folders.
 fn Room.environment(r: Room) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Env } {
-    let dirs: Vec<str> = program_folders(r.files.home).filter { d => trusted(d) }
+    let dirs: Vec<str> = r.trusted_folders()
     let out: Vec<str> = bfazai.tools.clean_env().filter { v => !v.starts_with("PATH=") }
     out.push("PATH=${if std.os.windows() { std.text.join(dirs, ";").replace("/", "\\") } else { std.text.join(dirs, ":") }}")
     if r.mark != "" { out.push("${bfazai.origin.MARK}=${r.mark}") }
@@ -106,11 +152,10 @@ fn Room.environment(r: Room) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Env } {
 
 fn Room.run(mut r: Room, q: Run) -> Ran needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
     r.listed(q.argv)?
-    let path: str = r.program(q.argv[0])?
+    let argv: Vec<str> = r.program(q.argv[0])?
+    for i in 1..q.argv.len() { argv.push(q.argv[i].clone()) }
     r.files.make_data()?
     let cwd: str = r.files.folder(if q.cwd == "" { "." } else { q.cwd }) catch { No { why, msg } => fail No { why, msg: "cwd: $msg" } }
-    let argv: Vec<str> = q.argv.clone()
-    argv[0] = path.clone()
     let now: u64 = std.sys.Clock.now()
     let until: u64 = now + (q.seconds * 1.0e9).to_u64()
     let k: bfazai.keeper.Kept = bfazai.keeper.start(r.keeper(), bfazai.sys.Spawn { argv, env: r.environment(), cwd, stdin: true }) catch { e => fail No { msg: "can't run ${q.argv[0]}: ${e.text()}" } }

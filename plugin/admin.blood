@@ -24,9 +24,9 @@ fn Plugins.manifest_of(p: Plugins, id: str) -> Manifest fails { No } {
 pub fn Plugins.places(p: Plugins, m: Manifest, you: Choices) -> (Vec<Place>, str) needs { std.sys.Fs, bfazai.sys.Sys } { places_now(m, p.setup.home, p.setup.private, p.setup.protected, you) }
 
 /// Checks a folder, or with `file` a file, that the user names.
-fn Plugins.user_path(p: Plugins, full: str, file: bool, write: bool) -> UserFolder needs { std.sys.Fs, bfazai.sys.Sys, std.sys.Env } fails { No } {
+fn Plugins.user_path(p: Plugins, full: str, file: bool, write: bool) -> UserFolder needs { std.sys.Process, std.sys.Fs, bfazai.sys.Sys, std.sys.Env } fails { No } {
     let f: UserFolder = check_user_path(p.setup.home, p.setup.private, full, file)?
-    let a: Reach = Reach { home: p.setup.home.clone(), data: "", protected: p.setup.protected.clone(), only: p.setup.only.clone(), programs: program_folders(p.setup.home), links: p.records.filter({ r => r.kept.link != "" }).map { r => r.kept.link.clone() }, starts: start_spots(p.setup.home, p.setup.private) }
+    let a: Reach = Reach { home: p.setup.home.clone(), data: "", protected: p.setup.protected.clone(), only: p.setup.only.clone(), programs: closed_folders(p.setup.home), links: p.records.filter({ r => r.kept.link != "" }).map { r => r.kept.link.clone() }, starts: start_spots(p.setup.home, p.setup.private) }
     a.check_grant(f.path, f.real)?
     if write { a.check_target(f.real)? }
     f.write = write
@@ -45,7 +45,7 @@ fn Setting.narrower(s: Setting, e: Entry) -> bool { rank(s.access) > rank(e.acce
 
 /// Makes the user's lists what the settings say now, and keeps where the plugin's own folders lead, after a
 /// yes to exactly that. `seen` is where they led in the question, `.None` when none was shown.
-fn Plugins.agree(p: Plugins, mut k: Kept, own: bool, m: Manifest, seen: Option<Vec<Place>>) needs { std.sys.Fs, bfazai.sys.Sys, std.sys.Env } fails { No } {
+fn Plugins.agree(p: Plugins, mut k: Kept, own: bool, m: Manifest, seen: Option<Vec<Place>>) needs { std.sys.Process, std.sys.Fs, bfazai.sys.Sys, std.sys.Env } fails { No } {
     let (now, wrong) = p.places(m, k.you)
     if wrong != "" && !own { fail denied(wrong.replace("not allowed: ", "")) }
     if seen is .Some(s) && s != now { fail No { msg: PLACES_CHANGED.clone() } }
@@ -215,7 +215,7 @@ fn full_path(home: str, path: str) -> str fails { No } {
 
 /// Where a folder leads that is about to be turned on: one of the plugin's own, or one the user names,
 /// which has to pass more.
-pub fn Plugins.folder_place(p: Plugins, id: str, path: str, write: bool) -> Place needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+pub fn Plugins.folder_place(p: Plugins, id: str, path: str, write: bool) -> Place needs { std.sys.Process, bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
     let m: Manifest = p.manifest_of(id)?
     let full: str = full_path(p.setup.home, path)?
     if access_of(m, p.setup.home, p.records[p.index(id)?].kept.you).at(.Permissions, full) is .Some(g) && g.write == write { return p.place_now(full, false)? }
@@ -246,7 +246,7 @@ pub fn Plugins.set_folder(mut p: Plugins, id: str, path: str, on: bool, write: b
 
 /// One the plugin asks for is switched back on, unless the user wants more or less than it asks for, or a
 /// folder around it stays off: those are the user's own choice and have to pass more.
-fn Plugins.turn_on_folder(p: Plugins, mut you: Choices, m: Manifest, full: str, write: bool, seen: Option<Place>) needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+fn Plugins.turn_on_folder(p: Plugins, mut you: Choices, m: Manifest, full: str, write: bool, seen: Option<Place>) needs { std.sys.Process, bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
     if access_of(m, p.setup.home, you).at(.Permissions, full) is .Some(d) {
         if !d.write || write {
             let at: Place = p.place_now(full, false)?
@@ -269,7 +269,7 @@ fn Plugins.turn_on_folder(p: Plugins, mut you: Choices, m: Manifest, full: str, 
 // ---- settings ----
 
 /// The paths a new value adds to a list that gives access, as the question shows them, and where they lead.
-pub fn Plugins.added_paths(p: Plugins, id: str, key: str, value: std.json.Value) -> (Vec<str>, Vec<Place>) needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+pub fn Plugins.added_paths(p: Plugins, id: str, key: str, value: std.json.Value) -> (Vec<str>, Vec<Place>) needs { std.sys.Process, bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
     let m: Manifest = p.manifest_of(id)?
     let home: str = p.setup.home.clone()
     let (out, at) = (Vec.new<str>(), Vec.new<Place>())
@@ -326,7 +326,7 @@ fn entry_at(list: Vec<Entry>, home: str, full: str) -> Option<u64> { list.find_i
 
 /// Gives a list new paths. Everything new is the user's yes and is checked as such; one bad path refuses the
 /// whole change. What leaves the list has no access left by another way under the same name.
-fn Plugins.set_paths(p: Plugins, mut you: Choices, m: Manifest, s: Setting, value: std.json.Value, seen: Option<Vec<Place>>) needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
+fn Plugins.set_paths(p: Plugins, mut you: Choices, m: Manifest, s: Setting, value: std.json.Value, seen: Option<Vec<Place>>) needs { std.sys.Process, bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { No } {
     let home: str = p.setup.home.clone()
     let gives: bool = s.access != "none"
     let before: Vec<Entry> = s.entries(home, you.saved(s.key))

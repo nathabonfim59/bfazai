@@ -31,6 +31,6 @@ pub fn find(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
 /// The program and the words that always come first, ready to be started.
 pub fn located(program: str, fix: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let file: str = find(program) ?? fail bfazai.Fail { msg: "find $program: not in PATH or ~/${std.text.join(user_bins(), ", ~/")}; $fix" }
-    if file.ends_with(".cmd") { return unwrapped(file)? }
+    if file.ends_with(".cmd") { return unwrapped(file, std.sys.Env.var("PATH") ?? "")? }
     [file]
 }

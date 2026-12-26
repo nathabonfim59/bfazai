@@ -59,7 +59,7 @@ fn list_of(v: std.json.Value, key: str) -> Vec<str> { if v.get_view(key) is .Som
 fn room_of(v: std.json.Value, move link: bfazai.sys.Lines, stand_in: str) -> Room needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
     let m: Manifest = manifest(text_of(v, "manifest"), flag_of(v, "own")) catch { bfazai.Fail { msg } => fail No { msg } }
     let home: str = text_of(v, "home")
-    let files: Reach = Reach { home, data: text_of(v, "data"), code: text_of(v, "code"), now: access_from(v), private: list_of(v, "private"), protected: list_of(v, "protected"), programs: program_folders(home), links: list_of(v, "links"), only: text_of(v, "only") }
+    let files: Reach = Reach { home, data: text_of(v, "data"), code: text_of(v, "code"), now: access_from(v), private: list_of(v, "private"), protected: list_of(v, "protected"), programs: closed_folders(home), links: list_of(v, "links"), only: text_of(v, "only") }
     let r: Room = Room { manifest: m, files, link, stand_in: stand_in.clone(), language: text_of(v, "language"), html_off: text_of(v, "html"), dry: flag_of(v, "dry"), mark: text_of(v, "mark") }
     r.values = values_from(r.manifest, v)
     if v.get_view("secrets") is .Some(s) && s is .Object { keys, values } { for i in 0..keys.len() { r.secrets.push((keys[i].clone(), values[i].as_str() ?? "")) } }

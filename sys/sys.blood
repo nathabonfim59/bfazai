@@ -299,6 +299,7 @@ pub shareable extern service Sys {
     @target(os: "windows") fn a_array(kind: u16, low: i32, n: u32) -> u64 = "SafeArrayCreateVector";
     @target(os: "windows") fn a_array_put(a: u64, @ptr at: [u32], @ptr v: [u32]) -> i32 = "SafeArrayPutElement";
     @target(os: "windows") fn a_to_screen(win: u64, @ptr mut p: [u32]) -> i32 = "ClientToScreen";
+    @target(os: "windows") fn w_control(h: u64, what: u32, none: u64, n: u32, @ptr mut out: [u8], room: u32, @ptr mut got: [u32], over: u64) -> i32 = "DeviceIoControl";
     @target(os: "windows") fn u_keep_out(win: u64, how: u32) -> i32 = "SetWindowDisplayAffinity";
     @target(os: "windows") fn u_kept_out(win: u64, @ptr mut how: [u32]) -> i32 = "GetWindowDisplayAffinity";
     @target(os: "windows") fn u_iconic(win: u64) -> i32 = "IsIconic";

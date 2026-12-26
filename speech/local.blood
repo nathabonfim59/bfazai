@@ -75,7 +75,7 @@ pub fn local(m: Model) -> Local { Local { model: m.clone() } }
 fn is_program(path: str) -> bool needs { std.sys.Host } {
     try {
         let st: std.sys.Stat = std.sys.Fs.stat(std.sys.Fs.resolve(path)?)?
-        st.kind == .File && st.mode & 0o111 != 0
+        st.kind == .File && (std.os.windows() || st.mode & 0o111 != 0)
     } catch { std.sys.IoError { .. } => false }
 }
 
@@ -84,12 +84,13 @@ fn is_program(path: str) -> bool needs { std.sys.Host } {
 pub fn find_helper() -> str needs { std.sys.Host } {
     let me: str = std.sys.Process.self_path() ?? ""
     let dir: str = std.path.parent(me) ?? ""
-    let places: Vec<str> = if dir == "" { [] } else { ["$dir/$HELPER", "$dir/../lib/bfazai/$HELPER", "$dir/../lib/fazai/$HELPER"] }
-    places.push("/usr/lib/fazai/$HELPER")
+    let name: str = if std.os.windows() { "$HELPER.exe" } else { HELPER.clone() }
+    let places: Vec<str> = if dir == "" { [] } else { ["$dir/$name", "$dir/../lib/bfazai/$name", "$dir/../lib/fazai/$name"] }
+    if !std.os.windows() { places.push("/usr/lib/fazai/$name") }
     for p in places { if is_program(p) { return p.clone() } }
     // A match in a relative folder could be anyone's.
-    let found: str = std.sys.which(HELPER, .AllowScripts) ?? ""
-    if found.starts_with("/") { found } else { "" }
+    let found: str = std.sys.which(name, .AllowScripts) ?? ""
+    if bfazai.sys.rooted(found) { found } else { "" }
 }
 
 /// Why it can't speak, or "". It starts nothing.
