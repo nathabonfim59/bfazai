@@ -38,7 +38,13 @@ pub struct Step {
     pub id: str
     pub tool: str
     pub title: str
+    /// Exactly what runs, is typed or is sent. What is said about it stands apart, so that it can't
+    /// be imitated in here.
     pub detail: str = ""
+    /// bfazai's words on how it runs.
+    pub how: str = ""
+    /// The agent's words on it.
+    pub note: str = ""
     pub status: Status = .Running
     pub error: str = ""
     pub start: i64 = 0
@@ -51,6 +57,8 @@ pub struct Approval {
     pub step: str
     pub title: str
     pub detail: str
+    pub how: str = ""
+    pub note: str = ""
     pub risk: str
     /// Monotonic time after which nobody answering means no.
     pub expires: u64
@@ -147,6 +155,8 @@ pub fn Step.json(s: Step) -> str {
     o.text("tool", s.tool)
     o.text("title", s.title)
     o.some("detail", s.detail)
+    o.some("how", s.how)
+    o.some("note", s.note)
     o.text("status", s.status.name())
     o.some("error", s.error)
     o.time("start", s.start)
@@ -161,6 +171,8 @@ pub fn Approval.json(a: Approval) -> str {
     o.text("step", a.step)
     o.text("title", a.title)
     o.text("detail", a.detail)
+    o.some("how", a.how)
+    o.some("note", a.note)
     o.text("risk", a.risk)
     o.end()
 }

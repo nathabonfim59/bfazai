@@ -162,7 +162,7 @@ fn open_file(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Fs, 
     Prepared {
         tool: "open_file",
         title: "Opening “${if label != "" { label } else { base_name(t.path) }}”",
-        detail: with_detail("open ${t.path}", a),
+        detail: "open ${t.path}",
         mutates: true,
         file: .Some(t.clone()),
         work: .Run {

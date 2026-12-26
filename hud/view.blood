@@ -14,11 +14,42 @@ const HOLD_MAX: u64 = 20_000_000_000
 const ARM: u64 = 500_000_000
 /// How many levels of the voice travel out through the dot field.
 const BARS: u64 = 14
-const DETAIL_LINES: u64 = 14
-const REPLY_LINES: u64 = 10
+/// Longer replies stay until they are put away.
+const HOLD_WORDS: u64 = 64
+/// What is left to read once the pointer moves away.
+const HOLD_LEAST: u64 = 100_000_000
+/// How long the copy button says that it did.
+const COPIED: u64 = 1_500_000_000
+/// How much of a reply shows before it is opened up.
+const REPLY_H: f64 = 208.0
 
 @derive(Copy, Eq)
-pub enum Press { Allow, Deny, Cancel, Resume, Close }
+pub enum Press {
+    Allow
+    /// Stands where Allow will be, until all of the question was seen.
+    More
+    Deny
+    Cancel
+    Resume
+    Close
+    Copy
+    /// Gives the reply more room, or less.
+    Expand
+}
+
+/// What a button is called where its picture can't be seen.
+pub fn Press.name(p: Press, open: bool) -> str {
+    match p {
+        .Allow => "Allow",
+        .More => "Scroll to the end",
+        .Deny => "Don't allow",
+        .Cancel => "Stop",
+        .Resume => "Continue",
+        .Close => "Close",
+        .Copy => "Copy",
+        .Expand => if open { "Show less" } else { "Show more" },
+    }
+}
 
 @derive(Copy)
 pub struct Button {
@@ -57,6 +88,26 @@ pub struct View {
     shown: bool = false
     /// When it goes away by itself, 0 for not.
     hide_at: u64 = 0
+    /// The pointer is on it: it stays, and these are what was left of its time and the notice's.
+    over: bool = false
+    hide_left: u64 = 0
+    notice_left: u64 = 0
+    /// The part that scrolls: how far it is, its whole height, how much of it fits, and where it is.
+    at: f64 = 0.0
+    tall: f64 = 0.0
+    room: f64 = 0.0
+    pane: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    /// The user scrolled the reply, so new words don't.
+    moved: bool = false
+    /// The reply has all the room there is.
+    pub open: bool = false
+    /// What of the question was on screen, and when the last of it was, 0 for not yet.
+    seen: bfazai.reading.Seen = bfazai.reading.Seen {}
+    read_at: u64 = 0
+    /// The reply as it is drawn, and what of it is selected.
+    text: bfazai.reading.Text = bfazai.reading.Text {}
+    chosen: Option<(u64, u64)> = .None
+    copied_until: u64 = 0
 }
 
 pub fn view() -> View { View {} }
@@ -66,11 +117,50 @@ fn fresh(mut v: View) {
     v.yolo = old.yolo
     v.unwatched = old.unwatched
     v.state = old.state
+    v.over = old.over
+}
+
+/// Puts it away after `ns`, which don't run while the pointer is on it.
+fn View.linger(mut v: View, now: u64, ns: u64) {
+    v.hide_at = if v.over { 0 } else { now + ns }
+    v.hide_left = if v.over { ns } else { 0 }
+}
+
+fn View.say(mut v: View, text: str, now: u64, ns: u64) {
+    v.notice = text.clone()
+    v.notice_until = if v.over { 0 } else { now + ns }
+    v.notice_left = if v.over { ns } else { 0 }
+}
+
+/// The time a finished reply takes to read; a long one stays.
+fn View.dwell(mut v: View, now: u64) {
+    let n: u64 = words(v.reply)
+    if n > HOLD_WORDS {
+        v.hide_at = 0
+        v.hide_left = 0
+    } else { v.linger(now, std.num.min(HOLD_REPLY + n * HOLD_WORD, HOLD_MAX)) }
+}
+
+/// The pointer came or went. What is being read doesn't go away.
+pub fn View.hovering(mut v: View, on: bool, now: u64) {
+    if v.over == on { return }
+    v.over = on
+    if on {
+        v.hide_left = if v.hide_at == 0 { 0 } else { std.num.max(v.hide_at, now + HOLD_LEAST) - now }
+        v.notice_left = if v.notice_until == 0 { 0 } else { std.num.max(v.notice_until, now + HOLD_LEAST) - now }
+        v.hide_at = 0
+        v.notice_until = 0
+        return
+    }
+    if v.hide_left != 0 { v.hide_at = now + v.hide_left }
+    if v.notice_left != 0 { v.notice_until = now + v.notice_left }
+    v.hide_left = 0
+    v.notice_left = 0
 }
 
 fn words(s: str) -> u64 {
     let n: u64 = 0
-    for w in s.split(" ") { if w != "" { n += 1 } }
+    for w in s.replace("\n", " ").split(" ") { if w != "" { n += 1 } }
     n
 }
 
@@ -90,11 +180,15 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
             v.shown = true
         },
         .Delta(t) => {
-            if v.whole { v.reply = "" }
+            if v.whole {
+                v.reply = ""
+                v.chosen = .None
+            }
             v.whole = false
             v.reply.push(t)
         },
         .Assistant(t) => {
+            if !t.starts_with(v.reply) { v.chosen = .None }
             v.reply = t.clone()
             v.whole = true
         },
@@ -107,16 +201,20 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
             v.asked = .Some(a.clone())
             v.asked_at = now
             v.ready = false
+            v.at = 0.0
+            v.seen = bfazai.reading.Seen {}
+            v.read_at = 0
+            v.chosen = .None
         },
-        .Answered { .. } => v.asked = .None,
+        .Answered { .. } => v.answered(),
         .Notice(t) => {
-            v.notice = t.clone()
-            v.notice_until = now + HOLD
+            let idle: bool = !v.state.busy() && (!v.shown || v.hide_at != 0 || v.hide_left != 0)
+            v.say(t, now, HOLD)
             v.shown = true
-            if !v.state.busy() { v.hide_at = std.num.max(v.hide_at, now + HOLD) }
+            if idle { v.linger(now, std.num.max(HOLD, if v.over { v.hide_left } else if v.hide_at > now { v.hide_at - now } else { 0 })) }
         },
         .Failed(t) => v.error = t.clone(),
-        .TurnDone { .. } => v.asked = .None,
+        .TurnDone { .. } => if v.asked is .Some(_) { v.answered() },
         .Reset => {
             fresh(mut v)
             v.state = .Idle
@@ -126,23 +224,37 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
     }
 }
 
+fn View.answered(mut v: View) {
+    v.asked = .None
+    v.at = 0.0
+    v.moved = false
+}
+
 fn View.enter(mut v: View, s: bfazai.State, reason: str, now: u64) {
     if s == .Listening { fresh(mut v) }
     v.state = s
     v.reason = reason.clone()
     v.shown = true
     v.hide_at = 0
+    v.hide_left = 0
     match s {
         .Idle => {
             if reason == "Nothing was heard" {
-                v.notice = reason.clone()
-                v.notice_until = now + HOLD / 2
+                v.say(reason, now, HOLD / 2)
             }
-            v.shown = v.notice != "" && now < v.notice_until
+            v.shown = v.notice != "" && (v.notice_left != 0 || now < v.notice_until)
             v.hide_at = v.notice_until
+            v.hide_left = v.notice_left
         },
-        .Done => v.hide_at = now + std.num.min(HOLD_REPLY + words(v.reply) * HOLD_WORD, HOLD_MAX),
-        .Error => v.hide_at = now + HOLD,
+        .Done => {
+            // It is read from its start.
+            if !v.moved { v.at = 0.0 }
+            v.dwell(now)
+        },
+        .Error => {
+            v.at = 0.0
+            v.linger(now, HOLD)
+        },
         _ => {},
     }
 }
@@ -154,7 +266,11 @@ pub fn View.tick(mut v: View, now: u64) -> bool {
         v.ready = true
         changed = true
     }
-    if v.notice != "" && now >= v.notice_until {
+    if v.copied_until != 0 && now >= v.copied_until {
+        v.copied_until = 0
+        changed = true
+    }
+    if v.notice != "" && v.notice_until != 0 && now >= v.notice_until {
         v.notice = ""
         changed = true
     }
@@ -167,8 +283,10 @@ pub fn View.tick(mut v: View, now: u64) -> bool {
 
 pub fn View.due(v: View) -> u64 {
     let at: u64 = if v.shown { v.hide_at } else { 0 }
-    if v.notice != "" && (at == 0 || v.notice_until < at) { at = v.notice_until }
-    if v.asked is .Some(_) && !v.ready && (at == 0 || v.asked_at + ARM < at) { at = v.asked_at + ARM }
+    let more: Vec<u64> = [v.copied_until]
+    if v.notice != "" { more.push(v.notice_until) }
+    if v.asked is .Some(_) && !v.ready && v.read_at != 0 { more.push(v.read_at + ARM) }
+    for t in more { if t != 0 && (at == 0 || t < at) { at = t } }
     at
 }
 
@@ -179,14 +297,56 @@ pub fn View.dismiss(mut v: View) {
 
 pub fn View.reveal(mut v: View, now: u64) {
     v.shown = true
-    if !v.state.busy() { v.hide_at = now + HOLD }
+    if v.state == .Done && v.reply != "" { v.dwell(now) } else if !v.state.busy() { v.linger(now, HOLD) }
 }
 
 /// Whether anything is on screen: a marker stays while nothing asks for approval.
 pub fn View.visible(v: View) -> bool { v.shown || v.yolo || v.entry is .Some(_) }
 
-/// Whether a click may allow the pending approval yet.
-pub fn View.armed(v: View, now: u64) -> bool { v.asked is .Some(_) && now >= v.asked_at + ARM }
+/// Whether the pending approval may be allowed yet: all of it was on screen, for a moment.
+pub fn View.armed(v: View, now: u64) -> bool { v.asked is .Some(_) && v.read_at != 0 && now >= v.read_at + ARM }
+
+/// What was drawn last is on the screen now, at rest.
+pub fn View.showed(mut v: View, now: u64) {
+    if v.asked is .None || v.entry is .Some(_) { return }
+    v.seen.show(v.at, v.at + v.room)
+    if v.read_at == 0 && v.seen.all(v.tall) { v.read_at = now }
+}
+
+/// Whether the capsule wants the keyboard for an answer.
+pub fn View.asks(v: View) -> bool { v.asked is .Some(_) && v.entry is .None }
+
+/// Scrolls a question or a reply; false when there is no more that way.
+pub fn View.scroll(mut v: View, by: f64) -> bool {
+    let to: f64 = std.f64.clamp(v.at + by, 0.0, (v.tall - v.room).max(0.0))
+    if to == v.at { return false }
+    v.at = to
+    // At the end again, new words keep it there.
+    v.moved = to < v.tall - v.room
+    true
+}
+
+/// A page less a line, so that nothing between two pages is missed.
+pub fn View.page(v: View) -> f64 { (v.room - bfazai.theme.ROW.line).max(bfazai.theme.ROW.line) }
+
+/// Whether a point is on the reply's words.
+pub fn View.on_reply(v: View, x: f64, y: f64) -> bool { v.shows_reply() && v.pane.contains(bfazai.Point { x, y }) }
+
+fn View.shows_reply(v: View) -> bool { v.shown && v.entry is .None && v.asked is .None && v.reply != "" && !(v.error != "" && v.state == .Error) }
+
+/// Starts a selection, takes it further or, with `word`, selects a word.
+pub fn View.choose(mut v: View, t: bfazai.paint.Type, x: f64, y: f64, begin: bool, word: bool) {
+    let spot: u64 = v.text.spot(t, bfazai.theme.ROW, x - v.pane.x - bfazai.theme.HUD_RAIL, y - v.pane.y + v.at)
+    if word { v.chosen = .Some(v.text.word(spot)) } else if !begin && v.chosen is .Some(c) { v.chosen = .Some((c.0, spot)) } else { v.chosen = .Some((spot, spot)) }
+}
+
+/// The selected part of the reply, or all of it.
+pub fn View.take_copy(mut v: View, now: u64) -> str {
+    v.copied_until = now + COPIED
+    if v.chosen is .Some(c) && c.0 != c.1 { v.text.between(c.0, c.1) } else { v.reply.clone() }
+}
+
+pub fn View.expand(mut v: View) { v.open = !v.open }
 
 /// The color of a state, and of its brightest dots.
 fn accent(s: bfazai.State) -> (u32, u32) {
@@ -232,7 +392,9 @@ fn label(v: View) -> str {
 enum Row {
     Lines { text: Vec<str>, style: bfazai.theme.Style, color: u32 }
     /// Text in a well: a command, or what is being typed.
-    Well { text: Vec<str>, style: bfazai.theme.Style, typing: bool }
+    Well { text: Vec<str>, style: bfazai.theme.Style, typing: bool, joined: Vec<bool> = [] }
+    /// The reply, whose words can be selected.
+    Said(bfazai.reading.Text)
     /// Keys and what they do.
     Keys(Vec<(str, str)>)
     Buttons(Vec<(str, Press)>)
@@ -242,6 +404,7 @@ fn Row.height(r: Row) -> f64 {
     match r {
         .Lines { text, style, .. } => text.len().to_f64() * style.line + 8.0,
         .Well { text, style, .. } => text.len().to_f64() * style.line + 24.0,
+        .Said(t) => t.lines.len().to_f64() * bfazai.theme.ROW.line + 8.0,
         .Keys(_) => 30.0,
         .Buttons(_) => bfazai.theme.HUD_BUTTON_H + bfazai.theme.INSET,
     }
@@ -260,11 +423,10 @@ fn said(text: str, t: bfazai.paint.Type, style: bfazai.theme.Style, color: u32, 
     .Lines { text: tail(t.wrap(text, style, bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL), max), style, color }
 }
 
-fn tall(all: Vec<Row>) -> f64 {
-    let h: f64 = bfazai.theme.ISLAND_H
+fn height(all: Vec<Row>) -> f64 {
+    let h: f64 = 0.0
     for r in all { h += r.height() }
-    // Buttons already keep their distance from the edge.
-    if all.is_empty() || all[all.len() - 1] is .Buttons(_) { h } else { h + 6.0 }
+    h
 }
 
 /// What is shown of an approval: characters that hide or reorder text stand out.
@@ -273,51 +435,83 @@ fn plain(a: bfazai.Approval) -> bfazai.Approval {
     seen.title = bfazai.visible.prose(a.title)
     seen.detail = bfazai.visible.command(a.detail)
     seen.risk = bfazai.visible.prose(a.risk)
+    seen.how = bfazai.visible.prose(a.how)
+    seen.note = bfazai.visible.prose(a.note)
     seen
 }
 
-/// The panel of an approval, and whether all of it can be read.
-fn approval(a: bfazai.Approval, t: bfazai.paint.Type) -> (Vec<Row>, bool) {
+/// The agent's explanation, marked as its own. Its quotation marks can't end ours.
+pub fn agent_says(note: str) -> str { if note == "" { "" } else { "The agent says “${note.replace("“", "\"").replace("”", "\"")}”" } }
+
+/// A question: what runs stands alone in the well, and what is said about it around it.
+fn question(a: bfazai.Approval, t: bfazai.paint.Type) -> Vec<Row> {
     let w: f64 = bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL
-    let detail: Vec<str> = t.wrap(a.detail, bfazai.theme.CODE, w)
-    let fits: bool = detail.len() <= DETAIL_LINES
+    let what: bfazai.reading.Text = bfazai.reading.lay(t, a.detail, bfazai.theme.CODE, w)
+    let joined: Vec<bool> = []
+    for i in 0..what.lines.len() { joined.push(what.goes_on(i)) }
     let out: Vec<Row> = [
         .Lines { text: t.wrap(a.title, bfazai.theme.TITLE, w), style: bfazai.theme.TITLE, color: bfazai.theme.HUD_TEXT },
-        .Well { text: detail, style: bfazai.theme.CODE, typing: false },
-        .Lines { text: t.wrap(a.risk, bfazai.theme.SMALL, w), style: bfazai.theme.SMALL, color: bfazai.theme.HUD_MUTED },
-        .Buttons([("Don't allow", .Deny), ("Allow", .Allow)]),
+        .Well { text: what.lines.clone(), style: bfazai.theme.CODE, typing: false, joined },
     ]
-    let all: bool = fits && tall(out) <= bfazai.theme.CAPSULE_MAX
-    (out, all)
+    for l in [a.how.clone(), agent_says(a.note), a.risk.clone()] {
+        if l != "" { out.push(.Lines { text: t.wrap(l, bfazai.theme.SMALL, w), style: bfazai.theme.SMALL, color: bfazai.theme.HUD_MUTED }) }
+    }
+    out
 }
 
-fn rows(v: View, t: bfazai.paint.Type) -> Vec<Row> {
+/// The part under the header that scrolls, and the part under that which doesn't.
+fn View.body(mut v: View, t: bfazai.paint.Type) -> (Vec<Row>, Vec<Row>) {
     let text: u32 = bfazai.theme.HUD_TEXT
     let muted: u32 = bfazai.theme.HUD_MUTED
+    let long: Vec<Row> = []
     let out: Vec<Row> = []
     if v.entry is .Some(e) {
         out.push(.Well { text: tail(t.wrap("$e ", bfazai.theme.BODY, bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL - 4.0), 8), style: bfazai.theme.BODY, typing: true })
         out.push(.Keys([("Enter", "sends it"), ("Esc", "closes")]))
-        return out
+        return (long, out)
     }
     if v.asked is .Some(asked) {
-        let a: bfazai.Approval = plain(asked)
-        let (all, whole) = approval(a, t)
-        if whole { return all }
-        // Nobody should allow what they can't read.
-        out.push(said(t.fit(a.title, bfazai.theme.TITLE, bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL), t, bfazai.theme.TITLE, text, 1))
-        out.push(said("Too long to show here. Read it with “bfazai ctl status”, then use “bfazai ctl approve”.", t, bfazai.theme.ROW, bfazai.theme.HUD_LABEL, 4))
-        out.push(said(a.risk, t, bfazai.theme.SMALL, muted, 4))
-        out.push(.Buttons([("Don't allow", .Deny)]))
-        return out
+        long = question(plain(asked), t)
+        out.push(.Buttons([]))
+        return (long, out)
     }
-    if v.error != "" && v.state == .Error { out.push(said(v.error, t, bfazai.theme.ROW, text, 6)) } else if v.reply != "" { out.push(said(v.reply, t, bfazai.theme.ROW, text, REPLY_LINES)) }
+    if v.error != "" && v.state == .Error { long.push(said(v.error, t, bfazai.theme.ROW, text, std.u64.MAX)) } else if v.reply != "" {
+        v.text = bfazai.reading.lay(t, v.reply, bfazai.theme.ROW, bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL)
+        long.push(.Said(v.text.clone()))
+    }
     if v.notice != "" { out.push(said(v.notice, t, bfazai.theme.SMALL, muted, 6)) }
     if v.state == .Paused {
         if v.reason != "" { out.push(said(v.reason, t, bfazai.theme.ROW, muted, 4)) }
         out.push(.Buttons([("Cancel", .Cancel), ("Continue", .Resume)]))
     }
-    out
+    (long, out)
+}
+
+/// Shares the height out; answers the capsule's.
+fn View.measure(mut v: View, long: Vec<Row>, mut short: Vec<Row>) -> f64 {
+    // Buttons already keep their distance from the edge.
+    let bare: bool = long.is_empty() && short.is_empty()
+    let foot: f64 = if bare || !short.is_empty() && short[short.len() - 1] is .Buttons(_) { 0.0 } else { 6.0 }
+    let rest: f64 = bfazai.theme.ISLAND_H + height(short) + foot
+    let most: f64 = bfazai.theme.CAPSULE_MAX - rest
+    let whole: bool = v.open || v.asked is .Some(_)
+    let tall: f64 = height(long)
+    if v.asked is .Some(_) && tall != v.tall {
+        v.seen = bfazai.reading.Seen {}
+        v.read_at = 0
+    }
+    v.tall = tall
+    // Cut between two lines, not through one.
+    v.room = tall.min(if whole { most } else { most.min(if tall <= REPLY_H { REPLY_H } else { REPLY_H - 8.0 }) })
+    let end: f64 = v.tall - v.room
+    let follows: bool = v.asked is .None && v.state.busy() && !v.moved && v.chosen is .None
+    v.at = if follows { end } else { v.at.min(end) }
+    if v.asked is .Some(_) {
+        let unread: bool = end > 0.0 && !v.seen.all(v.tall)
+        short.clear()
+        short.push(.Buttons([(Press.Deny.name(false), .Deny), if unread { (Press.More.name(false), .More) } else { (Press.Allow.name(false), .Allow) }]))
+    }
+    rest + v.room
 }
 
 fn ink(v: u32) -> bfazai.paint.Color { bfazai.paint.rgb(v) }
@@ -336,7 +530,7 @@ fn marker(mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, x: f64, middle: 
 }
 
 /// Draws the capsule at the top of a canvas (or its bottom) and answers its box and buttons.
-pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, bottom: bool) -> (bfazai.Rect, Vec<Button>) {
+pub fn View.draw(mut v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, bottom: bool) -> (bfazai.Rect, Vec<Button>) {
     let buttons: Vec<Button> = []
     let marker_w: f64 = if v.yolo { t.width(MARKER, bfazai.theme.SMALL) + 16.0 } else { 0.0 }
     if !v.shown && v.entry is .None {
@@ -345,28 +539,37 @@ pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, 
         marker(mut c, mut t, box.x + 12.0, box.y + box.h / 2.0)
         return (box, buttons)
     }
-    let body: Vec<Row> = rows(v, t)
+    let (long, short) = v.body(t)
+    let h: f64 = v.measure(long, mut short)
     let live: bool = v.entry is .None && (v.stable != "" || v.tentative != "") && (v.state == .Listening || v.state == .Transcribing)
     let count: str = if v.steps > 0 && v.state.busy() { "Step ${v.steps}" } else if v.steps == 1 && v.state == .Done { "1 step" } else if v.steps > 1 && v.state == .Done { "${v.steps} steps" } else { "" }
     let count_w: f64 = if count == "" { 0.0 } else { t.width(count, bfazai.theme.SMALL) + 12.0 }
     if v.yolo { marker_w += 12.0 }
     let head: str = if live { "" } else { label(v) }
     let lead: f64 = if v.moves() { v.field_width() + 22.0 } else { 40.0 }
-    let close: f64 = 36.0
-    let wide: bool = !body.is_empty() || live
+    let tools: Vec<(Press, str)> = []
+    if v.shows_reply() {
+        if v.open || v.tall > REPLY_H { tools.push((.Expand, if v.open { bfazai.icons.UP } else { bfazai.icons.DOWN })) }
+        tools.push((.Copy, if v.copied_until != 0 { bfazai.icons.CHECK } else { bfazai.icons.COPY }))
+    }
+    let close: f64 = 36.0 + 28.0 * tools.len().to_f64()
+    let wide: bool = !long.is_empty() || !short.is_empty() || live
     let w: f64 = if wide { bfazai.theme.CAPSULE } else { (lead + t.width(head, bfazai.theme.STRONG) + 12.0 + count_w + marker_w + close).min(bfazai.theme.CAPSULE).ceil() }
-    let box: bfazai.Rect = placed(w, tall(body).min(bfazai.theme.CAPSULE_MAX), bottom)
+    let box: bfazai.Rect = placed(w, h.min(bfazai.theme.CAPSULE_MAX), bottom)
     c.fill(box, radius(box), ink(bfazai.theme.PLATE))
     let middle: f64 = box.y + bfazai.theme.ISLAND_H / 2.0
     if v.moves() { v.field(mut c, box) } else { c.icon(mut t, icon(v), box.x + 16.0, middle - 8.0, 16.0, ink(accent(if v.entry is .Some(_) { .Idle } else { v.state }).0)) }
     let x: f64 = box.x + lead
     let right: f64 = box.x + box.w - close
     let shut: Press = if v.state.busy() { .Cancel } else { .Close }
-    let at: bfazai.Rect = bfazai.Rect { x: right + 2.0, y: box.y + 6.0, w: bfazai.theme.HUD_CLOSE, h: bfazai.theme.HUD_CLOSE }
-    let over: bool = v.hover == .Some(shut)
-    if over { c.fill(at, bfazai.theme.CAPSULE_R - 6.0, ink(bfazai.theme.HUD_BUTTON_HOVER)) }
-    c.icon(mut t, bfazai.icons.CROSS, at.x + 7.0, at.y + 7.0, 14.0, ink(if over { bfazai.theme.HUD_TEXT } else { bfazai.theme.HUD_MUTED }))
-    buttons.push(Button { at, press: shut })
+    tools.push((shut, bfazai.icons.CROSS))
+    for i in 0..tools.len() {
+        let at: bfazai.Rect = bfazai.Rect { x: right + 2.0 + 28.0 * i.to_f64(), y: box.y + 6.0, w: bfazai.theme.HUD_CLOSE, h: bfazai.theme.HUD_CLOSE }
+        let over: bool = v.hover == .Some(tools[i].0)
+        if over { c.fill(at, bfazai.theme.CAPSULE_R - 6.0, ink(bfazai.theme.HUD_BUTTON_HOVER)) }
+        c.icon(mut t, tools[i].1, at.x + 7.0, at.y + 7.0, 14.0, ink(if over { bfazai.theme.HUD_TEXT } else { bfazai.theme.HUD_MUTED }))
+        buttons.push(Button { at, press: tools[i].0 })
+    }
     if v.yolo {
         right -= marker_w
         marker(mut c, mut t, right + 4.0, middle)
@@ -377,7 +580,22 @@ pub fn View.draw(v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, 
     }
     if live { live_words(v, mut c, mut t, x, middle, right - x - 6.0) } else { c.write(mut t, t.fit(head, bfazai.theme.STRONG, right - x - 4.0), x, middle, bfazai.theme.STRONG, ink(bfazai.theme.HUD_LABEL)) }
     let y: f64 = box.y + bfazai.theme.ISLAND_H
-    for r in body {
+    v.pane = bfazai.Rect { x: box.x, y, w: box.w, h: v.room }
+    if v.room > 0.0 {
+        c.clip(v.pane)
+        let from: f64 = y - v.at
+        for r in long {
+            v.part(r, mut c, mut t, box, from, mut buttons)
+            from += r.height()
+        }
+        c.unclip()
+        if v.tall > v.room {
+            let bar: f64 = (v.room - 8.0) * v.room / v.tall
+            c.fill(bfazai.Rect { x: box.x + box.w - 6.0, y: y + 4.0 + (v.room - 8.0 - bar) * v.at / (v.tall - v.room), w: 3.0, h: bar }, 1.5, ink(bfazai.theme.HUD_THUMB))
+        }
+        y += v.room
+    }
+    for r in short {
         v.part(r, mut c, mut t, box, y, mut buttons)
         y += r.height()
     }
@@ -390,13 +608,24 @@ fn View.part(v: View, r: Row, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Ty
     let inner: f64 = bfazai.theme.CAPSULE_R - inset
     match r {
         .Lines { text, style, color } => for i in 0..text.len() { c.write(mut t, text[i], x, y + (i.to_f64() + 0.5) * style.line, style, ink(color)) },
-        .Well { text, style, typing } => {
+        .Said(text) => {
+            for i in 0..text.lines.len() {
+                let line: f64 = y + i.to_f64() * bfazai.theme.ROW.line
+                if v.chosen is .Some(k) && k.0 != k.1 && text.band(t, bfazai.theme.ROW, i, k.0, k.1) is .Some(b) {
+                    c.fill(bfazai.Rect { x: x + b.0, y: line, w: b.1, h: bfazai.theme.ROW.line }, 0.0, ink(bfazai.theme.HUD_CHOSEN))
+                }
+                c.write(mut t, text.lines[i], x, line + bfazai.theme.ROW.line / 2.0, bfazai.theme.ROW, ink(bfazai.theme.HUD_TEXT))
+            }
+        },
+        .Well { text, style, typing, joined } => {
             let at: bfazai.Rect = bfazai.Rect { x: box.x + inset, y, w: box.w - 2.0 * inset, h: r.height() - inset }
             c.fill(at, inner, ink(bfazai.theme.WELL))
             c.outline(at, inner, 1.0, ink(if typing { bfazai.theme.HUD_FOCUS } else { bfazai.theme.WELL_LINE }))
             let middle: f64 = y + inset + style.line / 2.0
             for i in 0..text.len() {
                 c.write(mut t, text[i], x, middle, style, ink(bfazai.theme.HUD_TEXT))
+                // A line that only goes on from the one above must not look like another command.
+                if i < joined.len() && joined[i] { c.fill(bfazai.Rect { x: at.x + 3.0, y: middle - 6.0, w: 2.0, h: 12.0 }, 1.0, ink(bfazai.theme.HUD_THUMB)) }
                 if typing && i + 1 == text.len() {
                     // The line ends in a space of its own, where the caret stands.
                     let end: f64 = x + t.width(text[i], style) - if text[i].ends_with(" ") { t.width(" ", style) } else { 0.0 }

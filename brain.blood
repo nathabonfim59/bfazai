@@ -135,6 +135,8 @@ pub struct Brain {
     held: bool = false
     next_health: u64 = 0
     closed: bool = false
+    /// What the user copies from the capsule.
+    clip: bfazai.clip.Clip
 }
 
 pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bfazai.hud.Hud) -> Brain needs { bfazai.sys.Sys, std.sys.Host } {
@@ -148,6 +150,7 @@ pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bf
         socket: socket.clone(),
         talk: new_talk(),
         turn: Turn {},
+        clip: bfazai.clip.none(),
     }
     b.tools.overlay = settings.show_overlay
     b
@@ -284,8 +287,12 @@ fn stop_acting(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// The user did something with their own hands.
 fn touched(mut b: Brain, t: bfazai.takeover.Touch) needs { bfazai.sys.Sys, std.sys.Host } {
+    let now: u64 = std.sys.Clock.now()
+    if t == .Key { b.hud.by_hand(now) }
+    if t == .Click { b.hud.clicked() }
     if t == .Escape {
-        b.cancel()
+        // The question on the capsule takes it for a no, which stops the step and not the task.
+        if !b.hud.takes_escape() { b.cancel() }
         return
     }
     pause(mut b, match t {
@@ -795,7 +802,7 @@ fn prepare(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
         return
     }
     b.turn.seq += 1
-    let step: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), target: p.target }
+    let step: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), how: p.how.clone(), note: p.note.clone(), target: p.target }
     b.calls[0].acts = acts
     b.calls[0].step = step.clone()
     let ask: bool = needs_approval(b, p)
@@ -806,6 +813,8 @@ fn prepare(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
             step: step.id.clone(),
             title: title.clone(),
             detail: if step.detail == "" { step.title.clone() } else { step.detail.clone() },
+            how: step.how.clone(),
+            note: step.note.clone(),
             risk: risk.clone(),
             expires: now + APPROVAL_TIME,
         }
@@ -956,7 +965,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
 /// When `tick` has something to do without input.
 pub fn Brain.due(b: Brain) -> u64 {
     let at: u64 = b.next_health
-    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due()]
+    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.clip.due]
     for s in b.session { sooner.push(s.agent.due()) }
     for d in b.voice { sooner.push(d.due()) }
     for d in b.old_voice { sooner.push(d.due()) }
@@ -982,6 +991,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         b.tools.desk.idle(now)
         b.tools.reap()
     }
+    b.hud.watched = watch_problem(b) == ""
     for act in b.hud.pump(now) {
         match act {
             .Allow => { let _ = b.decide(true) },
@@ -991,6 +1001,10 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         }
     }
     if b.hud.take_typed() is .Some(t) { b.ask(t) }
+    if b.hud.take_copied() is .Some(t) { b.clip.put(t) }
+    let _ = b.clip.pump(now)
+    let no: str = b.clip.take_problem()
+    if no != "" { b.notice(no) }
     hear(mut b, now)
     hear_claude(mut b, now)
     finish_resume(mut b)

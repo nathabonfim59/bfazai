@@ -70,7 +70,12 @@ enum Work {
 pub struct Prepared {
     pub tool: str
     pub title: str
+    /// Exactly what runs, is typed or is sent, and nothing else.
     pub detail: str = ""
+    /// bfazai's words on how it runs.
+    pub how: str = ""
+    /// The agent's words on it.
+    pub note: str = ""
     pub target: Option<bfazai.Point> = .None
     /// Changes the desktop or sends input.
     pub mutates: bool = false
@@ -208,9 +213,19 @@ fn verify(mut t: Tools, g: Ground) needs { bfazai.sys.Sys, std.sys.Clock, std.sy
 // ---- prepare ----
 
 /// What happens, plus what the model says it will cause.
-fn with_detail(actual: str, a: std.json.Value) -> str {
-    let d: str = str_arg(a, "detail")
-    if d == "" { actual.clone() } else { "$actual — $d" }
+/// What the model says about a step, on one line: a line break in it could start a line that looks
+/// like bfazai's own.
+fn agent_note(a: std.json.Value) -> str {
+    let words: Vec<str> = []
+    let said: str = str_arg(a, "detail").replace("\n", " ").replace("\t", " ").replace("\r", " ")
+    for w in said.split(" ") { if w != "" { words.push(w.clone()) } }
+    std.text.join(words, " ")
+}
+
+/// How a command runs. A folder with odd characters is quoted, so that it can't pass for more.
+fn command_how(dir: str, secs: u64) -> str {
+    let odd: bool = dir.contains("  ") || dir.trim() != dir || bfazai.visible.command(dir) != dir || dir.contains("\n") || dir.contains("\t")
+    "Runs with sh, stops after ${duration(secs)}, in ${if odd { bfazai.quote(dir) } else { dir.clone() }}"
 }
 
 fn at_text(p: bfazai.Point) -> str { "(${bfazai.num(p.x)}, ${bfazai.num(p.y)})" }
@@ -251,6 +266,7 @@ pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared nee
         _ => browser_call(t, name, a)?,
     }
     p.consequential = bool_arg(a, "consequential")
+    p.note = agent_note(a)
     p.takeover = p.takeover || p.mutates
     p
 }
@@ -310,7 +326,7 @@ fn pointer(mut t: Tools, a: std.json.Value, tool: str, kind: Kind) -> Prepared n
     Prepared {
         tool: tool.clone(),
         title: point_title(verb, a, p),
-        detail: with_detail("$what $to logical ${at_text(p)} on $out", a),
+        detail: "$what $to logical ${at_text(p)} on $out",
         target: .Some(p),
         mutates: true,
         work: .Input {
@@ -334,7 +350,7 @@ fn drag(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std
     Prepared {
         tool: "drag",
         title: if label != "" { "Dragging “$label”" } else { "Dragging from ${at_text(from)} to ${at_text(to)}" },
-        detail: with_detail("drag logical ${at_text(from)} → ${at_text(to)} on $out", a),
+        detail: "drag logical ${at_text(from)} → ${at_text(to)} on $out",
         target: .Some(from),
         mutates: true,
         work: .Input {
@@ -374,7 +390,7 @@ fn type_text(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys
     Prepared {
         tool: "type_text",
         title: "Typing “$shown”",
-        detail: with_detail("type ${bfazai.quote(text)}", a),
+        detail: "type ${bfazai.quote(text)}",
         target: p,
         mutates: true,
         work: .Input { ground: g, at: p, done: "Typed ${std.text.char_count(text)} characters.", act: .Text(text) },
@@ -390,7 +406,7 @@ fn press_keys(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.Sy
     Prepared {
         tool: "press_keys",
         title: "Pressing $chord",
-        detail: with_detail("press $chord", a),
+        detail: "press $chord",
         target: p,
         mutates: true,
         work: .Input { ground: g, at: p, done: "Pressed $chord.", act: .Keys(keys) },
@@ -409,7 +425,7 @@ fn focus_window(mut t: Tools, a: std.json.Value) -> Prepared needs { bfazai.sys.
     Prepared {
         tool: "focus_window",
         title: "Focusing “${if label != "" { label } else { name.clone() }}”",
-        detail: with_detail("focus window $id$what", a),
+        detail: "focus window $id$what",
         mutates: true,
         work: .Focus { id, done: "Focused ${bfazai.quote(name)}." },
     }
@@ -435,7 +451,7 @@ fn launch_app(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     Prepared {
         tool: "launch_app",
         title: "Launching “${if label != "" { label } else { id.clone() }}”",
-        detail: with_detail("launch desktop entry $id", a),
+        detail: "launch desktop entry $id",
         mutates: true,
         work: .Run {
             kind: .Helper,
@@ -478,7 +494,7 @@ fn open_url(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
     Prepared {
         tool: "open_url",
         title: "Opening $host",
-        detail: with_detail("open $url", a),
+        detail: "open $url",
         mutates: true,
         work: .Run {
             kind: .Opener,
@@ -517,7 +533,7 @@ fn clipboard_set(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
         tool: "clipboard_set",
         title: "Copying to the clipboard",
         // The whole text: a shortened one could hide a harmful end.
-        detail: with_detail("copy $n characters: ${bfazai.quote(text)}", a),
+        detail: "copy $n characters: ${bfazai.quote(text)}",
         mutates: true,
         work: .Run {
             kind: .Helper,
@@ -637,7 +653,8 @@ fn run_command(a: std.json.Value) -> Prepared needs { std.sys.Env } fails { bfaz
     Prepared {
         tool: "run_command",
         title: "Running a command",
-        detail: with_detail("$cmd\n(in ${home()?}, stops after ${duration(secs.to_u64())})", a),
+        detail: cmd.clone(),
+        how: command_how(home()?, secs.to_u64()),
         mutates: true,
         mandatory: true,
         work: .Run { kind: .Shell, name: "run_command", argv: ["/bin/sh", "-c", cmd.clone()], input: "", secs: secs.to_u64(), hint: "", done: "" },

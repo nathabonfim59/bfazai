@@ -93,6 +93,7 @@ fn step(mut t: Tools, mut hud: bfazai.hud.Hud, mut j: Job, now: u64) -> Option<R
                 if act is .Pointer { kind, to, .. } && kind == .Click { j.tip = t.tip(to) }
                 t.desk.arm()?
                 j.plan = plan_for(act, at, t.desk.cursor)?
+                hud.free_keys()
                 if act is .Pointer { .. } { hud.pass_through(true) }
             }
             let over: bool = perform(mut t, mut j) catch {

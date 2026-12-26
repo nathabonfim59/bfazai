@@ -101,7 +101,7 @@ fn browser_call(t: Tools, name: str, a: std.json.Value) -> Prepared fails { bfaz
     Prepared {
         tool: name.clone(),
         title,
-        detail: with_detail(detail, a),
+        detail: detail,
         mutates: verb != "",
         work: .Browser { name: name.clone(), method, args: o.end(), connection: t.browser.connection(), acts: verb != "" },
     }

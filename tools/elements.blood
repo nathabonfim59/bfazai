@@ -112,7 +112,7 @@ fn on_element(t: Tools, a: std.json.Value, n: std.json.Value, tool: str, title: 
     Prepared {
         tool: tool.clone(),
         title: title.clone(),
-        detail: with_detail("$actual on ${node_text(n)} in $where", a),
+        detail: "$actual on ${node_text(n)} in $where",
         target,
         mutates: true,
         work: helper(tool, request, done),

@@ -1,0 +1,55 @@
+/// Puts words the user chose to copy on the clipboard, with wl-copy, which stays behind to hand them
+/// out. Never waits: `pump` moves it along.
+namespace bfazai.clip
+
+pub struct Clip {
+    child: Option<bfazai.sys.Child> = .None
+    left: std.bytes.Bytes
+    /// Why the last copy failed, once.
+    pub problem: str = ""
+    /// When to look again, 0 for not.
+    pub due: u64 = 0
+}
+
+pub fn none() -> Clip { Clip { left: std.bytes.Bytes.new() } }
+
+pub fn Clip.put(mut c: Clip, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    if text == "" { return }
+    // A copy that is still on its way is out of date.
+    if c.child is .Some(old) {
+        let last: bfazai.sys.Child = old
+        let _ = last.kill_group()
+        last.close_pipes()
+        let _ = last.try_wait()
+    }
+    c.child = .None
+    c.left.clear()
+    c.left.push_str(text)
+    let job: bfazai.sys.Spawn = bfazai.sys.Spawn { argv: ["wl-copy", "--type", "text/plain;charset=utf-8"], env: bfazai.tools.clean_env(), cwd: "/", stdin: true, capture: false }
+    try { c.child = .Some(bfazai.sys.spawn(job)?) } catch { bfazai.sys.SysError { .. } => c.problem = "Couldn't copy: wl-copy is not installed" }
+    let _ = c.pump(std.sys.Clock.now())
+}
+
+/// Hands over what is left; answers whether there is more to do.
+pub fn Clip.pump(mut c: Clip, now: u64) -> bool needs { bfazai.sys.Sys } {
+    c.due = 0
+    let .Some(running) = c.child else { return false }
+    let p: bfazai.sys.Child = running
+    if p.stdin >= 0 {
+        match bfazai.sys.write_some(p.stdin, c.left.view_of()) {
+            .Some(n) => c.left.consume(n),
+            .None => c.left.clear(),
+        }
+        if c.left.is_empty() {
+            bfazai.sys.close(p.stdin)
+            p.stdin = -1
+        }
+    }
+    let end: bfazai.sys.Exit = p.try_wait()
+    c.child = if end == .Running { .Some(p) } else { .None }
+    if end != .Running && end != .Code(0) { c.problem = "Couldn't copy to the clipboard" }
+    if end == .Running { c.due = now + 20 * bfazai.MS }
+    end == .Running
+}
+
+pub fn Clip.take_problem(mut c: Clip) -> str { std.mem.take(mut c.problem) }

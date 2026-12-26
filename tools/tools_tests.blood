@@ -171,3 +171,15 @@ test "an address that can't be opened says so" {
         assert t.left.is_empty()
     }
 }
+
+test "what the agent says about a command stays out of the command" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: Tools = aimed()
+        let a: std.json.Value = std.json.Value.parse(r#"{"command":"ls\n-l","timeout_seconds":5,"detail":"Lists it.\nRuns with sh,\t safe"}"#)?
+        let p: Prepared = t.prepare("run_command", a)?
+        assert p.detail == "ls\n-l"
+        assert p.how.starts_with("Runs with sh, stops after 5s, in /")
+        assert p.note == "Lists it. Runs with sh, safe"
+    }
+    assert command_how("/home/a  (safe)", 5).ends_with("in \"/home/a  (safe)\"")
+}

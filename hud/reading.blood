@@ -1,0 +1,88 @@
+/// Text that is read, and not only shown: what of a long question the user had in front of them, and
+/// text whose lines can be selected and copied. Nothing here knows a window or a compositor.
+namespace bfazai.reading
+
+/// How far a question was shown, from its start and without a gap. Jumping to its end isn't reading.
+@derive(Copy, Eq)
+pub struct Seen {
+    upto: f64 = 0.0
+}
+
+/// Everything from `from` up to `to` was on screen.
+pub fn Seen.show(mut s: Seen, from: f64, to: f64) { if from <= s.upto { s.upto = s.upto.max(to) } }
+
+/// Whether a question of this height was on screen whole. Half a pixel is no text.
+pub fn Seen.all(s: Seen, tall: f64) -> bool { s.upto > 0.0 && s.upto >= tall - 0.5 }
+
+/// Text broken into lines, and where each line starts in it.
+pub struct Text {
+    pub src: str = ""
+    pub lines: Vec<str> = []
+    at: Vec<u64> = []
+}
+
+pub fn lay(t: bfazai.paint.Type, s: str, style: bfazai.theme.Style, width: f64) -> Text {
+    let out: Text = Text { src: s.replace("\t", "    ") }
+    out.lines = t.wrap(out.src, style, width)
+    let pos: u64 = 0
+    for l in out.lines {
+        let at: u64 = if l == "" { pos } else { out.src.find_from(l, pos) catch { NotFound { .. } => pos } }
+        out.at.push(at)
+        pos = at + l.len()
+        if pos < out.src.len() && (out.src.byte(pos) == ' ' || out.src.byte(pos) == '\n') { pos += 1 }
+    }
+    out
+}
+
+/// Whether line `i` only goes on from the one above, which the text itself doesn't break.
+pub fn Text.goes_on(t: Text, i: u64) -> bool {
+    if i == 0 { return false }
+    let from: u64 = t.at[i - 1] + t.lines[i - 1].len()
+    !t.src[from..std.num.max(t.at[i], from)].contains("\n")
+}
+
+/// The place in the text nearest to a point, `x` and `y` measured from its first line's corner.
+pub fn Text.spot(t: Text, type: bfazai.paint.Type, style: bfazai.theme.Style, x: f64, y: f64) -> u64 {
+    if t.lines.is_empty() || y < 0.0 { return 0 }
+    let i: u64 = (y / style.line).floor().to_u64()
+    if i >= t.lines.len() { return t.src.len() }
+    let pen: f64 = 0.0
+    let at: u64 = 0
+    for c in t.lines[i].chars() {
+        let one: str = std.text.from_scalar(c)
+        let w: f64 = type.width(one, style)
+        if x < pen + w / 2.0 { break }
+        pen += w
+        at += one.len()
+    }
+    t.at[i] + at
+}
+
+/// The text between two places, whichever comes first.
+pub fn Text.between(t: Text, a: u64, b: u64) -> str {
+    let from: u64 = std.num.min(std.num.min(a, b), t.src.len())
+    let to: u64 = std.num.min(std.num.max(a, b), t.src.len())
+    t.src[t.src.floor_char_boundary(from)..t.src.floor_char_boundary(to)].clone()
+}
+
+/// The word around a place.
+pub fn Text.word(t: Text, at: u64) -> (u64, u64) {
+    let a: u64 = std.num.min(at, t.src.len())
+    let b: u64 = a
+    while a > 0 && t.src.byte(a - 1) != ' ' && t.src.byte(a - 1) != '\n' { a -= 1 }
+    while b < t.src.len() && t.src.byte(b) != ' ' && t.src.byte(b) != '\n' { b += 1 }
+    (a, b)
+}
+
+/// Where the selection from `a` to `b` lies on line `i`: from its left edge, and how wide.
+pub fn Text.band(t: Text, type: bfazai.paint.Type, style: bfazai.theme.Style, i: u64, a: u64, b: u64) -> Option<(f64, f64)> {
+    let from: u64 = std.num.max(std.num.min(a, b), t.at[i])
+    let end: u64 = t.at[i] + t.lines[i].len()
+    let to: u64 = std.num.min(std.num.max(a, b), end)
+    // An empty line in the middle of a selection still shows that it is in it.
+    let past: bool = std.num.max(a, b) > end && std.num.min(a, b) <= end
+    if to < from || (to == from && !past) { return .None }
+    let x: f64 = type.width(t.lines[i][0..from - t.at[i]], style)
+    let w: f64 = type.width(t.lines[i][from - t.at[i]..to - t.at[i]], style)
+    .Some((x, if past { w + 4.0 } else { w }))
+}

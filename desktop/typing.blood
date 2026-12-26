@@ -88,6 +88,7 @@ fn Keyboard.plain(k: Keyboard, n: str) -> str {
             for a in ACCENTS { if a.code == v { return "dead_${a.name}" } }
             if v >= 0xffb0 && v <= 0xffb9 { return "KP_${v - 0xffb0}" }
             if v >= 0xffaa && v <= 0xffaf { return ["KP_Multiply", "KP_Add", "KP_Separator", "KP_Subtract", "KP_Decimal", "KP_Divide"][(v - 0xffaa).to_u64()].clone() }
+            if v >= 0xff97 && v <= 0xff9b { return ["KP_Up", "KP_Right", "KP_Down", "KP_Prior", "KP_Next"][(v - 0xff97).to_u64()].clone() }
             // The other half of the keypad, which types nothing.
             if v >= 0xff95 && v <= 0xff9f { return "KP_Home" }
             k.numbered.lookup(v) ?? n.clone()
@@ -241,11 +242,15 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
         "Tab" => return .Tab,
         "ISO_Left_Tab" => return .BackTab,
         "Up" => return .Up,
+        "KP_Up" => return .Up,
         "Down" => return .Down,
+        "KP_Down" => return .Down,
         "Left" => return .Left,
         "Right" => return .Right,
         "Prior" => return .PageUp,
+        "KP_Prior" => return .PageUp,
         "Next" => return .PageDown,
+        "KP_Next" => return .PageDown,
         "Home" => return .Home,
         "End" => return .End,
         _ => {},
@@ -266,6 +271,15 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
     if c == "" { return .Nothing }
     k.accent = ""
     .Text(if waiting is .Some(a) { k.join(a, c) } else { c })
+}
+
+/// Whether no modifier is down, so that Enter is just Enter.
+pub fn Keyboard.bare(k: Keyboard) -> bool { k.mods & (SHIFT | CONTROL | ALT | SUPER | THIRD) == 0 }
+
+/// Whether a key only moves around.
+pub fn Keyboard.moves(k: Keyboard, code: u32) -> bool {
+    let name: str = k.symbol(code)
+    ["Up", "Down", "Prior", "Next", "KP_Up", "KP_Down", "KP_Prior", "KP_Next"].any { x => x == name }
 }
 
 /// Applies an editing key to a line of text; false when the key isn't one.

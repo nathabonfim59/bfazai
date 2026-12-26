@@ -1,0 +1,186 @@
+namespace bfazai.hud
+
+const MAP: str = """
+xkb_keymap {
+xkb_keycodes "x" {
+ <RTRN> = 36;
+ <ESC> = 9;
+ <PGDN> = 117;
+ <AC01> = 38;
+};
+xkb_symbols "x" {
+ key <RTRN> { [ Return ] };
+ key <ESC> { [ Escape ] };
+ key <PGDN> { [ Next ] };
+ key <AC01> { [ a, A ] };
+};
+};
+"""
+const ENTER: u32 = 28
+const ESC: u32 = 1
+const PAGE: u32 = 109
+const A: u32 = 30
+const S: u64 = 1_000_000_000
+
+fn told(obj: u32, op: u16, a: bfazai.wl.Args) -> bfazai.wl.Msg { bfazai.wl.Msg { obj, op, body: a.b.clone(), at: 0 } }
+
+/// A capsule whose compositor only takes notes, with a question that was on screen since second 1.
+fn asking(detail: str) -> Hud needs { bfazai.sys.Sys } {
+    let h: Hud = none()
+    h.on = true
+    h.keys.load(MAP)
+    h.keyboard = 9
+    h.pointer = 8
+    h.now = S
+    h.capsule.push(Pane { surface: 5, layer: 6, at: bfazai.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, scale: 1, ready: true })
+    h.news(.State { state: .Waiting, reason: "" }, S)
+    h.news(.Asked(bfazai.Approval { id: "ap", step: "s", title: "Run this command?", detail: detail.clone(), risk: "r", expires: 0 }), S)
+    h.event(mut told(9, 1, bfazai.wl.args().u32(1).u32(5)))
+    h.shows()
+    h
+}
+
+fn Hud.shows(mut h: Hud) {
+    let c: bfazai.paint.Canvas = bfazai.paint.canvas(bfazai.view.WIDTH, bfazai.view.HEIGHT, 1.0)
+    let (box, buttons) = h.view.draw(mut c, mut h.letters, false)
+    h.box = box
+    h.buttons = buttons.clone()
+    h.view.showed(h.now)
+}
+
+/// Presses a key at `now` and lets it go; answers what was decided.
+fn Hud.types(mut h: Hud, code: u32, now: u64) -> Vec<Act> needs { bfazai.sys.Sys } {
+    h.now = now
+    h.event(mut told(9, 3, bfazai.wl.args().u32(1).u32(1).u32(code).u32(1)))
+    h.enter()
+    h.event(mut told(9, 3, bfazai.wl.args().u32(1).u32(1).u32(code).u32(0)))
+    std.mem.take(mut h.clicks)
+}
+
+test "Enter allows a question that was seen, and Esc says no at any time" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let h: Hud = asking("ls")
+        assert h.takes_escape()
+        assert h.types(ENTER, S + STILL - 1).is_empty()
+        assert h.types(ESC, S + 1) == [.Deny]
+        assert h.types(ENTER, S + STILL) == [.Allow]
+    }
+}
+
+test "an Enter meant for another window answers nothing" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        // The keyboard came only now.
+        let h: Hud = asking("ls")
+        h.now = 5 * S
+        h.event(mut told(9, 1, bfazai.wl.args().u32(1).u32(5)))
+        assert h.types(ENTER, 5 * S + STILL - 1).is_empty()
+        // Still writing, without a look at the screen.
+        assert h.types(A, 6 * S).is_empty()
+        assert h.types(ENTER, 6 * S + STILL - 1).is_empty()
+        assert h.types(ENTER, 6 * S + STILL) == [.Allow]
+        // It went to another window.
+        h.event(mut told(9, 2, bfazai.wl.args().u32(1).u32(5)))
+        assert h.types(ENTER, 9 * S).is_empty()
+        assert !h.takes_escape()
+        // With a modifier it is another key.
+        let g: Hud = asking("ls")
+        g.keys.modifiers(64, 0)
+        assert g.types(ENTER, 9 * S).is_empty()
+    }
+}
+
+test "a held Enter answers once" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let h: Hud = asking("ls")
+        h.held = .Some(ENTER)
+        assert !h.repeats()
+        h.held = .Some(PAGE)
+        assert h.repeats()
+    }
+}
+
+test "while hands are watched, an Enter that no hand pressed allows nothing" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let h: Hud = asking("ls")
+        h.watched = true
+        assert h.types(ENTER, 5 * S).is_empty()
+        // Too late: it was for something else.
+        h.now = 5 * S + HAND + 1
+        h.by_hand(h.now)
+        h.enter()
+        assert h.clicks.is_empty()
+        h.by_hand(7 * S)
+        assert h.types(ENTER, 7 * S) == [.Allow]
+        // One press by hand is one answer.
+        assert h.types(ENTER, 7 * S + 1).is_empty()
+        // The kernel may tell of it a moment later.
+        let g: Hud = asking("ls")
+        g.watched = true
+        assert g.types(ENTER, 5 * S).is_empty()
+        g.now = 5 * S + 2 * bfazai.MS
+        g.by_hand(g.now)
+        g.enter()
+        assert g.clicks == [.Allow]
+    }
+}
+
+test "a long question takes no Enter until its end was shown" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let long: str = "0"
+        for i in 1..50 { long.push("\n$i") }
+        let h: Hud = asking(long)
+        assert h.types(ENTER, 3 * S).is_empty()
+        for i in 0..2 {
+            let _ = h.types(PAGE, (4 + i) * S)
+            h.shows()
+        }
+        assert h.types(ENTER, 5 * S + STILL - 1).is_empty()
+        assert h.types(ENTER, 5 * S + STILL) == [.Allow]
+    }
+}
+
+test "a click on another window gives the keyboard back, one on the capsule takes it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let h: Hud = asking("ls")
+        assert h.wants_keys()
+        h.clicked()
+        assert !h.wants_keys()
+        h.over = true
+        h.click(true)
+        assert h.wants_keys()
+        h.clicked()
+        assert h.wants_keys()
+        h.news(.Answered { id: "ap", allowed: true, expired: false }, 2 * S)
+        assert !h.wants_keys()
+    }
+}
+
+test "words of a reply are selected by dragging and copied by the button" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let h: Hud = none()
+        h.on = true
+        h.letters = bfazai.paint.typeface(bfazai.font.load())
+        h.pointer = 8
+        h.capsule.push(Pane { surface: 5, layer: 6, at: bfazai.Rect { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }, scale: 1 })
+        h.news(.State { state: .Thinking, reason: "" }, S)
+        h.news(.Assistant("alpha beta gamma"), S)
+        h.news(.State { state: .Done, reason: "" }, S)
+        h.shows()
+        let x: f64 = h.box.x + bfazai.theme.HUD_RAIL
+        let y: f64 = h.box.y + bfazai.theme.ISLAND_H + 10.0
+        h.event(mut told(8, 0, bfazai.wl.args().u32(1).u32(5).fixed(x).fixed(y)))
+        assert h.view.due() == 0
+        let press: bfazai.wl.Args = bfazai.wl.args().u32(1).u32(1).u32(bfazai.desk.LEFT).u32(1)
+        h.event(mut told(8, 3, press))
+        h.event(mut told(8, 2, bfazai.wl.args().u32(1).fixed(x + h.letters.width("alpha", bfazai.theme.ROW)).fixed(y)))
+        h.event(mut told(8, 3, bfazai.wl.args().u32(1).u32(1).u32(bfazai.desk.LEFT).u32(0)))
+        assert h.take_copied() is .None
+        for b in h.buttons { if b.press == .Copy { h.x = b.at.x + 2.0; h.y = b.at.y + 2.0 } }
+        h.click(true)
+        h.click(false)
+        assert h.take_copied() == .Some("alpha")
+        assert h.take_copied() is .None
+        h.event(mut told(8, 1, bfazai.wl.args()))
+        assert h.view.due() != 0
+    }
+}
