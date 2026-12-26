@@ -1,0 +1,718 @@
+/// Trying a plugin: `bfazai plugin test`. It runs in a plugin folder and a home folder of its own, both
+/// temporary, and what it would draw is written down. No agent and no desktop is there: a script gives the
+/// user's part, and the results of the tools the plugin calls.
+namespace bfazai.plugin
+
+/// The script of a plugin that brings its own.
+const TRIAL_SCRIPT: str = "test.txt"
+const TRIAL_LINE_MOST: u64 = 4 * MB
+const TRIAL_KEYS: [str; 6] = ["left", "right", "up", "down", "space", "enter"]
+const NO_VIEW: str = "no view is open"
+
+const STEPS_TRIED: [(str, str); 24] = [
+    ("say", "say <request>: what the user says or types"),
+    ("tool", "tool <name> [json]: the agent uses a tool of the plugin"),
+    ("press", "press <id>: the user presses a button or card"),
+    ("key", "key <name>: left, right, up, down, space, enter, escape, or a character"),
+    ("select", "select <number>: the user clicks an item of a grid"),
+    ("close", "close: the user closes the view"),
+    ("page", "page <json>: the open HTML page calls fazai.send"),
+    ("message", "message <text>: as bfazai plugin send"),
+    ("event", "event <turn_started, turn_done, turn_failed or step_done> [json]"),
+    ("wait", "wait <seconds>: for fazai.every"),
+    ("restart", "restart: load the plugin again, with what it stored"),
+    ("html", "html on|off: the setting for HTML pages, off at first"),
+    ("language", "language <code>: the user's language"),
+    ("answer", "answer yes|no …: to the next questions, in order; without it the answer is no"),
+    ("result", "result <tool> [text]: what the next fazai.call of that tool returns"),
+    ("fails", "fails <tool> <text>: the next fazai.call of that tool fails"),
+    ("file", "file <path> [text]: make a file; \\n is a new line"),
+    ("copy", "copy <path in the plugin> <path>: copy a file or folder of the plugin"),
+    ("secret", "secret <NAME> <value>: set a secret"),
+    ("setting", "setting <key> [value]: change a setting; without a value the default; add|remove <path> for a list"),
+    ("folder", "folder on|off|add|write|remove <path>: change the folders the plugin may use"),
+    ("expect", "expect <text>: the last step's output has this"),
+    ("refute", "refute <text>: the last step's output doesn't have this"),
+    ("help", "help: this list"),
+]
+
+/// Something the script gave in advance, and the line it is on.
+struct Given {
+    line: u64
+    /// A yes, or a call that works.
+    yes: bool
+    tool: str = ""
+    text: str = ""
+}
+
+/// What is on the screen.
+struct Shown {
+    key: u64
+    view: View
+}
+
+pub struct Trying {
+    p: Plugins
+    b: Bundle
+    id: str
+    home: str
+    line: u64 = 0
+    pub problems: u64 = 0
+    /// Collects the output in a test; else it goes to stdout.
+    pub kept: Option<str> = .None
+    answers: Vec<Given> = []
+    results: Vec<Given> = []
+    /// The user said no during this run: later calls are refused too.
+    refused: bool = false
+    /// Of fazai.ask, to run once the plugin is through.
+    asks: Vec<str> = []
+    open: Option<Shown> = .None
+    /// What the last step that wasn't an expectation did, and each error an expect has to name.
+    did: str = ""
+    did_line: u64 = 0
+    errors: Vec<str> = []
+}
+
+fn trial(rest: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let b: Bundle = wanted(absolute(rest[0])?)?
+    let script: str = if rest.len() > 1 { rest[1].clone() } else { "" }
+    let own: str = if script == "" { TRIAL_SCRIPT.clone() } else { script.clone() }
+    let steps: Option<str> = .None
+    if script != "-" {
+        for f in b.files { if f.name == own { steps = .Some(std.text.from_utf8_lossy(f.data)) } }
+        if steps is .None && script != "" { steps = .Some(std.sys.Fs.read_text(script) catch { _ => fail cant("can't read $script") }) }
+    }
+    let typed: bool = steps is .None && bfazai.sys.is_terminal(0)
+    let t: Trying = trying(b, own_program()?, ["bfazai", ROOM.clone()])?
+    let n: u64 = 0
+    let why: str = try {
+        t.begin()?
+        if typed {
+            loop {
+                let line: str = bfazai.sys.typed_line(0, -1) ?? break
+                if t.run_line(line, false) { n += 1 }
+            }
+        } else {
+            let all: str = steps ?? from_stdin(16 * MB)?
+            for line in all.split("\n") {
+                if line.len() > TRIAL_LINE_MOST { fail cant("the script has a line that is too long") }
+                if t.run_line(line, true) { n += 1 }
+            }
+        }
+        t.end_script(!typed, n)
+        ""
+    } catch { bfazai.Fail { msg } => msg }
+    t.leave()
+    if why != "" { fail cant(why) }
+    if t.problems > 0 { fail cant("${t.problems} problem${if t.problems == 1 { "" } else { "s" }}") }
+}
+
+fn own_program() -> str needs { std.sys.Host } fails { bfazai.Fail } { std.sys.Process.self_path() catch { _ => fail cant("can't find my own program file") } }
+
+/// A plugin with a home folder and a state of its own.
+pub fn trying(b: Bundle, program: str, argv: Vec<str>) -> Trying needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let s: Setup = scratch(false)?
+    s.program = program.clone()
+    s.argv = argv.clone()
+    s.html_off = "they are turned off in bfazai's settings"
+    let home: str = s.home.clone()
+    let p: Plugins = plugins(move s)
+    p.trace = true
+    Trying { p, id: b.manifest.id.clone(), b: b.clone(), home }
+}
+
+/// Installs the plugin there and turns it on.
+pub fn Trying.begin(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    try {
+        t.p.open(true)
+        let _ = t.p.install(t.b, "", .None)?
+        t.p.turn_on_look(t.id, "")?
+    } catch { No { msg, .. } => fail cant(msg) }
+    t.wait_loaded()
+    let i: u64 = t.p.find(t.id) ?? fail cant("the plugin is gone")
+    if t.p.records[i].problem != "" { fail cant("${t.p.records[i].name()} doesn't load: ${t.p.records[i].problem}") }
+    t.settle()
+}
+
+/// Ends the plugin and removes its folder.
+pub fn Trying.leave(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } {
+    t.p.close()
+    let _ = t.p.settle_down()
+    let _ = try std.sys.Fs.remove_tree(t.p.setup.only)
+}
+
+/// Runs one line; false for an empty one or a comment.
+pub fn Trying.run_line(mut t: Trying, typed: str, echo: bool) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    t.line += 1
+    let line: str = typed.trim().clone()
+    if line == "" || line.starts_with("#") { return false }
+    if echo { t.print("> $line") }
+    let (name, rest) = cut_word(line)
+    if !STEPS_TRIED.any({ s => s.0 == name }) {
+        t.problem(t.line, "there is no step ${bfazai.quote(cut(name, 40))}; there are ${std.text.join(STEPS_TRIED.to_vec().map { s => s.0.clone() }, ", ")}")
+        return true
+    }
+    if name != "expect" && name != "refute" { t.finish() }
+    t.step(name, rest)
+    true
+}
+
+pub fn Trying.end_script(mut t: Trying, tell_all: bool, n: u64) needs { std.sys.Host } {
+    t.finish()
+    let left: Vec<Given> = t.answers.clone()
+    for r in t.results { left.push(r.clone()) }
+    left.sort_by { a, b => if a.line < b.line { .Less } else if a.line > b.line { .Greater } else { .Equal } }
+    for g in left { t.problem(g.line, "nothing asked for this") }
+    if t.problems == 0 && tell_all { t.print("No problems. Steps: $n") }
+}
+
+/// The first word and the rest.
+fn cut_word(s: str) -> (str, str) {
+    let at: u64 = s.find(" ") ?? return (s.clone(), "")
+    (s[0..at].clone(), s[at..s.len()].trim().clone())
+}
+
+/// The same; one with spaces is in quotes.
+fn cut_quoted(s: str) -> (str, str) {
+    if s.starts_with("\"") && try { s.find_from("\"", 1)? } is .Ok(at) { return (s[1..at].clone(), s[at + 1..s.len()].trim().clone()) }
+    cut_word(s)
+}
+
+fn unescape(s: str) -> str {
+    let out: str = ""
+    let i: u64 = 0
+    let from: u64 = 0
+    while i + 1 < s.len() {
+        let c: u8 = s.byte(i + 1)
+        if s.byte(i) != '\\' || c != '\\' && c != 'n' && c != 't' {
+            i += 1
+            continue
+        }
+        out.push(s[from..i])
+        out.push(if c == 'n' { "\n" } else if c == 't' { "\t" } else { "\\" })
+        i += 2
+        from = i
+    }
+    out.push(s[from..s.len()])
+    out
+}
+
+// ---- what is written down ----
+
+fn Trying.print(mut t: Trying, s: str) needs { std.sys.Host } {
+    let line: str = "${bfazai.visible.prose(s)}\n"
+    if t.kept is .Some(k) { t.kept = .Some("$k$line") } else { let _ = try std.sys.Stdio.write_out(line) }
+}
+
+/// Writes down something the plugin did.
+fn Trying.say(mut t: Trying, what: str, text: str) needs { std.sys.Host } {
+    let s: str = what.clone()
+    let body: str = text.clone()
+    while body.ends_with("\n") { body = body[0..body.len() - 1].clone() }
+    if text != "" { s.push(": ${body.replace("\n", "\n    ")}") }
+    t.did.push("$s\n")
+    t.print("  $s")
+}
+
+/// An error the script may have expected.
+fn Trying.wrong(mut t: Trying, what: str, text: str) needs { std.sys.Host } {
+    if t.errors.any({ e => text.contains(e) }) { return }
+    t.errors.push(text.clone())
+    t.say(what, text)
+}
+
+/// Something no expect can make right.
+fn Trying.problem(mut t: Trying, line: u64, text: str) needs { std.sys.Host } {
+    t.problems += 1
+    t.print("PROBLEM, line $line: $text")
+}
+
+/// Counts the last step's errors that nothing expected, and starts a new step.
+fn Trying.finish(mut t: Trying) needs { std.sys.Host } {
+    for _ in 0..t.errors.len() { t.problem(t.did_line, "the step failed; if it should, add an expect line with the error") }
+    t.errors = []
+    t.did = ""
+    t.did_line = t.line
+    t.refused = false
+}
+
+// ---- the plugin's side ----
+
+fn Trying.pump(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } {
+    t.p.tick(std.sys.Clock.now())
+    for w in std.mem.take(mut t.p.wants) { t.serve(w) }
+    t.p.marks = []
+}
+
+fn Trying.wait_loaded(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } {
+    loop {
+        t.pump()
+        let .Some(i) = t.p.find(t.id) else { return }
+        if t.p.records[i].live.is_empty() || t.p.records[i].live[0].loaded { return }
+        t.p.nap()
+    }
+}
+
+/// Waits for an errand. A plugin that is stuck is ended by the manager.
+fn Trying.wait(mut t: Trying, n: u64) -> Done needs { bfazai.sys.Sys, std.sys.Host } {
+    loop {
+        t.pump()
+        if t.p.take(n) is .Some(d) { return d }
+        t.p.nap()
+    }
+}
+
+/// Waits until the plugin is through with everything, and then runs what it asked for.
+fn Trying.settle(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } {
+    loop {
+        t.wait_loaded()
+        let .Some(n) = t.p.sync(t.id) else {
+            let i: u64 = t.p.find(t.id) ?? return
+            if t.p.records[i].enabled { t.wrong("error", "the plugin isn't running: ${t.p.records[i].problem}") }
+            return
+        }
+        let _ = t.wait(n)
+        let asks: Vec<str> = std.mem.take(mut t.asks)
+        if asks.is_empty() { return }
+        for a in asks { t.request(a) }
+    }
+}
+
+fn Trying.serve(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.Host } {
+    match w.op {
+        "log" => if text_of(w.v, "wrong") == "" { t.say("log", text_of(w.v, "text")) } else { t.wrong("error in ${text_of(w.v, "wrong")}", text_of(w.v, "text")) },
+        "notify" => t.say("notify", text_of(w.v, "text")),
+        "ask" => {
+            let ok: bool = t.asks.is_empty()
+            if ok {
+                t.asks.push(text_of(w.v, "text"))
+                t.say("fazai.ask", text_of(w.v, "text"))
+            }
+            t.p.answer(w.key, "\"ok\":$ok")
+        },
+        "show" => {
+            let v: View = if w.v.get_view("view") is .Some(x) { view_from(x) } else { View {} }
+            t.p.view_is(w.key, v.id)
+            t.say("view", outline(v, t.home))
+            t.open = .Some(Shown { key: w.key, view: v })
+            t.p.answer(w.key, "\"error\":\"\"")
+        },
+        "close" => {
+            if t.open is .Some(o) && o.view.id == text_of(w.v, "id") {
+                t.open = .None
+                t.p.view_is(w.key, "")
+                t.say("closed", text_of(w.v, "id"))
+            }
+        },
+        "post" => t.say("to the page", text_of(w.v, "data")),
+        "allow" => t.answer_allow(w),
+        "call" => t.answer_call(w),
+        _ => {},
+    }
+}
+
+/// Answers for the user, no unless the script says otherwise.
+fn Trying.question(mut t: Trying, detail: str) -> bool needs { std.sys.Host } {
+    t.say("question", detail)
+    if t.answers.is_empty() {
+        t.say("answered", "no, since the script has no answer for it")
+        return false
+    }
+    let yes: bool = (t.answers.remove(0) ?? return false).yes
+    t.say("answered", if yes { "yes" } else { "no" })
+    yes
+}
+
+fn Trying.refuse(mut t: Trying, key: u64) needs { bfazai.sys.Sys } {
+    t.refused = true
+    t.p.answer(key, "\"text\":\"The user said no.\",\"kind\":\"refused\"")
+}
+
+fn Trying.answer_allow(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (path, real) = (text_of(w.v, "path"), text_of(w.v, "real"))
+    let write: bool = flag_of(w.v, "write")
+    let to: str = leads(t.home, path, real)
+    let q: str = "Let ${t.b.manifest.shown_name()} ${if write { "read AND CHANGE the files in" } else { "read" }} ${tilde(t.home, path)}, from now on.${if to == "" { "" } else { "\nIt leads to $to" }}"
+    if t.refused || !t.question(q) { return t.refuse(w.key) }
+    match try t.p.set_folder(t.id, path, true, write, .Some(Place { path: path.clone(), real, id: text_of(w.v, "id") })) {
+        .Ok(_) => t.p.answer(w.key, "\"text\":\"\""),
+        .Err(e) => t.p.answer(w.key, "\"text\":${json_text(e.msg)},\"kind\":\"failed\""),
+    }
+}
+
+/// Stands for the desktop and for bfazai's own tools.
+fn Trying.answer_call(mut t: Trying, w: Want) needs { bfazai.sys.Sys, std.sys.Host } {
+    let name: str = text_of(w.v, "tool")
+    if !t.p.may_use(t.id, name) { return t.p.answer(w.key, "\"denied\":${json_text("${bfazai.quote(cut(name, 60))} is not in permissions.tools")}") }
+    let args: std.json.Value = if w.v.get_view("args") is .Some(a) { a.to_owned() } else { .Null }
+    t.say("fazai.call", "$name ${args.encode()}")
+    if t.refused {
+        t.say("returned", "refused, like every call after a no")
+        return t.refuse(w.key)
+    }
+    let mistake: str = call_mistake(name, args)
+    if mistake != "" {
+        t.say("returned", "failed: $mistake")
+        return t.p.answer(w.key, "\"text\":${json_text(mistake)},\"kind\":\"failed\"")
+    }
+    let .Some(i) = t.results.find_index({ r => r.tool == name }) else {
+        t.say("returned", "refused, since the script has no “result $name …” before this step")
+        return t.refuse(w.key)
+    }
+    let g: Given = t.results.remove(i) ?? return
+    t.say("returned", if g.yes { g.text } else { "failed: ${g.text}" })
+    t.p.answer(w.key, "\"text\":${json_text(g.text)}${if g.yes { "" } else { ",\"kind\":\"failed\"" }}")
+}
+
+/// A mistake in a call of one of bfazai's own tools that needs no desktop to find.
+fn call_mistake(name: str, args: std.json.Value) -> str {
+    for line in bfazai.tools.SCHEMAS.split("\n") {
+        let v: std.json.Value = std.json.Value.parse(line) catch { _ => continue }
+        if text_of(v, "name") != name { continue }
+        let .Some(s) = v.get_view("inputSchema") else { return "" }
+        let named: Vec<str> = []
+        if args is .Object { keys, .. } { for i in 0..keys.len() { named.push(keys[i].clone()) } } else if !args.is_null() { return "$name: the arguments must be named" }
+        for k in named {
+            let known: bool = false
+            if s.get_view("properties") is .Some(p) { known = p.get_view(k) is .Some(_) }
+            if !known { return "$name has no argument ${bfazai.quote(cut(k, 60))}" }
+        }
+        for k in list_of(s, "required") { if !named.contains(k) { return "$name needs the argument ${bfazai.quote(k)}" } }
+    }
+    ""
+}
+
+// ---- the steps ----
+
+fn Trying.step(mut t: Trying, name: str, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    match name {
+        "say" => if rest == "" { t.problem(t.line, "say what?") } else {
+            t.request(rest)
+            t.settle()
+        },
+        "tool" => t.do_tool(rest),
+        "press" => t.do_press(rest),
+        "key" => t.do_key(rest),
+        "select" => t.do_select(rest),
+        "close" => t.do_close(),
+        "page" => t.do_page(rest),
+        "message" => {
+            t.wait_loaded()
+            match try t.p.message(t.id, rest) {
+                .Err(e) => t.wrong("error", e.msg),
+                .Ok(n) => {
+                    let d: Done = t.wait(n)
+                    if d.error == "" { t.say("reply", text_of(d.v, "text")) } else { t.wrong("error", d.error) }
+                },
+            }
+            t.settle()
+        },
+        "event" => t.do_event(rest),
+        "wait" => {
+            let s: f64 = std.num.parse_f64(rest) ?? -1.0
+            if !(s >= 0.0 && s <= 600.0) { return t.problem(t.line, "wait takes 0 to 600 seconds") }
+            let end: u64 = std.sys.Clock.now() + (s * 1.0e9).to_u64()
+            while std.sys.Clock.now() < end {
+                t.pump()
+                t.p.nap()
+            }
+            t.settle()
+        },
+        "restart" => {
+            t.gone("")
+            t.p.refresh(t.id, "its files") catch { No { msg, .. } => t.wrong("error", msg) }
+            t.settle()
+        },
+        "html" => {
+            if rest != "on" && rest != "off" { return t.problem(t.line, "say html on or html off") }
+            t.p.set_html(if rest == "on" { "" } else { "they are turned off in bfazai's settings" })
+            let page: str = if t.open is .Some(o) && o.view.html != "" { o.view.id.clone() } else { "" }
+            if rest == "off" && page != "" { t.gone(page) }
+            t.settle()
+        },
+        "language" => {
+            let l: str = short_language(rest)
+            if l == "" { t.problem(t.line, "a language is a code such as en or pt") } else { t.p.set_language(l) }
+        },
+        "answer" => {
+            let words: Vec<str> = rest.split(" ").filter({ w => w != "" })
+            if words.is_empty() || words.any({ w => w != "yes" && w != "no" }) { return t.problem(t.line, "an answer is yes or no") }
+            for w in words { t.answers.push(Given { line: t.line, yes: w == "yes" }) }
+        },
+        "result" | "fails" => {
+            let (tool, text) = cut_word(rest)
+            if tool == "" || !small_name(tool) { return t.problem(t.line, "which tool?") }
+            t.results.push(Given { line: t.line, yes: name == "result", tool, text: unescape(text) })
+        },
+        "file" => {
+            let (path, text) = cut_quoted(rest)
+            let why: str = t.write(path, std.bytes.of_str(unescape(text)))
+            if why != "" { t.problem(t.line, why) }
+        },
+        "copy" => t.do_copy(rest),
+        "secret" => {
+            let (key, value) = cut_word(rest)
+            t.p.set_secret(t.id, key, value) catch { No { msg, .. } => t.problem(t.line, msg) }
+        },
+        "setting" => t.do_setting(rest),
+        "folder" => t.do_folder(rest),
+        "expect" => t.compare(rest, true),
+        "refute" => t.compare(rest, false),
+        _ => for s in STEPS_TRIED { t.print("  ${s.1}") },
+    }
+}
+
+/// What bfazai does with something the user said, short of starting an agent.
+fn Trying.request(mut t: Trying, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    t.p.event("turn_started", "{\"request\":${json_text(text)}}")
+    let .Some(m) = t.p.matched(text) else {
+        t.say("no phrase matched; this would go to the agent", "")
+        return t.for_agent(text)
+    }
+    t.say("matched", m.title)
+    let d: Done = match try t.p.phrase(m, text) {
+        .Ok(n) => t.wait(n),
+        .Err(e) => Done { n: 0, error: e.msg },
+    }
+    if d.error != "" {
+        t.wrong("error", d.error)
+        t.p.event("turn_failed", "{\"request\":${json_text(text)},\"error\":${json_text(d.error)}}")
+        return
+    }
+    if text_of(d.v, "ask") != "" {
+        t.say("to the agent", text_of(d.v, "ask"))
+        return t.for_agent(text_of(d.v, "ask"))
+    }
+    let said: str = text_of(d.v, "say").trim().clone()
+    if said != "" { t.say("answer", said) }
+    t.p.event("turn_done", "{\"request\":${json_text(text)},\"reply\":${json_text(said)}}")
+}
+
+fn Trying.for_agent(mut t: Trying, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    for c in t.p.context(text) {
+        let d: Done = t.wait(c.0)
+        if d.error != "" { t.wrong("error in fazai.context", d.error) } else if text_of(d.v, "text") != "" { t.say("context", "[From the ${c.1} plugin]\n${text_of(d.v, "text")}") }
+    }
+}
+
+fn Trying.do_tool(mut t: Trying, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (name, given) = cut_word(rest)
+    if name == "" { return t.problem(t.line, "which tool?") }
+    let args: str = if given == "" { "{}" } else { given }
+    let full: str = full_name(t.id, name)
+    if name.starts_with(full_name(t.id, "")) { full = name }
+    let offers: Vec<Offer> = t.p.tools()
+    let .Some(o) = offers.find_index({ o => o.name == full }) else {
+        return t.problem(t.line, "the plugin has no tool $full now; it has ${if offers.is_empty() { "none" } else { std.text.join(offers.map { o => o.name.clone() }, ", ") }}")
+    }
+    let d: Done = t.use_tool(full, args, true)
+    if d.error != "" { return t.wrong("error", d.error) }
+    t.say("title", text_of(d.v, "title"))
+    let detail: str = text_of(d.v, "detail")
+    if offers[o].approval != "never" && !t.question(if detail == "" { text_of(d.v, "title") } else { detail }) { return }
+    let got: Done = t.use_tool(full, args, false)
+    if got.error != "" { t.wrong("error", got.error) } else {
+        t.say("result", text_of(got.v, "text"))
+        if text_of(got.v, "image") != "" { t.say("result", "a picture") }
+    }
+    t.settle()
+}
+
+fn Trying.use_tool(mut t: Trying, full: str, args: str, prepare: bool) -> Done needs { bfazai.sys.Sys, std.sys.Host } {
+    match try t.p.use_tool(full, args, prepare) {
+        .Ok(n) => t.wait(n),
+        .Err(e) => Done { n: 0, error: e.msg },
+    }
+}
+
+/// The view on the screen, or a problem.
+fn Trying.shown(mut t: Trying) -> Option<Shown> needs { std.sys.Host } {
+    if t.open is .None { t.problem(t.line, NO_VIEW) }
+    t.open.clone()
+}
+
+/// Sends what the user did in the view.
+fn Trying.sent(mut t: Trying, o: Shown, kind: str, more: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let fields: str = "{\"view\":${json_text(o.view.id)},\"kind\":\"$kind\"$more"
+    if o.view.html == "" && kind != "closed" { fields.push(",\"columns\":${if o.view.layout == "grid" { std.num.clamp(o.view.items.len(), 1, 3) } else { 1 }}") }
+    t.p.view_event(o.key, "$fields}", kind != "closed", kind == "message")
+    t.settle()
+}
+
+/// The view leaves the screen without the user doing it.
+fn Trying.gone(mut t: Trying, tell: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    if t.open is .Some(o) { t.p.view_is(o.key, "") }
+    t.open = .None
+    if tell != "" { t.say("closed", tell) }
+}
+
+fn pressable(items: Vec<Item>) -> Vec<str> {
+    let out: Vec<str> = []
+    for it in items {
+        if it.id != "" && (it.kind == "button" || it.kind == "card") { out.push(it.id.clone()) }
+        for x in pressable(it.items) { out.push(x.clone()) }
+    }
+    out
+}
+
+fn Trying.do_press(mut t: Trying, id: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(o) = t.shown() else { return }
+    let ids: Vec<str> = pressable(o.view.items)
+    if !ids.contains(id) { return t.problem(t.line, "there is no button or card ${bfazai.quote(cut(id, 60))} in the view; there are ${if ids.is_empty() { "none" } else { std.text.join(ids, ", ") }}") }
+    t.sent(o, "press", ",\"item\":${json_text(id)}")
+}
+
+fn Trying.do_key(mut t: Trying, key: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(o) = t.shown() else { return }
+    if o.view.mode == "panel" { return t.problem(t.line, "a panel gets no keys") }
+    if key == "escape" { return t.do_close() }
+    if o.view.html != "" { return t.problem(t.line, "an HTML page gets the keys itself; use a page step for what it then sends") }
+    let n: u64 = 0
+    for _ in key.chars() { n += 1 }
+    if !TRIAL_KEYS.any({ k => k == key }) && (n != 1 || !plain(key)) { return t.problem(t.line, "there is no key ${bfazai.quote(cut(key, 40))}; there are ${std.text.join(TRIAL_KEYS.to_vec(), ", ")}, escape and single characters") }
+    t.sent(o, "key", ",\"key\":${json_text(key)}")
+}
+
+fn Trying.do_select(mut t: Trying, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(o) = t.shown() else { return }
+    let n: u64 = std.num.parse_u64(rest) ?? 0
+    if n < 1 || n > o.view.items.len() { return t.problem(t.line, "the view has the items 1 to ${o.view.items.len()}") }
+    t.sent(o, "select", ",\"index\":$n")
+}
+
+fn Trying.do_close(mut t: Trying) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(o) = t.shown() else { return }
+    t.gone("")
+    t.sent(o, "closed", "")
+}
+
+fn Trying.do_page(mut t: Trying, data: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(o) = t.shown() else { return }
+    if o.view.html == "" { return t.problem(t.line, "the open view isn't an HTML page") }
+    let v: std.json.Value = std.json.Value.parse(data) catch { _ => return t.problem(t.line, "what a page sends is JSON, such as {\"want\": \"clips\"}") }
+    t.sent(o, "message", ",\"data\":${v.encode()}")
+}
+
+fn Trying.do_event(mut t: Trying, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (name, raw) = cut_word(rest)
+    if !["turn_started", "turn_done", "turn_failed", "step_done"].any({ k => k == name }) { return t.problem(t.line, "the events are turn_started, turn_done, turn_failed and step_done") }
+    let v: std.json.Value = std.json.Value.parse(if raw == "" { "{}" } else { raw }) ?? .Null
+    let .Object { keys, values } = v.clone() else { return t.problem(t.line, "the event's fields must be a JSON object") }
+    for i in 0..keys.len() { if values[i].as_str() is .None && values[i].as_bool() is .None { return t.problem(t.line, "${cut(keys[i], 40)} must be text, true or false") } }
+    t.p.event(name, v.encode())
+    t.settle()
+}
+
+/// Makes a file in the test's home folder or the plugin's data folder, and nowhere else.
+fn Trying.write(t: Trying, name: str, data: Vec<u8>) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
+    let i: u64 = t.p.find(t.id) ?? return "the plugin is gone"
+    let base: str = if name.starts_with("~/") { t.home.clone() } else { t.p.disk.at("data/${t.p.records[i].id}") }
+    let rel: str = if name.starts_with("~/") { name[2..name.len()].clone() } else { name.clone() }
+    let to: str = std.path.normalize("$base/$rel")
+    if rel == "" || rel.starts_with("/") || !to.starts_with("$base/") { return "the path must start with ~/, or be one in the plugin's data folder" }
+    let dir: str = std.path.parent(to) ?? base
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return "can't make the folder of $name" }
+    // The plugin may have made a link there.
+    if !inside(real_path(base), real_path(to)) { return "the path must start with ~/, or be one in the plugin's data folder" }
+    std.sys.Fs.write(to, data) catch { std.sys.IoError { .. } => return "can't write $name" }
+    ""
+}
+
+fn Trying.do_copy(mut t: Trying, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (typed, more) = cut_quoted(rest)
+    let (to, _) = cut_quoted(more)
+    let from: str = std.path.normalize(typed)
+    let n: u64 = 0
+    for f in t.b.files.clone() {
+        let target: str = to.clone()
+        if f.name != from {
+            if !f.name.starts_with("$from/") { continue }
+            target = "${if to.ends_with("/") { to[0..to.len() - 1].clone() } else { to.clone() }}/${f.name[from.len() + 1..f.name.len()]}"
+        }
+        let why: str = t.write(target, f.data)
+        if why != "" { return t.problem(t.line, why) }
+        n += 1
+    }
+    if n == 0 { t.problem(t.line, "the plugin has no file or folder ${bfazai.quote(cut(from, 80))}") }
+}
+
+fn Trying.info_now(mut t: Trying) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Host } { std.json.Value.parse(t.p.info(t.p.find(t.id) ?? 0)) ?? .Null }
+
+fn Trying.do_setting(mut t: Trying, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (key, text) = cut_word(rest)
+    let .Some(s) = first_with(many(t.info_now(), "settings"), "key", key) else { return t.problem(t.line, "plugin.json declares no setting ${bfazai.quote(cut(key, 40))}") }
+    let why: str = try {
+        let value: str = "null"
+        if text != "" { value = setting_from(s, if text == "\"\"" { [""] } else { text.split(" ") }, false)? }
+        t.p.set_setting(t.id, key, std.json.Value.parse(value) ?? .Null, .None)?
+        ""
+    } catch {
+        No { msg, .. } => msg,
+        bfazai.Fail { msg } => msg,
+    }
+    if why != "" { t.problem(t.line, why) } else { t.settle() }
+}
+
+fn first_with(all: Vec<std.json.Value>, key: str, value: str) -> Option<std.json.Value> {
+    for x in all { if text_of(x, key) == value { return .Some(x.clone()) } }
+    .None
+}
+
+fn Trying.do_folder(mut t: Trying, rest: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let (what, path) = cut_word(rest)
+    if !["on", "off", "add", "write", "remove"].any({ k => k == what }) || path == "" { return t.problem(t.line, "say on, off, add, write or remove, and a folder") }
+    let write: bool = what == "write"
+    if what == "on" && first_with(many(t.info_now(), "folders"), "path", tilde(t.home, expand_home(t.home, path) ?? path)) is .Some(f) { write = flag_of(f, "write") }
+    match try t.p.set_folder(t.id, path, what != "off" && what != "remove", write, .None) {
+        .Ok(_) => t.settle(),
+        .Err(e) => t.problem(t.line, e.msg),
+    }
+}
+
+/// One line, however it was indented.
+fn flat(s: str) -> str {
+    let shown: str = bfazai.visible.prose(s)
+    let one: str = shown.replace("\n", " ")
+    let two: str = one.replace("\t", " ")
+    std.text.join(two.split(" ").filter({ w => w != "" }), " ")
+}
+
+/// Looks for `want` in what the last step did.
+fn Trying.compare(mut t: Trying, want: str, has: bool) needs { std.sys.Host } {
+    let w: str = flat(want)
+    if w == "" { return t.problem(t.line, "expect what?") }
+    let found: bool = flat(t.did).contains(w)
+    if found && has { t.errors.retain { e => !flat(e).contains(w) && !w.contains(flat(e)) } }
+    if has && !found { t.problem(t.line, "the step's output doesn't have “$want”") } else if !has && found { t.problem(t.line, "the step's output has “$want”") }
+}
+
+/// A view as text, one line per item.
+fn outline(v: View, home: str) -> str {
+    let out: str = "${v.id} (${v.mode}, "
+    if v.html != "" {
+        out.push("an HTML page of ${v.html.len()} bytes")
+        if v.assets != "" { out.push(" with the files of ${v.assets[(std.text.rfind(v.assets, "/") ?? 0) + 1..v.assets.len()]}") }
+    } else {
+        out.push(v.layout)
+        if v.index > 0 { out.push(", item ${v.index} of ${v.items.len()}") }
+    }
+    out.push(")")
+    if v.title != "" { out.push("\ntitle: ${v.title}") }
+    if v.subtitle != "" { out.push("\nsubtitle: ${v.subtitle}") }
+    if v.hint != "" { out.push("\nhint: ${v.hint}") }
+    outline_items(mut out, v.items, home, "")
+    out
+}
+
+fn outline_items(mut out: str, items: Vec<Item>, home: str, pre: str) {
+    for it in items {
+        out.push("\n$pre- ${it.kind}")
+        if it.id != "" { out.push(" [${it.id}]") }
+        if it.tone != "" { out.push(" (${it.tone})") }
+        if it.kind == "progress" { out.push(" ${number_text(it.value)}") }
+        let parts: Vec<str> = []
+        for s in [tilde(home, it.path), it.title.clone(), it.text.clone(), it.caption.clone()] { if s != "" { parts.push(s.replace("\n", "\n$pre  ")) } }
+        if !parts.is_empty() { out.push(" ${std.text.join(parts, " | ")}") }
+        outline_items(mut out, it.items, home, "$pre  ")
+    }
+}

@@ -100,13 +100,6 @@ pub fn Plugins.turn_on(mut p: Plugins, id: str, hash: str, seen: Option<Vec<Plac
     p.refresh(id, CHANGED)?
 }
 
-/// Turns on what the user looked at last on its page.
-pub fn Plugins.turn_on_seen(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
-    let i: u64 = p.index(id)?
-    let (hash, seen) = (p.records[i].seen_hash.clone(), p.records[i].seen.clone())
-    p.turn_on(id, hash, seen)?
-}
-
 pub fn Plugins.turn_off(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
     let i: u64 = p.index(id)?
     let st: State = p.state()?

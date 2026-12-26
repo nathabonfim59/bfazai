@@ -1,0 +1,424 @@
+/// `bfazai plugin`: installing, changing and writing plugins from a terminal. It asks the running daemon,
+/// so that a change applies at once, or changes the plugin folder itself when there is none.
+namespace bfazai.plugin
+
+const PLUGIN_USAGE: str = """
+usage: bfazai plugin <command>
+
+  list                          show every plugin
+  info <id>                     what a plugin does and may do
+  install <zip or folder>       install or update a plugin, then ask to turn it on
+      --yes                     turn it on without asking
+      --link                    use the folder where it is, for writing a plugin
+  on <id>, off <id>             turn a plugin on or off
+  remove <id>                   delete an installed plugin
+  settings <id>                 show a plugin's settings
+  settings <id> <key> <value>   change one
+  settings <id> <key> add <path>  put a folder or file in a list; remove takes it out
+  settings <id> <key> --reset   go back to the default
+  folder <id>                   show the folders a plugin may use
+  folder <id> off <folder>      switch off one it asks for; on switches it back on
+  folder <id> add <folder>      let it read one more; remove takes it back
+      --write                   let it also change and delete the files in it
+  secret <id> <NAME>            set a value the plugin uses, typed or from stdin; empty forgets it
+  send <id> [text]              give a message to a running plugin and print its answer
+  new <id> [folder]             start a plugin
+  check <folder or zip>         look for mistakes without installing
+  test <folder or zip> [script] try it without installing, screen or agent; the steps come from
+                                the script, its test.txt, or stdin ("-")
+  pack <folder> [out.zip]       make a zip to share
+"""
+
+/// How long the daemon may take: it can be asking the user.
+const ORDER_TIME: u64 = 600_000
+const STDIN_MOST: u64 = 1048576
+
+fn cant(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }
+
+/// Prints words that may quote a plugin's files: nothing in them reaches the terminal as a command.
+fn tell(s: str) needs { std.sys.Host } fails { std.sys.IoError } { std.sys.Stdio.write_out("${bfazai.visible.prose(s)}\n")? }
+
+/// The daemon, or without one the plugin folder.
+struct Desk {
+    here: Vec<Plugins> = []
+}
+
+fn desk() -> Desk needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let up: Result<std.json.Value, bfazai.Fail> = try bfazai.ipc.call("ctl.status", "null", 5000)
+    if up is .Err(e) {
+        if e.msg != bfazai.ipc.NOT_RUNNING { fail e }
+        let exe: str = std.sys.Process.self_path() catch { _ => fail cant("can't find my own program file") }
+        let p: Plugins = plugins(usual(exe, bfazai.config.current()?))
+        p.running = p.disk.occupy(true) catch { No { msg, .. } => fail cant(msg) }
+        p.disk.recover()
+        p.open(false)
+        return Desk { here: [p] }
+    }
+    Desk {}
+}
+
+fn Desk.order(mut d: Desk, what: str, params: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if d.here.is_empty() { return bfazai.ipc.call("plugin.$what", params, ORDER_TIME)? }
+    if what == "send" { fail cant("bfazai isn't running, so no plugin can answer") }
+    let out: str = d.here[0].carry_out(what, std.json.Value.parse(params) ?? .Null) catch { No { msg, .. } => fail cant(msg) }
+    std.json.Value.parse(out) ?? .Null
+}
+
+fn Desk.get(mut d: Desk, id: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } { d.order("get", "{\"ID\":${json_text(id)}}")? }
+
+fn Desk.close(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Clock } { for p in mut d.here { p.close() } }
+
+/// The list under a key, each as it is.
+fn many(v: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    if v.get_view(key) is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(x) { out.push(x.to_owned()) } } }
+    out
+}
+
+/// Runs one command.
+pub fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let what: str = if args.is_empty() { "" } else { args[0].clone() }
+    if ["help", "-h", "--help"].any({ h => h == what }) {
+        std.sys.Stdio.write_out(PLUGIN_USAGE)?
+        return
+    }
+    if what == "" { fail cant(PLUGIN_USAGE) }
+    // A message is taken as it is, and so is a setting, which can be a negative number.
+    let as_is: bool = what == "send" || what == "settings"
+    let rest: Vec<str> = []
+    let flags: Vec<str> = []
+    for a in args.slice(1, args.len()) { if !as_is && a.starts_with("-") && a != "-" { flags.push(if a.starts_with("--") { a.clone() } else { "-$a" }) } else { rest.push(a.clone()) } }
+    for f in flags {
+        if !["--yes", "--link", "--write"].any({ k => k == f }) { fail cant("plugin $what: unknown option ${bfazai.quote(f)}\n\n$PLUGIN_USAGE") }
+        if f == "--write" { if what != "folder" { fail cant("--write is for plugin folder\n\n$PLUGIN_USAGE") } } else if what != "install" { fail cant("--yes and --link are for plugin install\n\n$PLUGIN_USAGE") }
+    }
+    let (least, most): (u64, u64) = match what {
+        "list" => (0, 0),
+        "info" => (1, 1),
+        "install" => (1, 1),
+        "on" => (1, 1),
+        "off" => (1, 1),
+        "remove" => (1, 1),
+        "settings" => (1, 1000),
+        "folder" => (1, 3),
+        "secret" => (2, 2),
+        "send" => (1, 100000),
+        "new" => (1, 2),
+        "check" => (1, 1),
+        "test" => (1, 2),
+        "pack" => (1, 2),
+        _ => fail cant("unknown plugin command ${bfazai.quote(what)}\n\n$PLUGIN_USAGE"),
+    }
+    if rest.len() < least || rest.len() > most { fail cant("plugin $what: wrong number of arguments\n\n$PLUGIN_USAGE") }
+    bfazai.sys.ignore_sigpipe()
+    let why: str = try {
+        match what {
+            "new" => scaffold(rest)?,
+            "check" => check(rest[0])?,
+            "test" => trial(rest)?,
+            "pack" => pack_up(rest)?,
+            _ => {
+                let d: Desk = desk()?
+                let e: str = try { ordered(mut d, what, rest, flags)?; "" } catch {
+                    bfazai.Fail { msg } => msg,
+                    std.sys.IoError { .. } => "can't write the output",
+                }
+                d.close()
+                if e != "" { fail cant(e) }
+            },
+        }
+        ""
+    } catch {
+        bfazai.Fail { msg } => bfazai.visible.prose(msg),
+        std.sys.IoError { .. } => "can't read or write a file",
+    }
+    if why != "" { fail cant(why) }
+}
+
+fn ordered(mut d: Desk, what: str, rest: Vec<str>, flags: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    match what {
+        "list" => list(mut d)?,
+        "info" => info(d.get(rest[0])?)?,
+        "install" => install(mut d, rest[0], has(flags, "--link"), has(flags, "--yes"))?,
+        "on" => {
+            // Naming the plugin is the yes; the list says to what.
+            let i: std.json.Value = d.get(rest[0])?
+            permissions(i)?
+            enable(mut d, i)?
+        },
+        "off" => {
+            let _ = d.order("disable", "{\"ID\":${json_text(rest[0])}}")?
+            tell("${rest[0]} is off.")?
+        },
+        "remove" => {
+            let i: std.json.Value = d.get(rest[0])?
+            let _ = d.order("remove", "{\"ID\":${json_text(rest[0])}}")?
+            tell("Removed ${rest[0]}.")?
+            let data: str = text_of(i, "data_dir")
+            if !(std.sys.Fs.list(data) ?? []).is_empty() { tell("The files it made are still in $data")? }
+        },
+        "settings" => settings(mut d, rest)?,
+        "folder" => folder(mut d, rest, has(flags, "--write"))?,
+        "secret" => secret(mut d, rest[0], rest[1])?,
+        _ => send(mut d, rest)?,
+    }
+}
+
+
+fn standing(i: std.json.Value) -> str { if !flag_of(i, "enabled") { "off" } else if text_of(i, "problem") != "" { "problem" } else { "on" } }
+
+fn pad(s: str, n: u64) -> str {
+    let out: str = s.clone()
+    for _ in std.num.min(s.len(), n)..n { out.push(" ") }
+    out
+}
+
+fn list(mut d: Desk) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let v: std.json.Value = d.order("list", "null")?
+    if text_of(v, "trouble") != "" { tell("Problem: ${text_of(v, "trouble")}")? }
+    let all: Vec<std.json.Value> = many(v, "plugins")
+    let w: u64 = 0
+    for i in all { w = std.num.max(w, text_of(i, "id").len()) }
+    for i in all {
+        let from: str = if flag_of(i, "own") { "comes with bfazai" } else if flag_of(i, "linked") { "linked to ${text_of(i, "folder")}" } else { "installed" }
+        tell("${pad(text_of(i, "id"), w)}  ${pad(standing(i), 7)}  ${text_of(i, "name")} ${text_of(i, "version")} ($from)")?
+        if standing(i) == "problem" { tell("${pad("", w)}  ${text_of(i, "problem")}")? }
+    }
+}
+
+fn section(title: str, items: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError } {
+    if items.is_empty() { return }
+    tell("$title:")?
+    for s in items { tell("  $s")? }
+}
+
+fn permissions(i: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError } {
+    let all: Vec<str> = list_of(i, "permissions")
+    if all.is_empty() { tell("It asks for no permissions.")? } else { section("It may", all)? }
+    tell(SEES_REQUESTS)?
+}
+
+fn info(i: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError } {
+    tell("${text_of(i, "name")} ${text_of(i, "version")} (${text_of(i, "id")}), ${standing(i)}")?
+    if text_of(i, "description") != "" { tell(text_of(i, "description"))? }
+    if text_of(i, "author") != "" { tell("By ${text_of(i, "author")}")? }
+    if text_of(i, "problem") != "" { tell("Problem: ${text_of(i, "problem")}")? }
+    permissions(i)?
+    section("Tools", list_of(i, "tools"))?
+    section("Phrases", list_of(i, "phrases"))?
+    let keys: Vec<str> = many(i, "settings").map { s => text_of(s, "key") }
+    if !keys.is_empty() { tell("Settings: ${std.text.join(keys, ", ")}")? }
+    for s in many(i, "secrets") { tell("Secret ${text_of(s, "name")}: ${if flag_of(s, "set") { "set" } else { "not set" }}")? }
+    if text_of(i, "folder") != "" { tell("Folder: ${text_of(i, "folder")}")? }
+    tell("Data: ${text_of(i, "data_dir")}")?
+}
+
+/// A path as the user typed it, made full.
+fn absolute(path: str) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+    if path.starts_with("/") { return std.path.normalize(path) }
+    let cwd: str = std.sys.Fs.read_link("/proc/self/cwd") catch { _ => fail cant("can't tell which folder this is") }
+    std.path.normalize("$cwd/$path")
+}
+
+/// The same as bfazai shows it, with ~ for the home folder, which the shell may have replaced.
+fn typed_path(path: str) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    tilde(home, if path.starts_with("~/") { std.path.normalize("$home/${path[2..path.len()]}") } else { absolute(path)? })
+}
+
+fn install(mut d: Desk, typed: str, link: bool, yes: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let path: str = absolute(typed)?
+    let got: std.json.Value = d.order("install", "{\"Path\":${json_text(path)},\"Link\":$link}")?
+    let i: std.json.Value = d.get(text_of(got, "id"))?
+    let name: str = text_of(i, "name")
+    tell(if text_of(got, "replaced") != "" { "Updated $name from ${text_of(got, "replaced")} to ${text_of(i, "version")}." } else { "Installed $name ${text_of(i, "version")}." })?
+    if flag_of(got, "kept") {
+        tell("It stays on: it asks for nothing new.")?
+        going(mut d, text_of(i, "id"))?
+        return
+    }
+    permissions(i)?
+    if !yes {
+        if !bfazai.sys.is_terminal(0) {
+            tell("It is off. To turn it on: bfazai plugin on ${text_of(i, "id")}")?
+            return
+        }
+        std.sys.Stdio.write_out("Turn it on? [y/N] ")?
+        let said: str = std.text.ascii_lower_str(bfazai.sys.typed_line(0, -1) ?? "").trim().clone()
+        if said != "y" && said != "yes" {
+            tell("It is off.")?
+            return
+        }
+    }
+    enable(mut d, i)?
+}
+
+/// Turns on exactly what was shown.
+fn enable(mut d: Desk, i: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let id: str = text_of(i, "id")
+    let _ = d.order("enable", "{\"ID\":${json_text(id)},\"Look\":${json_text(text_of(i, "look"))}}")?
+    going(mut d, id)?
+}
+
+/// Says how a plugin that was turned on is doing.
+fn going(mut d: Desk, id: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let i: std.json.Value = d.get(id)?
+    let end: u64 = std.sys.Clock.now() + 6000 * bfazai.MS
+    while d.here.is_empty() && text_of(i, "problem") == "" && !flag_of(i, "running") && std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.millis(50))
+        i = d.get(id)?
+    }
+    if text_of(i, "problem") != "" { fail cant("${text_of(i, "name")} has a problem: ${text_of(i, "problem")}") }
+    tell("${text_of(i, "name")} is on.")?
+    for s in many(i, "secrets") { if !flag_of(s, "set") { tell("It needs a value from you: bfazai plugin secret $id ${text_of(s, "name")}")? } }
+}
+
+fn from_stdin(most: u64) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+    let all: std.bytes.Bytes = std.sys.Stdio.read_all_bytes(most + 1) catch { _ => fail cant("can't read stdin, or it is too much") }
+    if all.len() > most { fail cant("the text is larger than ${most / 1048576} MB") }
+    std.text.from_utf8_lossy(all.view_of())
+}
+
+fn secret(mut d: Desk, id: str, name: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let value: str = ""
+    if bfazai.sys.is_terminal(0) {
+        std.sys.Stdio.write_out("$name: ")?
+        let line: Option<str> = bfazai.sys.hidden_line(0)
+        std.sys.Stdio.write_out("\n")?
+        value = line ?? fail cant("nothing was changed")
+    } else { value = from_stdin(STDIN_MOST)? }
+    while value.ends_with("\n") || value.ends_with("\r") { value = value[0..value.len() - 1].clone() }
+    let _ = d.order("secret", "{\"ID\":${json_text(id)},\"Name\":${json_text(name)},\"Value\":${json_text(value)}}")?
+    tell(if value == "" { "$name is forgotten." } else { "$name is set." })?
+}
+
+fn send(mut d: Desk, rest: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    if rest.len() == 1 && bfazai.sys.is_terminal(0) { fail cant("give the message as text, or on stdin") }
+    let said: str = if rest.len() > 1 { std.text.join(rest.slice(1, rest.len()), " ") } else { from_stdin(STDIN_MOST)? }
+    let got: std.json.Value = d.order("send", "{\"ID\":${json_text(rest[0])},\"Text\":${json_text(said)}}")?
+    let out: str = got.as_str() ?? ""
+    // Meant for a program: as it is, unless a person is looking.
+    if bfazai.sys.is_terminal(1) { out = bfazai.visible.prose(out) }
+    if out != "" { std.sys.Stdio.write_out(if out.ends_with("\n") { out } else { "$out\n" })? }
+}
+
+// ---- settings ----
+
+/// The JSON of what was typed for a setting.
+fn typed_setting(s: std.json.Value, words: Vec<str>) -> str needs { std.sys.Host } fails { bfazai.Fail } { setting_from(s, words, true)? }
+
+/// The same; with `typed` a path is one of the command line, and else as it is.
+fn setting_from(s: std.json.Value, words: Vec<str>, typed: bool) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+    let said: str = std.text.join(words, " ")
+    match text_of(s, "kind") {
+        "toggle" => match std.text.ascii_lower_str(said) {
+            "on" => "true",
+            "true" => "true",
+            "yes" => "true",
+            "off" => "false",
+            "false" => "false",
+            "no" => "false",
+            _ => fail cant("say on or off"),
+        },
+        "number" => typed_number(said)?,
+        "slider" => typed_number(said)?,
+        "paths" => {
+            let list: Vec<str> = list_of(s, "value")
+            if words.len() < 2 || words[0] != "add" && words[0] != "remove" { fail cant("say add <path> or remove <path>") }
+            let path: str = std.text.join(words.slice(1, words.len()), " ").trim().clone()
+            if typed { path = typed_path(path)? }
+            if words[0] == "add" { list.push(path) } else {
+                let n: u64 = list.len()
+                list.retain { p => p != path }
+                if list.len() == n { fail cant("$path isn't in the list") }
+            }
+            json_list(list)
+        },
+        _ => json_text(said),
+    }
+}
+
+fn typed_number(s: str) -> str fails { bfazai.Fail } {
+    let n: f64 = std.num.parse_f64(s) catch { _ => fail cant("${bfazai.quote(cut(s, 40))} isn't a number") }
+    if !(n > -1.0e300 && n < 1.0e300) { fail cant("${bfazai.quote(cut(s, 40))} isn't a number") }
+    number_text(n)
+}
+
+fn find_setting(i: std.json.Value, key: str) -> std.json.Value fails { bfazai.Fail } {
+    let all: Vec<std.json.Value> = many(i, "settings")
+    for s in all { if text_of(s, "key") == key { return s.clone() } }
+    let keys: str = std.text.join(all.map { s => text_of(s, "key") }, ", ")
+    fail cant("${text_of(i, "name")} has no setting ${bfazai.quote(cut(key, 40))}; it has ${if keys == "" { "none" } else { keys }}")
+}
+
+fn settings(mut d: Desk, rest: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let i: std.json.Value = d.get(rest[0])?
+    if rest.len() == 1 {
+        let all: Vec<std.json.Value> = many(i, "settings")
+        if all.is_empty() { tell("${text_of(i, "name")} has no settings.")? }
+        for s in all { show_setting(s)? }
+        return
+    }
+    let s: std.json.Value = find_setting(i, rest[1])?
+    if rest.len() > 2 {
+        let value: str = if rest.len() == 3 && rest[2] == "--reset" { "null" } else { typed_setting(s, rest.slice(2, rest.len()))? }
+        let _ = d.order("setting", "{\"ID\":${json_text(rest[0])},\"Name\":${json_text(rest[1])},\"Setting\":$value}")?
+        s = find_setting(d.get(rest[0])?, rest[1])?
+    }
+    show_setting(s)?
+}
+
+fn value_text(v: std.json.Value) -> str { if v.as_bool() is .Some(b) { if b { "on" } else { "off" } } else if v.as_f64() is .Some(n) { number_text(n) } else { v.as_str() ?? "" } }
+
+fn at_key(v: std.json.Value, key: str) -> Option<str> { if v.get_view(key) is .Some(x) { .Some(value_text(x)) } else { .None } }
+
+/// One setting: its key and value, and then what it is.
+fn show_setting(s: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError } {
+    let kind: str = text_of(s, "kind")
+    if kind == "paths" {
+        let list: Vec<str> = list_of(s, "value")
+        tell("${text_of(s, "key")}:")?
+        for p in list { tell("  $p")? }
+        if list.is_empty() { tell("  (none)")? }
+    } else {
+        let now: str = at_key(s, "value") ?? ""
+        tell("${text_of(s, "key")} = ${"${if kind == "text" { bfazai.quote(now) } else { now }} ${text_of(s, "unit")}".trim()}")?
+    }
+    let about: str = text_of(s, "label")
+    let (min, max) = (at_key(s, "min"), at_key(s, "max"))
+    if kind == "toggle" { about.push(": on or off") } else if min is .Some(a) && max is .Some(b) { about.push(": $a to $b") } else if min is .Some(a) { about.push(": $a or more") } else if max is .Some(b) { about.push(": $b or less") } else if kind == "choice" {
+        let names: Vec<str> = []
+        for c in many(s, "choices") {
+            let two: Vec<str> = texts(c) ?? []
+            if two.len() == 2 { names.push(if two[0] == two[1] { two[0].clone() } else { "${two[0]} (${two[1]})" }) }
+        }
+        about.push(": ${std.text.join(names, ", ")}")
+    } else if text_of(s, "access") == "read" { about.push(": it may read these") } else if text_of(s, "access") == "write" { about.push(": it may read, change and delete these") }
+    tell("    $about")?
+    if text_of(s, "hint") != "" { tell("    ${text_of(s, "hint")}")? }
+}
+
+fn folder(mut d: Desk, rest: Vec<str>, wants_write: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let id: str = rest[0].clone()
+    let i: std.json.Value = d.get(id)?
+    if rest.len() > 1 {
+        if rest.len() != 3 || !["on", "off", "add", "remove"].any({ k => k == rest[1] }) { fail cant("say plugin folder $id on, off, add or remove, and the folder") }
+        let on: bool = rest[1] == "on" || rest[1] == "add"
+        let write: bool = wants_write
+        if write && !on { fail cant("--write goes with add; remove takes back everything") }
+        let path: str = typed_path(rest[2])?
+        // Back to what the plugin asks for.
+        if on { for f in many(i, "folders") { if text_of(f, "path") == path && !flag_of(f, "added") && flag_of(f, "write") { write = true } } }
+        let _ = d.order("folder", "{\"ID\":${json_text(id)},\"Path\":${json_text(path)},\"On\":$on,\"Write\":$write}")?
+        i = d.get(id)?
+    }
+    let all: Vec<std.json.Value> = many(i, "folders")
+    if all.is_empty() { tell("${text_of(i, "name")} has no folders of its own.")? }
+    for f in all {
+        let notes: Vec<str> = []
+        if flag_of(f, "write") { notes.push("read, change and delete") }
+        if flag_of(f, "added") { notes.push("added by you") }
+        tell("${if flag_of(f, "on") { "on " } else { "off" }}  ${text_of(f, "path")}${if notes.is_empty() { "" } else { "  (${std.text.join(notes, "; ")})" }}")?
+    }
+    for s in many(i, "settings") { if text_of(s, "kind") == "paths" && text_of(s, "access") != "none" { tell("Also what is in its setting “${text_of(s, "label")}”: bfazai plugin settings $id ${text_of(s, "key")}")? } }
+}

@@ -92,12 +92,14 @@ fn live(room: view std.sync.Shared<std.sync.Mutex<Room>>, v: std.json.Value) nee
             if keys[i] == main { there = true }
             let name: str = module_name(keys[i])
             // A chunk of its own for each: a mistake is in one file, on its own line.
-            let _ = vm.eval(older("_modules[${json_text(name)}] = function(fazai, require, os) ${values[i].as_str() ?? ""}\nend")) catch { e => fail No { msg: "${keys[i]}: ${e.message}" } }
+            let _ = vm.eval(older("_modules[${json_text(name)}] = function(fazai, require, os) ${std.text.from_utf8_lossy(placed(std.bytes.of_str(values[i].as_str() ?? ""), keys[i]))}\nend")) catch { e => fail No { msg: "${keys[i]}: ${e.message}" } }
         }
     }
     if !there { fail No { msg: "there is no $main in the plugin" } }
     let _ = try { provide { Api(room) } { vm.eval_with_host(HOST)? } } catch { e => fail lua_wrong(e) }
-    let _ = enter(mut vm, room, Entering { what: "main", mode: .Load, time: LOAD_TIME, index: lua.Value.from_str(module_name(main)) })?
+    let ran: Result<lua.Value, No> = try enter(mut vm, room, Entering { what: "main", mode: .Load, time: LOAD_TIME, index: lua.Value.from_str(module_name(main)) })
+    // One that needs the user's files while it loads can't be judged by a trial.
+    if ran is .Err(e) && !std.sync.Shared.with_mutex<Room, bool>(room, { mut r => r.dry && r.files.refused }) { fail e }
     std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.send(r.loaded()) })
     settle(mut vm, room)
     loop {
@@ -180,13 +182,13 @@ fn settle(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>) need
         let list: Vec<str> = if !p.match_fn { p.fixed.clone() } else {
             let i: lua.Value = .Num(index.to_f64())
             try { matches_of(enter(mut vm, room, Entering { what: "match", mode: .Pure, time: MATCH_TIME, index: i })?)? } catch { No { msg, .. } => {
-                note(room, "a phrase: $msg")
+                note(room, "a phrase", msg)
                 []
             } }
         }
         for s in list {
             if out.len() >= PHRASE_TEXTS_MOST {
-                note(room, "more than $PHRASE_TEXTS_MOST phrases: the rest is left out")
+                note(room, "phrases", "there are more than $PHRASE_TEXTS_MOST; the rest is left out")
                 break
             }
             out.push("{\"n\":$index,\"text\":${json_text(s)},\"view\":${p.view},\"language\":${json_text(p.language)}}")
@@ -202,7 +204,7 @@ fn settle(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>) need
     })
 }
 
-fn note(room: view std.sync.Shared<std.sync.Mutex<Room>>, s: str) needs { bfazai.sys.Sys } { std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.log(s) }) }
+fn note(room: view std.sync.Shared<std.sync.Mutex<Room>>, what: str, s: str) needs { bfazai.sys.Sys } { std.sync.Shared.with_mutex<Room, ()>(room, { mut r => r.wrong(what, s) }) }
 
 fn text_result(v: lua.Value, what: str) -> str fails { No } {
     if v.is_nil() { return "" }
@@ -243,6 +245,7 @@ fn work(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, job: s
                 if out.len() > MESSAGE_MOST { fail No { msg: "the answer is larger than ${MESSAGE_MOST / 1048576} MB" } }
                 "\"text\":${json_text(std.sync.Shared.with_mutex<Room, str>(room, { mut r => r.scrub(out) }))}"
             },
+            "sync" => "\"text\":\"\"",
             _ => return,
         }
     } catch { No { why, msg } => {
@@ -344,7 +347,7 @@ fn handle(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>, name
             let marks: Vec<Mark> = []
             let fields: lua.Value = if job.get_view("fields") is .Some(f) { to_lua(f, mut marks)? } else { .Table([]) }
             let _ = enter(mut vm, room, Entering { what: "on", mode: .Event, time: EVENT_TIME, index: lua.Value.from_str(name), a: fields, marks, b: .Num((i + 1).to_f64()), may_ask: flag_of(job, "may_ask"), page: flag_of(job, "page") })?
-        } catch { No { msg, .. } => note(room, "the event $name: $msg") }
+        } catch { No { msg, .. } => note(room, "the event $name", msg) }
     }
 }
 
@@ -354,7 +357,7 @@ fn tick(mut vm: lua.Vm, room: view std.sync.Shared<std.sync.Mutex<Room>>) needs 
     let due: Vec<u64> = std.sync.Shared.with_mutex<Room, Vec<u64>>(room, { mut r => r.timers.filter({ t => t.due <= now }).map { t => t.id } })
     for id in due {
         let got: Result<lua.Value, No> = try enter(mut vm, room, Entering { what: "timer", mode: .Event, time: EVENT_TIME, index: .Num(id.to_f64()) })
-        if got is .Err(e) { note(room, "a timer: ${e.msg}") }
+        if got is .Err(e) { note(room, "a timer", e.msg) }
         let over: bool = std.sync.Shared.with_mutex<Room, bool>(room, { mut r =>
             let over: bool = got is .Ok(v) && v is .Bool(b) && !b
             for t in mut r.timers {

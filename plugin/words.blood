@@ -108,7 +108,7 @@ fn setting_json(s: Setting, now: Set, home: str) -> str needs { bfazai.sys.Sys }
     o.end()
 }
 
-/// One plugin for its page. The user sees it now, so turning it on agrees to exactly this.
+/// One plugin for its page. A yes with its "look" agrees to exactly this.
 pub fn Plugins.info(mut p: Plugins, i: u64) -> str needs { bfazai.sys.Sys, std.sys.Host } {
     let home: str = p.setup.home.clone()
     let r: view Record = p.records[i]
@@ -118,12 +118,11 @@ pub fn Plugins.info(mut p: Plugins, i: u64) -> str needs { bfazai.sys.Sys, std.s
     o.flag("own", r.own)
     o.flag("enabled", r.enabled)
     o.flag("running", r.live.any({ l => l.loaded }))
-    o.text("hash", r.hash)
+    o.text("look", p.look_of(i).0)
     o.text("folder", if r.kept.link != "" { r.kept.link.clone() } else if r.own { "" } else { p.disk.at("installed/${r.id}") })
     o.flag("linked", r.kept.link != "")
     o.text("data_dir", p.disk.at("data/${r.id}"))
     let problem: str = r.problem.clone()
-    let seen: Option<Vec<Place>> = .None
     if r.m is .Some(m) {
         o.text("version", clean_line(m.version, 40))
         o.text("description", clean_line(m.description, 500))
@@ -133,7 +132,6 @@ pub fn Plugins.info(mut p: Plugins, i: u64) -> str needs { bfazai.sys.Sys, std.s
         if ask {
             let (now, wrong) = places_now(m, home, p.setup.private, p.setup.protected, you)
             you.places = now.clone()
-            seen = .Some(now)
             if problem == "" { problem = wrong }
         }
         o.raw("permissions", json_list(sentences(m, home, you, ask)))
@@ -168,9 +166,6 @@ pub fn Plugins.info(mut p: Plugins, i: u64) -> str needs { bfazai.sys.Sys, std.s
     o.raw("phrases", json_list(phrases))
     o.text("problem", problem)
     o.raw("log", json_list(r.log))
-    let hash: str = r.hash.clone()
-    p.records[i].seen_hash = hash
-    p.records[i].seen = seen
     o.end()
 }
 

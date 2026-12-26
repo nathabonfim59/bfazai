@@ -21,6 +21,7 @@ usage: bfazai [command]
   mcp               MCP stdio server for the agent (bfazai starts it)
   browser install [chrome|chromium|edge|helium|brave|all]  connect the browser extension
   voice             list the voices, get the local voice model, or test it
+  plugin            list, install, write and test plugins; "bfazai plugin help" says more
   doctor            check the setup and print fixes
   autostart [on|off]  start bfazai at login, or say whether it does
   version
@@ -56,6 +57,8 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         },
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
+        "plugin" => bfazai.plugin.command(rest)?,
+        "plugin-room" => bfazai.plugin.serve(""),
         "bfazai-keeper" => bfazai.keeper.keep(rest),
         "voice" => bfazai.speech.command(rest)?,
         "doctor" => {

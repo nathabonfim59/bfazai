@@ -185,6 +185,9 @@ fn Room.log(mut r: Room, s: str) needs { bfazai.sys.Sys } {
     if r.logged <= 200 { r.send("{\"op\":\"log\",\"text\":${json_text(clean_line(r.scrub(s), 2000))}}") }
 }
 
+/// Writes down a mistake of the plugin's own that nobody waits for.
+fn Room.wrong(mut r: Room, what: str, s: str) needs { bfazai.sys.Sys } { r.send("{\"op\":\"log\",\"wrong\":${json_text(what)},\"text\":${json_text(clean_line(r.scrub(s), 2000))}}") }
+
 // ---- what the plugin calls ----
 
 layer Api(room: view std.sync.Shared<std.sync.Mutex<Room>>): lua.Host needs { bfazai.sys.Sys, std.sys.Host } {

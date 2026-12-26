@@ -1,0 +1,46 @@
+/// A terminal the user types into.
+namespace bfazai.sys
+
+const TCGETS: u64 = 0x5401
+const TCSETS: u64 = 0x5402
+/// Of the third word: show what is typed.
+const ECHO: u32 = 8
+
+/// Linux's own `termios`: four words of flags, then the line and its characters.
+fn modes(fd: i32) -> Option<Vec<u32>> needs { Sys } {
+    let m: Vec<u32> = Vec.filled<u32>(16, 0)
+    let rc: i32 = Sys.terminal(fd, TCGETS, mut m.items.slice_mut(0, 16)) catch { std.os.Errno { .. } => return .None }
+    if rc == 0 { .Some(m) } else { .None }
+}
+
+pub fn is_terminal(fd: i32) -> bool needs { Sys } { modes(fd) is .Some(_) }
+
+/// Reads a line from a terminal without showing it. SIGINT and SIGTERM end it, as ".None", so that the
+/// terminal never stays without its echo.
+pub fn hidden_line(fd: i32) -> Option<str> needs { Sys, std.sys.Host } {
+    let .Some(old) = modes(fd) else { return .None }
+    let w: std.sys.SignalWatcher = std.sys.Signals.open([.Int, .Term]) catch { std.sys.IoError { .. } => return .None }
+    let quiet: Vec<u32> = old.clone()
+    quiet[3] = quiet[3] & (0xffff_ffff ^ ECHO)
+    let _ = Sys.terminal(fd, TCSETS, mut quiet.items.slice_mut(0, 16)) catch { std.os.Errno { .. } => -1 }
+    let sig: i32 = if std.sys.Signals.poll_fd(w) is .Some(f) { f.raw_fd() } else { -1 }
+    let line: Option<str> = typed_line(fd, sig)
+    let _ = Sys.terminal(fd, TCSETS, mut old.items.slice_mut(0, 16)) catch { std.os.Errno { .. } => -1 }
+    w.close() catch { std.sys.IoError { .. } => {} }
+    line
+}
+
+/// A line of a terminal, which gives whole ones. `.None` when it ended or a signal came on `sig`.
+pub fn typed_line(fd: i32, sig: i32) -> Option<str> needs { Sys } {
+    let got: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let fds: Vec<PollFd> = [PollFd { fd, events: POLLIN, revents: 0 }, PollFd { fd: sig, events: POLLIN, revents: 0 }]
+        let _ = wait(mut fds, -1)
+        if fds[1].revents != 0 { return .None }
+        let one: Vec<u8> = Vec.filled<u8>(4096, 0)
+        let n: i64 = Sys.read(fd, mut one.items.slice_mut(0, 4096)) catch { std.os.Errno { .. } => return .None }
+        if n <= 0 { return if got.is_empty() { .None } else { .Some(std.text.from_utf8_lossy(got.view_of())) } }
+        got.push_bytes(one[0..n.to_u64()])
+        if one[n.to_u64() - 1] == '\n' { return .Some(std.text.from_utf8_lossy(got.view_of())) }
+    }
+}

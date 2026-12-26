@@ -1,0 +1,63 @@
+/// Requests about plugins from the window and the command line. What a command of bfazai's own asks for is
+/// put to the user first when it gives a plugin more than it has.
+namespace bfazai.brain
+
+const OWN_PLUGIN: str = "a plugin can't change itself while its own command runs"
+
+struct Order {
+    ticket: u64
+    what: bfazai.plugin.Agreed
+    to: Caller
+}
+
+/// Carries out `plugin.WHAT`; its answer is in `answers`, now or later.
+pub fn Brain.order(mut b: Brain, to: Caller, from: bfazai.origin.Origin, what: str, v: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } {
+    let a: Answer = Answer { to }
+    try {
+        if !b.with_plugins || b.closed { fail bfazai.plugin.No { msg: "bfazai isn't ready for this" } }
+        if what == "send" {
+            b.sends.push((b.plugins.message(bfazai.plugin.order_id(v), str_in(v, "Text"))?, to))
+            return
+        }
+        if from.ours && b.plugins.ask_about(what, v)? is .Some(q) {
+            let id: str = if q.agreed is .Install { b: made, .. } { made.manifest.id.clone() } else { bfazai.plugin.order_id(v) }
+            // Loading the plugin again would wait for the very command that waits for it.
+            if b.plugins.of_mark(from.command) == id { fail bfazai.plugin.No { msg: OWN_PLUGIN.clone() } }
+            let ticket: u64 = b.question(Question { title: q.title.clone(), detail: q.detail.clone(), risk: "It stays that way after this request", from: from.clone(), conn: to.conn })
+            b.orders.push(Order { ticket, what: q.agreed.clone(), to })
+            return
+        }
+        a.result = b.plugins.carry_out(what, v)?
+    } catch { bfazai.plugin.No { msg, .. } => a.error = msg }
+    b.answers.push(a)
+}
+
+/// Answers what was decided or finished since the last tick.
+fn Brain.settle_orders(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    let i: u64 = 0
+    while i < b.orders.len() {
+        let .Some(said) = b.said(b.orders[i].ticket) else {
+            i += 1
+            continue
+        }
+        let o: Order = pull(mut b.orders, i)
+        let a: Answer = Answer { to: o.to, error: said.refusal() }
+        if said == .Yes { try { a.result = b.plugins.agreed(o.what)? } catch { bfazai.plugin.No { msg, .. } => a.error = msg } }
+        b.answers.push(a)
+    }
+    i = 0
+    while i < b.sends.len() {
+        let .Some(d) = b.plugins.take(b.sends[i].0) else {
+            i += 1
+            continue
+        }
+        let s: (u64, Caller) = pull(mut b.sends, i)
+        b.answers.push(if d.error != "" { Answer { to: s.1, error: d.error } } else { Answer { to: s.1, result: std.json.encode(str_in(d.v, "text")) } })
+    }
+}
+
+/// Nobody waits for the answers to this connection any more.
+fn Brain.sender_left(mut b: Brain, conn: u64) needs { bfazai.sys.Sys, std.sys.Clock } {
+    for s in b.sends { if s.1.conn == conn { b.plugins.forget(s.0, true) } }
+    b.sends.retain { s => s.1.conn != conn }
+}

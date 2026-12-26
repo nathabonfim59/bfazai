@@ -1,0 +1,187 @@
+namespace bfazai.plugin
+
+const TRIED: str = """
+fazai.phrase { match = "click", run = function()
+  local ok, e = pcall(fazai.call, "press_keys", { keys = "a" })
+  local ok2, e2 = pcall(fazai.call, "wait", { seconds = 1 })
+  return tostring(e) .. "|" .. (ok and "ok" or e.kind) .. "|" .. (ok2 and "ok" or e2.kind) end }
+fazai.phrase { match = "wrong", run = function() return fazai.call("press_keys", { kees = "a" }) end }
+fazai.phrase { match = "boom", run = function() error("it broke") end }
+fazai.phrase { match = "agent", run = function() return { ask = "do it" } end }
+fazai.phrase { match = "look {path}", run = function(c) return fazai.read(c.path) end }
+fazai.phrase { match = "store", run = function() fazai.store.set("n", (fazai.store.get("n") or 0) + 1) return "n is " .. fazai.store.get("n") end }
+fazai.phrase { match = "show", run = function() fazai.show { title = "T", layout = "grid", items = {
+  { kind = "card", id = "c", title = "Card", items = { { kind = "text", text = "in\\nside" } } }, { kind = "button", id = "b", text = "B" } } } end }
+fazai.context(function(r) return "you said " .. r end)
+fazai.on("view", function(e) fazai.notify(e.kind .. " " .. tostring(e.key or e.item or e.index) .. " " .. tostring(e.columns))
+  if e.item == "b" then fazai.ask("store") end if e.key == "x" then error("bad key", 0) end end)
+fazai.on("message", function(m) return m.text .. fazai.secret("KEY") end)
+fazai.on("turn_done", function(e) fazai.log("done", e.request, e.reply) end)
+fazai.tool { name = "pay", description = "d", approval = "always", detail = function() return "Pay 5" end, run = function() return "paid" end }
+"""
+
+fn tried(name: str, permissions: str, settings: str, code: str) -> Bundle fails { No } {
+    bundle([
+        File { name: "plugin.json", data: std.bytes.of_str("{\"id\":\"$name\",\"name\":\"Test $name\",\"version\":\"1\",\"description\":\"d\",\"api\":1,\"permissions\":$permissions,\"settings\":[$settings]}") },
+        File { name: "main.lua", data: std.bytes.of_str(code) },
+    ], false)?
+}
+
+/// Runs a script: its output and how many problems it had.
+fn trial_of(b: Bundle, script: str) -> (str, u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    let t: Trying = trying(b, bfazai.sys.own_program(), pretend()) catch { bfazai.Fail { msg } => return (msg.clone(), 999) }
+    t.kept = .Some("")
+    let n: u64 = 0
+    let why: str = try {
+        t.begin()?
+        for line in script.split("\n") { if t.run_line(line, true) { n += 1 } }
+        t.end_script(true, n)
+        ""
+    } catch { bfazai.Fail { msg } => msg }
+    t.leave()
+    let out: str = t.kept ?? ""
+    if std.sys.Fs.exists(t.p.setup.only) ?? true { out.push("\nLEFT BEHIND") }
+    ("$out$why", if why == "" { t.problems } else { 999 })
+}
+
+test "a plugin is tried with a script" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let b: Bundle = tried("it", "{\"tools\":[\"*\"],\"ui\":true,\"ask\":true,\"secrets\":[\"KEY\"],\"read\":[\"/usr\",\"~/Docs\"]}", "", TRIED)?
+        let cases: Vec<(str, u64, str)> = [
+            ("say click", 0, "fazai.call: press_keys {\"keys\":\"a\"}¦refused, since the script has no¦|refused|refused"),
+            ("result press_keys pressed\nfails wait too long\nsay click", 0, "pressed|ok|failed"),
+            ("result wait done\nsay click", 1, "refused, like every call after a no¦|refused|refused"),
+            ("say wrong\nexpect no argument", 0, "press_keys has no argument \"kees\""),
+            ("say boom", 1, "main.lua:6: it broke¦PROBLEM, line 1: the step failed"),
+            ("say boom\nexpect it broke", 0, ""),
+            ("say boom\nexpect matched", 1, "PROBLEM"),
+            ("say boom\nsay store\nexpect it broke", 2, ""),
+            ("say something else", 0, "no phrase matched; this would go to the agent¦context: [From the Test it plugin]¦you said something else"),
+            ("say agent", 0, "to the agent: do it"),
+            ("say store\nrestart\nsay store\nexpect n is 2", 0, "log: done store n is 1"),
+            ("say show\nselect 2\nkey down\npress c", 0, "view: main (fullscreen, grid)¦- card [c] Card¦- text in¦notify: select 2 2¦notify: key down 2¦notify: press c 2"),
+            ("say show\npress b\nexpect n is 1", 0, "fazai.ask: store"),
+            ("say show\nkey x\nexpect bad key", 0, ""),
+            ("say show\nkey x", 1, ""),
+            ("say show\nclose\nexpect closed\npress b", 1, "no view is open"),
+            ("say show\nkey escape\nkey a", 1, "notify: closed¦no view is open"),
+            ("say show\npress nope\nkey pagedown\nselect 9\npage {}", 4, "there are c, b¦no key \"pagedown\"¦items 1 to 2¦isn't an HTML page"),
+            ("secret KEY abcdef\nmessage hi", 0, "reply: hi•••"),
+            ("tool pay", 0, "question: Pay 5¦answered: no, since¦with {}"),
+            ("answer yes\ntool it_pay {}\nexpect result: paid", 0, ""),
+            ("answer yes\nresult click x", 2, "nothing asked for this"),
+            ("tool nope\nfrob\nanswer maybe\nhtml\nevent view\nexpect\nwait -1", 7, "it has it_pay¦there is no step"),
+            ("file \"~/Docs/a b.txt\" one\\ntwo\nsay look ~/Docs/a b.txt\nexpect one two\nrefute three", 0, ""),
+            ("file ../x hm\nfile /tmp/x hm\ncopy nope ~/x", 3, ""),
+            ("copy main.lua ~/Docs/m.lua\nsay look ~/Docs/m.lua\nexpect fazai.phrase", 0, ""),
+            ("event turn_done {\"request\":\"q\",\"reply\":\"r\"}\nexpect done q r", 0, ""),
+        ]
+        let bad: Vec<str> = []
+        for c in cases {
+            let (out, n) = trial_of(b, c.0)
+            if n != c.1 || out.contains("LEFT BEHIND") { bad.push("$n problems, not ${c.1}:\n$out") }
+            for w in c.2.split("¦") { if !out.contains(w) { bad.push("no “$w” in:\n$out") } }
+        }
+        std.sys.Stdio.eprintln(std.text.join(bad, "\n"))
+        assert bad.is_empty()
+    }
+}
+
+test "fazai's own sample plugin passes its script" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let here: str = std.sys.Fs.read_link("/proc/self/cwd")?
+        let b: Bundle = read_source("$here/plugin/testdata/study")?
+        let script: str = ""
+        for f in b.files { if f.name == TRIAL_SCRIPT { script = std.text.from_utf8_lossy(f.data) } }
+        let (out, n) = trial_of(b, script)
+        std.r#test.assert_eq("wrong", if n == 0 { "" } else { out }, "")
+    }
+}
+
+test "a plugin that is tried reaches nothing outside its folder" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-trial")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.write_text("$dir/a.txt", "private")?
+        let b: Bundle = tried("it", "{\"read\":[${json_text(dir)}]}", "", """
+fazai.phrase { match = "read {path}", run = function(c) return fazai.read(c.path) end }
+fazai.phrase { match = "allow {path}", run = function(c) local ok, e = pcall(fazai.allow, c.path, "write") return ok and "yes" or e.kind .. " " .. e end }
+fazai.phrase { match = "home", run = function() return fazai.home end }
+""")?
+        let (out, _) = trial_of(b, "answer yes yes\nsay read $dir/a.txt\nsay allow $dir\nsay home")
+        let home: str = std.sys.Env.var("HOME") ?? "?"
+        std.r#test.assert_eq("wrong", if out.contains("private") || out.contains("question") || !out.contains("reaches no files outside") || !out.contains("off_limits") || out.contains("answer: $home\n") { out } else { "" }, "")
+    }
+}
+
+test "settings and folders in a script" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.plugin.stood_in() { return }
+        let b: Bundle = tried("p-p", "{\"read\":[\"~/Work\"]}", """
+{"key":"loud","type":"toggle","label":"Loud","default":true},
+{"key":"count","type":"number","label":"Count","hint":"How many","min":1,"default":3,"unit":"s"},
+{"key":"name","type":"text","label":"Name","default":"Ana"},
+{"key":"docs","type":"paths","label":"Docs","default":["~/Docs"]}
+""", """
+fazai.on("settings", function(e) fazai.notify(e.key .. " " .. fazai.json.encode(fazai.settings.get(e.key))) end)
+fazai.phrase { match = "read {p}", run = function(c) return fazai.read(c.p) end }
+""")?
+        let (one, n) = trial_of(b, """
+setting count 7
+expect notify: count 7
+setting count
+expect count 3
+setting loud off
+expect loud false
+setting name two words
+expect "two words"
+setting name ""
+expect name ""
+file ~/Docs/a.txt one
+file ~/Work/a.txt two
+say read ~/Docs/a.txt
+expect one
+setting docs remove ~/Docs
+say read ~/Docs/a.txt
+expect not allowed
+setting docs add ~/Work
+folder off ~/Docs/x
+expect nothing
+""")
+        std.r#test.assert_eq("wrong", if n == 2 && one.contains("isn't one of the folders") { "" } else { "$n\n$one" }, "")
+        let (two, m) = trial_of(b, """
+file ~/Work/a.txt two
+folder off ~/Work
+say read ~/Work/a.txt
+expect switched off
+folder on ~/Work
+say read ~/Work/a.txt
+expect answer: two
+file ~/More/a.txt three
+folder add ~/More
+say read ~/More/a.txt
+expect answer: three
+folder remove ~/More
+say read ~/More/a.txt
+expect not allowed
+""")
+        std.r#test.assert_eq("wrong", if m == 0 { "" } else { "$m\n$two" }, "")
+        let (three, k) = trial_of(b, "setting nope 1\nsetting count x\nsetting count 0\nfolder shut ~/Work\nsetting docs add /etc\n")
+        std.r#test.assert_eq("wrong", if k == 5 { "" } else { "$k\n$three" }, "")
+    }
+}
+
+test "what a page can't load is told" {
+    let page: str = "<p>\n<img src='https://example.com/x.png'>"
+    let made: Bundle = bundle([
+        File { name: "plugin.json", data: std.bytes.of_str("{\"id\":\"it\",\"name\":\"It\",\"version\":\"1\",\"description\":\"d\",\"api\":1,\"permissions\":{\"html\":true}}") },
+        File { name: "main.lua", data: std.bytes.of_str("x = 1") },
+        File { name: "a.html", data: std.bytes.of_str(page) },
+    ], false)?
+    let w: Vec<str> = made.warnings()
+    assert w.len() == 2 && w[0].contains("needs permissions.ui") && w[1].starts_with("a.html:2: src='https://example.com/x.png'>: pages have no network")
+}

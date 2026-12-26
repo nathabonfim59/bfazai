@@ -43,9 +43,6 @@ pub struct Record {
     live: Vec<Live> = []
     stamp: str = ""
     pub log: Vec<str> = []
-    /// What the user was last shown, which is what turning it on agrees to.
-    seen_hash: str = ""
-    seen: Option<Vec<Place>> = .None
 }
 
 /// A phrase that fits what the user said.
@@ -85,6 +82,8 @@ pub struct Plugins {
     /// Tools of bfazai's own; no plugin gets such a name.
     pub reserved: Vec<str> = []
     pub wants: Vec<Want> = []
+    /// What plugins log is a want too, for `bfazai plugin test`.
+    pub trace: bool = false
     done: Vec<Done> = []
     pub opened: Vec<Opened> = []
     seq: u64 = 0
@@ -369,8 +368,6 @@ pub fn Plugins.refresh(mut p: Plugins, id: str, changed: str) needs { bfazai.sys
         let r: Record = p.read(st, id)
         if old is .Some(i) {
             r.log = p.records[i].log.map { s => s.clone() }
-            r.seen_hash = p.records[i].seen_hash.clone()
-            r.seen = p.records[i].seen.clone()
             p.records[i] = r
         } else { p.records.push(r) }
         p.order()
@@ -512,6 +509,13 @@ pub fn Plugins.view_event(mut p: Plugins, key: u64, fields: str, asks: bool, pag
     p.records[i].live[0].tell("{\"op\":\"event\",\"name\":\"view\",\"may_ask\":$asks,\"page\":$page,\"fields\":$fields}")
 }
 
+/// Answered once the plugin is through with everything it was told so far.
+pub fn Plugins.sync(mut p: Plugins, id: str) -> Option<u64> needs { bfazai.sys.Sys, std.sys.Clock } {
+    let .Some(i) = p.find(id) else { return .None }
+    if p.records[i].live.is_empty() { return .None }
+    .Some(p.send(i, false, "sync", ""))
+}
+
 /// Answers a want that waits: call, allow, show or ask. `fields` is what goes into the object.
 pub fn Plugins.answer(mut p: Plugins, key: u64, fields: str) needs { bfazai.sys.Sys } {
     let .Some(i) = p.at_key(key) else { return }
@@ -589,8 +593,9 @@ pub fn Plugins.tick(mut p: Plugins, now: u64) needs { bfazai.sys.Sys, std.sys.Ho
             match w.op {
                 "loaded" | "phrases" => news = true,
                 "log" => {
+                    if p.trace { p.wants.push(w.clone()) }
                     if p.records[i].log.len() >= LOG_LINES { let _ = p.records[i].log.remove(0) ?? "" }
-                    p.records[i].log.push(text_of(w.v, "text"))
+                    p.records[i].log.push("${if text_of(w.v, "wrong") == "" { "" } else { "${text_of(w.v, "wrong")}: " }}${text_of(w.v, "text")}")
                 },
                 "made" => p.made(id, w.v),
                 _ => p.wants.push(w.clone()),

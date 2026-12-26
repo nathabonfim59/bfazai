@@ -23,7 +23,7 @@ test "a bundle's files are checked for every system" {
     assert hash_of([file("ab", "c")]) != hash_of([file("a", "bc")])
     assert refusal([m.clone()]).contains("main.lua")
     assert refusal([file("main.lua", "")]).contains("no plugin.json")
-    assert refusal([m.clone(), file("main.lua", "x ="), file("b.lua", "end")]).contains("\nmain.lua: ")
+    assert refusal([m.clone(), file("main.lua", "x ="), file("b.lua", "end")]).contains("\nmain.lua:1: ")
     for bad in ["../x", "/x", "a//b", "a\\b", "c:x", "CON", "con.txt", "com1.x", "a.", " a", "é", "a/b/c/d/e/f/g/h/i/j/k/l/m", ""] {
         let why: str = refusal([m.clone(), file("main.lua", ""), file(bad, "")])
         if !why.contains("the file name") { std.test.assert_eq(bad, why, "refused") }
@@ -70,4 +70,9 @@ test "a folder is read without following links" {
         assert (try read_source("$dir/p")) is .Err(e) && e.msg.contains("is a link")
         assert (try read_source("$dir/none")) is .Err(_)
     }
+}
+
+test "a mistake in the code names its line, and what this Lua hasn't" {
+    let one: str = refusal([file("plugin.json", "{\"id\":\"it\",\"name\":\"It\",\"version\":\"1\",\"description\":\"d\",\"api\":1}"), file("main.lua", "x = 1\ny = x // 2")])
+    assert one.contains("main.lua:2: unexpected symbol") && one.contains("math.floor(a / b)")
 }

@@ -50,6 +50,58 @@ fn put_char(mut out: std.bytes.Bytes, c: u32) {
     }
 }
 
+const STARTS: [str; 10] = ["local", "if", "for", "while", "repeat", "function", "return", "break", "goto", "::"]
+const NOT_STARTS: [str; 11] = ["and", "or", "not", "in", "do", "then", "else", "elseif", "end", "until", "nil"]
+const OPENS: [str; 5] = ["then", "do", "else", "repeat", ";"]
+const NOT_ENDS: [str; 16] = ["and", "or", "not", "in", "local", "if", "for", "while", "function", "return", "goto", "elseif", "until", "then", "do", "else"]
+
+/// `src` with the place of each statement kept in `_AT` before it runs: Blood's Lua doesn't tell the line of
+/// an error. Lines stay what they are. A statement starts where a word follows the end of another one, since
+/// two values never stand side by side.
+pub fn placed(src: [u8], file: str) -> Vec<u8> {
+    let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len() * 2)
+    let i: u64 = 0
+    let line: u64 = 1
+    // Whether a statement may start here.
+    let open: bool = true
+    while i < src.len() {
+        let c: u8 = src[i]
+        let from: u64 = i
+        if c == ' ' || c >= 9 && c <= 13 {
+            if c == '\n' { line += 1 }
+            out.push_byte(c)
+            i += 1
+            continue
+        }
+        if c == '-' && at(src, i + 1) == '-' {
+            i = long_end(src, i + 2) ?? i
+            if i == from { while i < src.len() && src[i] != '\n' { i += 1 } }
+        } else if long_end(src, i) is .Some(end) {
+            i = end
+            open = true
+        } else if c == '"' || c == '\'' {
+            i += 1
+            while i < src.len() && src[i] != c && src[i] != '\n' { i += if src[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i + 1, src.len())
+            open = true
+        } else if c < 0x80 && is_letter(c.to_u32()) || c == '_' {
+            while i < src.len() && (src[i] < 0x80 && is_letter(src[i].to_u32()) || src[i] == '_') { i += 1 }
+            let word: str = std.text.from_utf8_lossy(src[from..i])
+            let digit: bool = c >= '0' && c <= '9'
+            if open && !digit && !NOT_STARTS.any({ w => w == word }) && word != "true" && word != "false" && (STARTS.any({ w => w == word }) || !NOT_ENDS.any({ w => w == word })) {
+                out.push_str("_AT=\"$file:$line\" ")
+            }
+            open = !NOT_ENDS.any({ w => w == word }) || OPENS.any({ w => w == word })
+        } else {
+            i += 1
+            open = c == ')' || c == ']' || c == '}' || c == ';' || c == '.' && at(src, from + 1) != '.' && from >= 2 && src[from - 1] == '.' && src[from - 2] == '.'
+        }
+        for b in src[from..i] { if b == '\n' { line += 1 } }
+        out.push_bytes(src[from..i])
+    }
+    std.bytes.Bytes.into_vec(out)
+}
+
 /// `src` in the older Lua.
 pub fn older(src: [u8]) -> Vec<u8> {
     let out: std.bytes.Bytes = std.bytes.Bytes.with_capacity(src.len() + 64)

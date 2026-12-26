@@ -42,11 +42,22 @@ pub fn bundle(move files: Vec<File>, own: bool) -> Bundle fails { No } {
     let wrong: Vec<str> = []
     for f in files {
         if !f.name.ends_with(".lua") { continue }
-        if f.data.len() > CODE_MOST { wrong.push("${f.name} is larger than ${CODE_MOST / 1024} KB") } else if (try lua.compile(older(f.data))) is .Err(e) { wrong.push("${f.name}: ${e.message}") }
+        if f.data.len() > CODE_MOST { wrong.push("${f.name} is larger than ${CODE_MOST / 1024} KB") } else if (try lua.compile(older(f.data))) is .Err(e) { wrong.push(syntax_text(f, e.message)) }
     }
     if !wrong.is_empty() { fail No { msg: std.text.join(wrong, "\n") } }
     let hash: str = hash_of(files)
     Bundle { manifest: m, raw, files, hash }
+}
+
+/// "main.lua:3: unexpected symbol", with a hint for the newer Lua's operators.
+fn syntax_text(f: File, said: str) -> str {
+    let out: str = if said.starts_with("[string]:") { "${f.name}:${said[9..said.len()]}" } else { "${f.name}: $said" }
+    let line: u64 = std.num.parse_u64(said.replace("[string]:", "").split(":")[0]) ?? 0
+    let all: Vec<str> = std.text.from_utf8_lossy(f.data).split("\n")
+    if line == 0 || line > all.len() { return out }
+    let l: str = all[line - 1].clone()
+    if l.contains("//") { out.push(" (this Lua is 5.1: a // b is math.floor(a / b))") } else if l.contains("<const>") || l.contains("<close>") || l.contains("goto ") { out.push(" (this Lua is 5.1, without <const>, <close> and goto)") }
+    out
 }
 
 /// A digest of every name and content; lengths keep two different trees from hashing the same bytes.

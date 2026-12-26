@@ -1,0 +1,146 @@
+/// What the window and the command line can do with plugins, as requests on the daemon's socket. Without a
+/// daemon the command line carries them out itself.
+namespace bfazai.plugin
+
+fn flag_in(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(x) && x.as_bool() == .Some(true) }
+
+/// Where a plugin's own folders lead now, and a mark for that and its files. Whoever shows a plugin gets the
+/// mark and gives it back with the user's yes, so the yes is to what was on the screen.
+fn Plugins.look_of(p: Plugins, i: u64) -> (str, Vec<Place>) needs { bfazai.sys.Sys, std.sys.Fs } {
+    let r: view Record = p.records[i]
+    let places: Vec<Place> = if r.m is .Some(m) { p.places(m, r.kept.you).0.clone() } else { [] }
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    h.update(std.bytes.of_str(r.hash))
+    for x in places { h.update(std.bytes.of_str("\0${x.path}\0${x.real}\0${x.id}\0${x.settings}")) }
+    (std.enc.hex_str(h.finish()), places)
+}
+
+/// Turns on what somebody looked at, by its mark; "" for as it is now.
+pub fn Plugins.turn_on_look(mut p: Plugins, id: str, look: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let i: u64 = p.index(id)?
+    let (now, places) = p.look_of(i)
+    let hash: str = p.records[i].hash.clone()
+    if look != "" && look != now { fail No { msg: "the plugin's files changed meanwhile; look at its permissions again" } }
+    p.turn_on(id, hash, .Some(places))?
+}
+
+/// Carries out one request that needs nobody's yes any more. Answers JSON.
+pub fn Plugins.carry_out(mut p: Plugins, what: str, v: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let id: str = text_of(v, "ID")
+    match what {
+        "list" => return p.list_json(),
+        "get" => return p.info(p.index(id)?),
+        "install" => {
+            let link: bool = flag_in(v, "Link")
+            return p.installed(read_install(text_of(v, "Path"), link)?, if link { text_of(v, "Path") } else { "" })?
+        },
+        "enable" => p.turn_on_look(id, text_of(v, "Look"))?,
+        "disable" => p.turn_off(id)?,
+        "remove" => p.uninstall(id)?,
+        "folder" => p.set_folder(id, text_of(v, "Path"), flag_in(v, "On"), flag_in(v, "Write"), .None)?,
+        "setting" => p.set_setting(id, text_of(v, "Name"), if v.get_view("Setting") is .Some(x) { x.to_owned() } else { .Null }, .None)?,
+        "secret" => p.set_secret(id, text_of(v, "Name"), text_of(v, "Value"))?,
+        _ => fail No { msg: "ipc: unknown method plugin.$what" },
+    }
+    "null"
+}
+
+/// `install` with its answer as JSON.
+pub fn Plugins.installed(mut p: Plugins, b: Bundle, link: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let i: Installed = p.install(b, link, .None)?
+    "{\"id\":${json_text(i.id)},\"version\":${json_text(i.version)},\"replaced\":${json_text(i.replaced)},\"kept\":${i.kept}}"
+}
+
+/// What a command has to be asked about before `carry_out` does it.
+pub struct Asking {
+    pub title: str
+    pub detail: str
+    pub agreed: Agreed
+}
+
+/// What the user says yes to, kept until then.
+pub enum Agreed {
+    Install { b: Bundle, link: str }
+    Enable { id: str, look: str }
+    Folder { id: str, path: str, write: bool, place: Place }
+    Setting { id: str, key: str, value: std.json.Value, places: Vec<Place> }
+}
+
+fn about(m: Manifest) -> str { "“${m.shown_name()}”, id ${m.id}, version ${clean_line(m.version, 40)}" }
+
+/// The question a command's request needs, `.None` when it gives a plugin nothing more than it has.
+pub fn Plugins.ask_about(mut p: Plugins, what: str, v: std.json.Value) -> Option<Asking> needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let home: str = p.setup.home.clone()
+    let id: str = text_of(v, "ID")
+    match what {
+        "install" => {
+            let path: str = text_of(v, "Path")
+            let link: bool = flag_in(v, "Link")
+            let b: Bundle = read_install(path, link)?
+            let m: Manifest = b.manifest.clone()
+            let you: Choices = p.choices_of(m.id)
+            let (places, wrong) = p.places(m, you)
+            if wrong != "" { fail No { why: .Denied, msg: wrong } }
+            you.places = places
+            let there: Option<u64> = p.find(m.id)
+            let detail: str = "${about(m)}, from ${tilde(home, path)}.\n"
+            if there is .Some(_) { detail.push("It takes the place of the plugin with this id. ") }
+            if link { detail.push("Its folder is used where it is, so what changes there later counts too. ") }
+            detail.push(if there is .Some(i) && p.records[i].enabled { "It is on, and the new files run at once.\n${may_text(m, home, you)}" } else { "It stays off until you turn it on." })
+            .Some(Asking { title: "${if there is .Some(_) { "Replacing" } else { "Installing" }} the plugin ${m.shown_name()}", detail, agreed: .Install { b, link: if link { path } else { "" } } })
+        },
+        "enable" => {
+            let i: u64 = p.index(id)?
+            let .Some(m) = p.records[i].m.clone() else { fail No { msg: p.records[i].problem.clone() } }
+            let (look, places) = p.look_of(i)
+            let seen: str = text_of(v, "Look")
+            if seen != "" && seen != look { fail No { msg: "the plugin's files changed meanwhile; look at its permissions again" } }
+            let you: Choices = p.records[i].kept.you.clone()
+            you.places = places
+            .Some(Asking { title: "Turning on the plugin ${m.shown_name()}", detail: "${about(m)}.\n${may_text(m, home, you)}\n$SEES_REQUESTS", agreed: .Enable { id, look } })
+        },
+        "folder" => {
+            if !flag_in(v, "On") { return .None }
+            let name: str = p.name_of(id)
+            let write: bool = flag_in(v, "Write")
+            let path: str = text_of(v, "Path")
+            let place: Place = p.folder_place(id, path, write)?
+            let to: str = leads(home, place.path, place.real)
+            .Some(Asking {
+                title: "Letting $name ${if write { "change" } else { "read" }} a folder",
+                detail: "Let $name ${if write { "read AND CHANGE the files in" } else { "read" }} ${tilde(home, place.path)}, from now on.${if to == "" { "" } else { "\nIt leads to $to" }}",
+                agreed: .Folder { id, path, write, place },
+            })
+        },
+        "setting" => {
+            let key: str = text_of(v, "Name")
+            let value: std.json.Value = if v.get_view("Setting") is .Some(x) { x.to_owned() } else { .Null }
+            let (added, places) = p.added_paths(id, key, value)?
+            if added.is_empty() { return .None }
+            let name: str = p.name_of(id)
+            let write: bool = p.manifest_of(id)?.settings.any({ s => s.key == key && s.access == "write" })
+            .Some(Asking { title: "Letting $name use more files", detail: "Let $name ${if write { "read AND CHANGE the files in" } else { "read" }} these, from now on:\n• ${std.text.join(added, "\n• ")}", agreed: .Setting { id, key, value, places } })
+        },
+        _ => .None,
+    }
+}
+
+/// Does what the user said yes to.
+pub fn Plugins.agreed(mut p: Plugins, a: Agreed) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    match a {
+        .Install { b, link } => return p.installed(b, link)?,
+        .Enable { id, look } => p.turn_on_look(id, look)?,
+        .Folder { id, path, write, place } => p.set_folder(id, path, true, write, .Some(place.clone()))?,
+        .Setting { id, key, value, places } => p.set_setting(id, key, value, .Some(places.clone()))?,
+    }
+    "null"
+}
+
+/// The plugin a request is about, before anything was asked.
+pub fn order_id(v: std.json.Value) -> str { text_of(v, "ID") }
+
+/// The plugin whose process a command's mark is of, or "".
+pub fn Plugins.of_mark(p: Plugins, mark: str) -> str {
+    for r in p.records { if mark != "" && r.live.any({ l => l.mark == mark }) { return r.id.clone() } }
+    ""
+}

@@ -27,9 +27,9 @@ test "a plugin is installed, turned on, changed and removed" {
         assert info.contains("Read files in ~/notes") && info.contains("Run without asking") && info.contains("\"secrets\":[{\"name\":\"KEY\",\"set\":false}]")
         // Other files than those shown are not agreed to.
         std.sys.write_text("$dir/plugins/installed/some/main.lua", "$MORE\nx = 1")?
-        assert refused(try p.turn_on_seen("some")).contains("files changed")
-        let _ = p.info(0)
-        p.turn_on_seen("some")?
+        let look: str = text_of(json(info), "look")
+        assert look != "" && refused(try p.turn_on_look("some", look)).contains("files changed")
+        p.turn_on_look("some", text_of(json(p.info(0)), "look"))?
         assert p.until({ q => q.owner("some_n") == "some" })
         assert p.used("some_n", "{}") == "10nil"
         assert p.used("some_read", "{\"p\":\"~/notes/a.txt\"}") == "notes" && p.used("some_read", "{\"p\":\"~/docs/a.txt\"}").starts_with("error: ")

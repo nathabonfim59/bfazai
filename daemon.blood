@@ -66,6 +66,10 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
         },
         "tools.cancel" => error = b.cancel_call(text(r.params, "session"), text(r.params, "requestId")),
         _ => {
+            if r.method.starts_with("plugin.") {
+                b.order(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.from, r.method[7..r.method.len()], r.params)
+                return .None
+            }
             if r.method.starts_with("browser.") {
                 b.browser(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.method, r.params)
                 return .None
@@ -184,6 +188,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         b.trace = trace >= 0
     }
     b.check_desktop()
+    b.open_plugins(bfazai.plugin.usual(exe, b.settings))
     if !judged.weaker.is_empty() { b.found_outside(found, judged.weaker) }
     let icons: Vec<bfazai.tray.Tray> = []
     if !o.headless && bfazai.tray.open(b.state(), b.settings.approvals == .Yolo) is .Some(t) { icons.push(move t) }

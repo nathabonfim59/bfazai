@@ -1,0 +1,10 @@
+{
+  "id": "study",
+  "name": "Study",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Flashcards for learning vocabulary, from text files with one card per line: front = back",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": { "ui": true, "html": true }
+}

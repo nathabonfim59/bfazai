@@ -1,0 +1,155 @@
+/// `bfazai plugin new`, `check` and `pack`: for who writes a plugin.
+namespace bfazai.plugin
+
+const NEW_MAIN: str = """
+-- What this can do is described in docs/plugins-api.md of bfazai.
+
+fazai.tool {
+  name = "hello",
+  description = "Say hello to someone. Replace this with what your plugin does.",
+  params = {
+    name = { type = "string", description = "Who to greet", required = true },
+  },
+  title = "Saying hello",
+  run = function(args)
+    return "Hello, " .. args.name
+  end,
+}
+
+fazai.phrase {
+  match = "say hello to {name}",
+  run = function(c)
+    return "Hello, " .. c.name
+  end,
+}
+"""
+
+/// What a page would fetch from the internet, which it can't.
+const LOADS_NETWORK: str = "(?i)(?:\\b(?:src|href|action|poster)\\s*=\\s*\\\\?[\"']?\\s*|url\\(\\s*[\"']?|@import\\s+[\"']|\\bfrom\\s+[\"']|\\bimport\\s*\\(?\\s*[\"']|\\bfetch\\s*\\(\\s*[\"'`])(?:https?:)?//[a-z0-9]|\\bnew\\s+(?:WebSocket|EventSource)\\s*\\("
+
+fn scaffold(rest: Vec<str>) needs { std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let id: str = rest[0].clone()
+    let why: str = id_problem(id)
+    if why != "" { fail cant(why) }
+    let dir: str = if rest.len() > 1 { rest[1].clone() } else { id.clone() }
+    std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => fail cant("can't make the folder $dir") }
+    if (std.sys.Fs.list(dir) ?? []).any({ e => e.name != ".git" }) { fail cant("the folder $dir isn't empty") }
+    let title: str = id.replace("-", " ")
+    let first: str = std.text.ascii_upper_str(title[0..1].clone())
+    let name: str = "$first${title[1..title.len()]}"
+    std.sys.write_text("$dir/plugin.json", "{\n  \"id\": \"$id\",\n  \"name\": \"$name\",\n  \"version\": \"0.1.0\",\n  \"description\": \"Says hello\",\n  \"api\": 1,\n  \"main\": \"main.lua\"\n}\n")?
+    std.sys.write_text("$dir/main.lua", NEW_MAIN)?
+    tell("Made $dir. Try it with: bfazai plugin install --link $dir")?
+}
+
+/// Things that load fine and then don't work.
+pub fn Bundle.warnings(b: Bundle) -> Vec<str> {
+    let out: Vec<str> = []
+    let p: Permissions = b.manifest.permissions.clone()
+    if p.html && !p.ui { out.push("permissions.html needs permissions.ui too: without it no page can be shown") }
+    let net: regex.Matcher = regex.Matcher.compile(LOADS_NETWORK, regex.CompileOptions {}) catch { regex.Refused { .. } => return out }
+    for f in b.files {
+        let low: str = std.text.ascii_lower_str(f.name)
+        let page: bool = [".html", ".htm", ".css", ".js", ".mjs", ".svg"].any({ e => low.ends_with(e) })
+        if !page && !(low.ends_with(".lua") && p.html) { continue }
+        if page && !p.html && !low.ends_with(".svg") {
+            out.push("${f.name} looks like part of a page, but permissions.html is not set")
+            continue
+        }
+        let s: str = std.text.from_utf8_lossy(f.data)
+        if regex.find(net, s) is .Some(at) {
+            let line: u64 = s[0..at.lo].clone().split("\n").len()
+            let end: u64 = s.floor_char_boundary(std.num.min(at.hi + 40, s.len()))
+            out.push("${f.name}:$line: ${clean_line(s[at.lo..end], 80)}: pages have no network; put the file in the plugin, or let the plugin fetch it with fazai.http")
+        }
+    }
+    out
+}
+
+fn wanted(path: str) -> Bundle needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } { read_source(path) catch { No { msg, .. } => fail cant(msg) } }
+
+/// A plugin folder of its own for a trial, gone when it is over.
+fn scratch(own: bool) -> Setup needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let exe: str = std.sys.Process.self_path() catch { _ => fail cant("can't find my own program file") }
+    let name: str = std.enc.hex_str(std.sys.Random.bytes(8) catch { _ => fail cant("no random numbers") })
+    let dir: str = real_path("${std.sys.Env.var("TMPDIR") ?? "/tmp"}")
+    dir = "$dir/bfazai-plugin-$name"
+    try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        std.sys.Fs.create_dir_mode("$dir/home", 0o700)?
+    } catch { std.sys.IoError { .. } => fail cant("can't make a temporary folder") }
+    Setup { dir: "$dir/state", home: "$dir/home", argv: ["bfazai", ROOM.clone()], program: exe, env: bfazai.tools.clean_env(), own, only: dir }
+}
+
+/// Loads a plugin once, without access to anything.
+fn check(typed: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let b: Bundle = wanted(absolute(typed)?)?
+    let warned: Vec<str> = b.warnings()
+    let s: Setup = scratch(false)?
+    let dir: str = s.only.clone()
+    let p: Plugins = plugins(move s)
+    let got: Done = try {
+        let n: u64 = p.try_out(b)?
+        p.wait_done(n)
+    } catch { No { msg, .. } => Done { n: 0, error: msg } }
+    p.close()
+    let _ = p.settle_down()
+    let _ = try std.sys.Fs.remove_tree(dir)
+    let m: Manifest = b.manifest.clone()
+    if got.error != "" { fail cant("main.lua fails: ${got.error}") }
+    let own: Vec<str> = bfazai.tools.open().names()
+    for t in list_of(got.v, "tools") { if own.contains(t) { fail cant("bfazai already has a tool called $t; choose another name") } }
+    if text_of(got.v, "note") != "" { warned.push(text_of(got.v, "note")) }
+    if own_ids().contains(m.id) { warned.push("a plugin that comes with bfazai has this id, so it can't be installed") }
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    let u: Setup = usual("", bfazai.config.Settings {})
+    let (places, wrong) = places_now(m, home, u.private, u.protected, Choices {})
+    if wrong != "" { fail cant(wrong) }
+    tell("${m.shown_name()} ${m.version} (${m.id}): ${b.files.len()} files, no mistakes found.")?
+    let may: Vec<str> = sentences(m, home, Choices { places }, true)
+    if may.is_empty() { tell("It asks for no permissions.")? } else { section("It may", may)? }
+    tell(SEES_REQUESTS)?
+    section("Tools", list_of(got.v, "tools"))?
+    section("Phrases", list_of(got.v, "phrases"))?
+    for w in warned { tell("Warning: $w")? }
+}
+
+/// Waits for one answer, half a minute at most.
+fn Plugins.wait_done(mut p: Plugins, n: u64) -> Done needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 30_000 * bfazai.MS
+    while std.sys.Clock.now() < end {
+        p.tick(std.sys.Clock.now())
+        if p.take(n) is .Some(d) { return d }
+        p.nap()
+    }
+    Done { n, error: "it takes too long" }
+}
+
+/// Waits until something moves, a moment at most.
+fn Plugins.nap(mut p: Plugins) needs { bfazai.sys.Sys } {
+    let fds: Vec<bfazai.sys.PollFd> = []
+    p.watch(mut fds)
+    let _ = bfazai.sys.wait(mut fds, 20)
+}
+
+/// Waits until every process has ended.
+fn Plugins.settle_down(mut p: Plugins) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 5000 * bfazai.MS
+    while !p.idle() && std.sys.Clock.now() < end {
+        p.tick(std.sys.Clock.now())
+        p.nap()
+    }
+    p.idle()
+}
+
+fn pack_up(rest: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let b: Bundle = wanted(absolute(rest[0])?)?
+    let m: Manifest = b.manifest.clone()
+    let out: str = if rest.len() > 1 { rest[1].clone() } else { "${m.id}-${m.version}.zip" }
+    if rest.len() == 1 && (out.contains("/") || out.contains("\\") || out.contains(":")) { out = "${m.id}.zip" }
+    if std.sys.Fs.exists(out) ?? true { fail cant("$out already exists") }
+    let data: Vec<u8> = pack(b.files) catch { No { msg, .. } => fail cant(msg) }
+    std.sys.Fs.write(out, data) catch { std.sys.IoError { .. } => fail cant("can't write $out") }
+    tell("Packed ${b.files.len()} files into $out")?
+    for w in b.warnings() { tell("Warning: $w")? }
+}

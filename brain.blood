@@ -175,6 +175,9 @@ pub struct Brain {
     heard_request: str = ""
     heard_reply: str = ""
     heard_turn: bool = false
+    /// What commands asked for about plugins, and messages that plugins still have to answer.
+    orders: Vec<Order> = []
+    sends: Vec<(u64, Caller)> = []
     /// The question about plugins.json.
     outside: Option<(u64, bfazai.plugin.Outside)> = .None
     next_outside: u64 = 0
@@ -811,6 +814,7 @@ pub fn Brain.browser(mut b: Brain, to: Caller, method: str, params: std.json.Val
 pub fn Brain.hung_up(mut b: Brain, conn: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     b.tools.browser.hung_up(conn)
     b.asker_left(conn)
+    b.sender_left(conn)
     let i: u64 = 0
     while i < b.calls.len() {
         if b.calls[i].from.conn == conn {
@@ -1064,6 +1068,8 @@ pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfaza
     b.tools.overlay = s.show_overlay
     b.hud.set_bottom(s.hud_edge == "bottom")
     b.aloud.settings(s, std.sys.Clock.now())
+    b.plugins.set_html(bfazai.plugin.pages_off(s))
+    b.plugins.set_language(bfazai.plugin.language_of(s))
     refresh_health(mut b)
     tell(mut b, .Yolo(s.approvals == .Yolo))
 }
@@ -1151,6 +1157,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
     b.tend_plugins(now)
     prompt(mut b)
     b.settle_changes()
+    b.settle_orders()
     b.ask_next(now)
     work(mut b, now)
     b.answer_plugins(now)

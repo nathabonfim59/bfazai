@@ -103,6 +103,7 @@ pub shareable extern service Sys {
     fn pwrite(fd: i32, buf: [u8], at: i64) -> i64 fails { std.os.Errno } = "pwrite";
     fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
     fn set_lock(fd: i32, cmd: i32, l: Flock) -> i32 fails { std.os.Errno } = "fcntl";
+    fn terminal(fd: i32, what: u64, @ptr mut modes: [u32]) -> i32 fails { std.os.Errno } = "ioctl";
     fn fcntl(fd: i32, cmd: i32, ...arg: i32) -> i32 fails { std.os.Errno } = "fcntl";
     fn sendmsg(fd: i32, msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg";
     fn recvmsg(fd: i32, mut msg: MsgHdr, flags: i32) -> i64 fails { std.os.Errno } = "recvmsg";

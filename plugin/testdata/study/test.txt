@@ -1,0 +1,41 @@
+# What a person would do: name a folder, allow it, go through the cards.
+language en
+file ~/decks/french/a.txt maison = casa\nchat = gato
+say study the cards in ~/decks/french
+expect Let Study read ~/decks/french, from now on
+expect answered: no
+refute view:
+
+answer yes
+say study the cards in ~/decks/french
+expect 1 of 2
+expect heading maison
+press flip
+expect heading casa
+key right
+expect heading chat
+say I missed it
+say I knew it
+expect Summary
+say please water the plants
+expect no phrase matched
+close
+
+# The progress is still there after a restart, and the folder isn't asked about again.
+restart
+say study the cards in ~/decks/french
+refute question
+say study the cards in ~/nothing
+expect nothing
+
+html on
+file ~/decks/new.txt un = um
+say study the deck ~/decks/new.txt
+expect Let Study read ~/decks, from now on
+answer yes
+say study the deck ~/decks/new.txt
+expect an HTML page of
+page {"want": "state"}
+expect "front":"un"
+html off
+expect closed: cards

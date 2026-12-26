@@ -1,0 +1,6 @@
+namespace bfazai.plugin
+
+test "statements keep their place" {
+    let said: str = std.text.from_utf8_lossy(placed("local a = 1\nif a == 1 then b.c = a end\nf(function(x)\n  return x.y\nend)\nwhile a do a = nil end\nfor _, v in ipairs { 1, 2 } do g(v, ...) end h 'x' -- c = 1\nlocal function k(...) return ... end", "m.lua"))
+    std.r#test.assert_eq("placed", said, "_AT=\"m.lua:1\" local a = 1\n_AT=\"m.lua:2\" if a == 1 then _AT=\"m.lua:2\" b.c = a end\n_AT=\"m.lua:3\" f(function(x)\n  _AT=\"m.lua:4\" return x.y\nend)\n_AT=\"m.lua:6\" while a do _AT=\"m.lua:6\" a = nil end\n_AT=\"m.lua:7\" for _, v in ipairs { 1, 2 } do _AT=\"m.lua:7\" g(v, ...) end _AT=\"m.lua:7\" h 'x' -- c = 1\n_AT=\"m.lua:8\" local function k(...) _AT=\"m.lua:8\" return ... end")
+}

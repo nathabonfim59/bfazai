@@ -124,6 +124,17 @@ function require(name)
   return loaded[name]
 end
 
+-- Lua's own `error`, with the place Blood's leaves out. The plugin's source keeps it in _AT.
+local plain
+local function here(e)
+  if type(e) ~= "string" or _AT == nil or e:find("^[%w_./-]+%.lua:%d+: ") then return e end
+  return _AT .. ": " .. e
+end
+function _G.error(e, level)
+  if level ~= 0 then e = here(e) else plain = e end
+  error(e, 0)
+end
+
 local function message(e)
   if type(e) == "string" or type(e) == "number" then return tostring(e) end
   if type(e) == "table" and type(rawget(e, "message")) == "string" then return e.message end
@@ -143,6 +154,8 @@ function _enter(what, i, a, marks, b)
   else f = tools[i][what] end
   local ok, v = pcall(f, unpacked(a, marks), b)
   if ok then return { true, v } end
+  -- A mistake Lua itself found; what bfazai's functions say names them already.
+  if type(v) == "string" and v ~= plain and not v:find("^fazai%.") then v = here(v) end
   return { false, message(v) }
 end
 function _forget(i) timers[i] = nil end
