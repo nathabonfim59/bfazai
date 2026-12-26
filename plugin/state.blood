@@ -312,7 +312,7 @@ pub fn Disk.folder(d: Disk, name: str) -> str needs { std.sys.Fs } fails { No } 
     let at: str = d.dir.clone()
     try {
         if !std.sys.Fs.exists(at)? {
-            std.sys.Fs.make_dir_all(std.path.parent(at) ?? "/")?
+            std.sys.Fs.make_dir_all(up_of(at) ?? at.clone())?
             std.sys.Fs.create_dir_mode(at, 0o700)?
         }
         for part in name.split("/") {

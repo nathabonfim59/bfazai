@@ -219,15 +219,15 @@ fn info(i: std.json.Value) needs { std.sys.Host } fails { std.sys.IoError } {
 
 /// A path as the user typed it, made full.
 fn absolute(path: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    if bfazai.sys.rooted(path) { return std.path.normalize(bfazai.sys.slashes(path)) }
+    if bfazai.sys.rooted(path) { return tidy(bfazai.sys.slashes(path)) }
     let cwd: str = bfazai.sys.here() catch { _ => fail cant("can't tell which folder this is") }
-    std.path.normalize("$cwd/$path")
+    tidy("$cwd/$path")
 }
 
 /// The same as bfazai shows it, with ~ for the home folder, which the shell may have replaced.
 fn typed_path(path: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let home: str = std.sys.Env.var("HOME") ?? ""
-    tilde(home, if path.starts_with("~/") { std.path.normalize("$home/${path[2..path.len()]}") } else { absolute(path)? })
+    tilde(home, if path.starts_with("~/") { tidy("$home/${path[2..path.len()]}") } else { absolute(path)? })
 }
 
 fn install(mut d: Desk, typed: str, link: bool, yes: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {

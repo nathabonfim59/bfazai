@@ -59,17 +59,19 @@ fn plain_error(path: str, e: bfazai.sys.SysError) -> No {
 
 /// A path as a plugin writes it, made full: `~/` is the home folder, and what isn't full is in the
 /// plugin's data folder.
-pub fn Reach.expand(a: Reach, p: str) -> str { if p == "~" { a.home.clone() } else { expand_home(a.home, p) ?? std.path.normalize("${a.data}/$p") } }
+pub fn Reach.expand(a: Reach, p: str) -> str { if p == "~" { a.home.clone() } else { expand_home(a.home, p) ?? tidy("${a.data}/$p") } }
 
 /// Finds the grant that covers `path`, the closest one first.
 fn Reach.find(mut a: Reach, path: str, write: bool) -> Spot needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
     if path == "" || path.contains("\0") { fail No { msg: "the path is empty or has a NUL character" } }
     let full: str = a.expand(path)
+    let odd: str = not_plain(path)
+    if odd != "" { fail denied("$path $odd") }
     a.look_again()
     let grants: Vec<Grant> = [Grant { path: a.data.clone(), own: true, write: true }]
     if a.code != "" { grants.push(Grant { path: a.code.clone(), own: true }) }
     for g in a.now.grants { grants.push(g.clone()) }
-    grants = grants.filter { g => !(write && !g.write || !inside(g.path, full) || g.file && g.path != full) }
+    grants = grants.filter { g => !(write && !g.write || !inside(g.path, full) || g.file && !same_path(g.path, full)) }
     grants.sort_by { x, y => if x.path.len() > y.path.len() { .Less } else if x.path.len() < y.path.len() { .Greater } else { .Equal } }
     let first: Option<No> = .None
     for g in grants {
@@ -114,12 +116,11 @@ fn Reach.check(a: Reach, g: Grant, path: str, full: str, write: bool) -> Spot ne
     if g.file {
         // A link here would lead to another file next to it.
         if try { bfazai.sys.look_link(s.dir)? } is .Ok(i) && i.what != .File { fail denied("$path isn't a file any more") }
-        let up: str = std.path.parent(s.dir) ?? "/"
-        s.rel = s.dir[if up == "/" { 1 } else { up.len() + 1 }..s.dir.len()].clone()
+        let up: str = up_of(s.dir) ?? s.dir.clone()
+        s.rel = way(up, s.dir)
         s.dir = up
     } else {
-        let rest: str = full[g.path.len()..full.len()].clone()
-        s.rel = if rest.starts_with("/") { rest[1..rest.len()].clone() } else { rest }
+        s.rel = way(g.path, full)
         if s.rel == "" { s.rel = "." }
     }
     let target: str = std.path.join(s.dir, s.rel)
@@ -209,7 +210,7 @@ fn Reach.check_open(mut a: Reach, s: Spot, fd: i32, path: str) needs { bfazai.sy
 pub fn Reach.make_data(a: Reach) needs { std.sys.Fs } fails { No } {
     if std.sys.Fs.exists(a.data) ?? false { return }
     try {
-        std.sys.Fs.make_dir_all(std.path.parent(a.data) ?? "/")?
+        std.sys.Fs.make_dir_all(up_of(a.data) ?? a.data.clone())?
         std.sys.Fs.create_dir_mode(a.data, 0o700)?
     } catch { _ => fail No { msg: "can't make the plugin's data folder" } }
 }
@@ -261,10 +262,10 @@ fn Reach.replace(mut a: Reach, root: bfazai.sys.Root, s: Spot, path: str, fill: 
         }
         if i.what != .Link || hops == 8 { fail No { msg: "$path isn't a file" } }
         hops += 1
-        let to: str = root.read_link(rel) catch { e => fail plain_error(path, e) }
+        let to: str = bfazai.sys.slashes(root.read_link(rel) catch { e => fail plain_error(path, e) })
         let up: str = std.path.parent(rel) ?? ""
         rel = std.path.normalize(if up == "" || up == "." { to.clone() } else { "$up/$to" })
-        if to.starts_with("/") || rel == ".." || rel.starts_with("../") { fail denied("$path leads out of the allowed folder") }
+        if bfazai.sys.rooted(to) || rel == ".." || rel.starts_with("../") { fail denied("$path leads out of the allowed folder") }
         let real: str = std.path.join(s.dir, rel)
         a.check_target(real)?
         // `find` can't follow a link to a file that isn't there yet.
@@ -362,7 +363,7 @@ pub fn Reach.remove(mut a: Reach, path: str) needs { bfazai.sys.Sys, std.sys.Fs 
 pub fn Reach.folder(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
     if !a.stat(path)?.folder { fail No { msg: "$path isn't a folder" } }
     let s: Spot = a.find(path, false)?
-    std.path.normalize("${s.dir}/${s.rel}")
+    tidy("${s.dir}/${s.rel}")
 }
 
 /// Puts what the data folder's file `from` holds at `path`.

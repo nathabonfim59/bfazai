@@ -1,0 +1,128 @@
+/// Who can change a file on Windows, by its list of rights.
+namespace bfazai.sys
+
+/// Every right that lets its holder change a file, or put, replace or remove one in a folder.
+const CHANGES: u32 = 0x500d_0156
+const INSTALLER: str = "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464"
+
+fn four(b: std.bytes.Bytes, at: u64) -> u32 {
+    let n: u32 = 0
+    if at + 4 <= b.len() { for i in 0..4 { n = n | b.byte(at + i).to_u32() << (i * 8).to_u32() } }
+    n
+}
+
+/// The account at a place, as `S-1-5-18`; "" when it isn't whole.
+fn account(b: std.bytes.Bytes, at: u64) -> str {
+    if at + 8 > b.len() { return "" }
+    let n: u64 = b.byte(at + 1).to_u64()
+    if n > 15 || at + 8 + 4 * n > b.len() { return "" }
+    let who: u64 = 0
+    for i in 2..8 { who = who << 8 | b.byte(at + i).to_u64() }
+    let out: str = "S-${b.byte(at)}-$who"
+    for i in 0..n { out.push("-${four(b, at + 8 + 4 * i)}") }
+    out
+}
+
+/// The user, and who can change any file anyway: Windows, its administrators and its installer.
+fn may_change(who: str, me: str) -> bool {
+    if who == me || who == "S-1-5-18" || who == "S-1-5-32-544" || who == INSTALLER { return who != "" }
+    let parts: Vec<str> = who.split("-")
+    who.starts_with("S-1-5-21-") && parts.len() == 8 && (parts[7] == "500" || parts[7] == "512" || parts[7] == "519")
+}
+
+/// Why somebody else can change what these rights are of, or "". What can't be read counts as a reason.
+fn others_change(b: std.bytes.Bytes, me: str) -> str {
+    if b.len() < 20 || me == "" { return "its rights can't be read" }
+    let owner: str = account(b, four(b, 4).to_u64())
+    if !may_change(owner, me) { return "it belongs to $owner" }
+    let list: u64 = four(b, 16).to_u64()
+    if b.byte(2) & 4 == 0 || list == 0 || list + 8 > b.len() { return "anybody can change it" }
+    let n: u32 = four(b, list + 4) & 0xffff
+    let at: u64 = list + 8
+    for _ in 0..n {
+        if at + 8 > b.len() { return "its rights can't be read" }
+        let (kind, flags, size) = (b.byte(at), b.byte(at + 1), (four(b, at) >> 16).to_u64())
+        if size < 8 { return "its rights can't be read" }
+        match kind {
+            // What is denied is counted for nobody.
+            1 | 6 | 10 | 12 => {},
+            0 | 9 => if flags & 8 == 0 && four(b, at + 4) & CHANGES != 0 {
+                let who: str = account(b, at + 8)
+                // An app's own rights come on top of its user's; the other two match nobody themselves.
+                let nobody: bool = who.starts_with("S-1-15-2-") || who.starts_with("S-1-15-3-") || who == "S-1-3-0" || who == "S-1-3-4"
+                if !may_change(who, me) && !nobody { return "$who can change it" }
+            },
+            _ => return "its rights can't be read",
+        }
+        at += size
+    }
+    ""
+}
+
+fn my_account() -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let t: Vec<u64> = [0]
+        if Sys.a_token(0xffff_ffff_ffff_ffff, 8, mut t.items.slice_mut(0, 1)) == 0 { return "" }
+        let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(256)
+        let n: Vec<u32> = [0]
+        let ok: bool = Sys.a_token_info(t[0], 1, mut b.slice_mut(0, 256), 256, mut n.items.slice_mut(0, 1)) != 0
+        let _ = Sys.w_close_handle(t[0])
+        // A pointer and a number, and then the account they are about.
+        return if ok { account(b, 16) } else { "" }
+    }
+    ""
+}
+
+/// Whether only the user and administrators can change a file or folder, and also what it leads to.
+pub fn only_mine(path: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let me: str = my_account()
+        for links in [true, false] {
+            let fd: i32 = w_open_place(path, links, 0x20080, 7)
+            if fd < 0 { return false }
+            let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(16384)
+            let n: Vec<u32> = [0]
+            let ok: bool = Sys.a_rights(fd.to_u64(), 5, mut b.slice_mut(0, 16384), 16384, mut n.items.slice_mut(0, 1)) != 0
+            w_close(fd)
+            if !ok || others_change(b, me) != "" { return false }
+        }
+        return true
+    }
+    let i: Info = at_path(path) catch { SysError { .. } => return false }
+    i.mode & 0o002 == 0 && (i.uid == 0 || i.uid == my_uid())
+}
+
+/// The rights of a file that `owner` has, with one line that allows.
+fn rights_of(owner: Vec<u32>, who: Vec<u32>, mask: u32, kind: u8 = 0, flags: u8 = 0) -> std.bytes.Bytes {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    for x in [1u8, 0, 4, 0x80] { b.push_byte(x) }
+    let size: u32 = 8 + 4 * who.len().to_u32()
+    for x in [20 + 16 + size, 0, 0, 20] { b.push_u32_le(x) }
+    // The list, with its one line.
+    b.push_u32_le(2 | (16 + size) << 16)
+    b.push_u32_le(1)
+    b.push_byte(kind)
+    b.push_byte(flags)
+    b.push_u16_le((8 + size).to_u16())
+    b.push_u32_le(mask)
+    for l in [who.clone(), owner.clone()] {
+        for x in [1u8, l.len().to_u8(), 0, 0, 0, 0, 0, 5] { b.push_byte(x) }
+        for x in l { b.push_u32_le(x) }
+    }
+    b
+}
+
+test "who can change a file on Windows" {
+    let me: str = "S-1-5-21-1-2-3-1001"
+    let mine: Vec<u32> = [21, 1, 2, 3, 1001]
+    let users: Vec<u32> = [32, 545]
+    assert others_change(rights_of(mine, [18], 0x1f01ff), me) == ""
+    assert others_change(rights_of(mine, users, 0x1200a9), me) == ""
+    assert others_change(rights_of(mine, users, 0x1301bf), me) == "S-1-5-32-545 can change it"
+    // Only for what is made inside, and what is denied.
+    assert others_change(rights_of(mine, users, 0x1301bf, 0, 8), me) == ""
+    assert others_change(rights_of(mine, users, 0x1301bf, 1), me) == ""
+    assert others_change(rights_of(mine, users, 0x1200a9, 5), me) != ""
+    assert others_change(rights_of([21, 1, 2, 3, 1002], [18], 0x1f01ff), me) == "it belongs to S-1-5-21-1-2-3-1002"
+    assert others_change(rights_of(mine, [18], 1), "") != "" && others_change(std.bytes.Bytes.new(), me) != ""
+}

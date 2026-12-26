@@ -6,7 +6,7 @@ fn is_folder(path: str) -> bool needs { std.sys.Host } { try { std.sys.Fs.stat(p
 
 /// The file for this run, or why there is none. The folder has to exist already.
 pub fn open(dir: str) -> i32 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    if !dir.starts_with("/") || !is_folder(dir) { fail bfazai.Fail { msg: "BFAZAI_TRACE_DIR must be an absolute path to a folder, not ${bfazai.quote(dir)}" } }
+    if !bfazai.sys.rooted(dir) || !is_folder(dir) { fail bfazai.Fail { msg: "BFAZAI_TRACE_DIR must be an absolute path to a folder, not ${bfazai.quote(dir)}" } }
     let path: str = "$dir/bfazai-trace-${std.sys.Clock.wall().ns / 1_000_000}.jsonl"
     let fd: i32 = bfazai.sys.create_private(path)
     if fd < 0 { fail bfazai.Fail { msg: "can't create the trace file ${bfazai.quote(path)}" } }

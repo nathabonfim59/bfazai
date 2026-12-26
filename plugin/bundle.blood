@@ -183,7 +183,7 @@ fn strip_root(move files: Vec<File>) -> Vec<File> fails { No } {
 /// Reads a plugin's folder. Links and special files are refused, and a folder that changes meanwhile can't
 /// lead outside.
 pub fn read_folder(dir: str) -> Vec<File> needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
-    let real: str = std.sys.Fs.resolve(dir) catch { _ => fail No { why: .Missing, msg: "its folder $dir is gone" } }
+    let real: str = resolved(dir) ?? fail No { why: .Missing, msg: "its folder $dir is gone" }
     let root: bfazai.sys.Root = bfazai.sys.root(real) catch { e => fail No { msg: "can't open $dir: ${e.text()}" } }
     let out: Vec<File> = []
     let got: Result<(), No> = try walk(root, mut out)

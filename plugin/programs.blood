@@ -29,7 +29,7 @@ pub fn program_folders(home: str) -> Vec<str> needs { std.sys.Env } {
     let all: Vec<str> = bfazai.sys.folders(std.sys.Env.var("PATH") ?? "/usr/local/bin:/usr/bin:/bin")
     for d in ["$home/.local/bin", "/usr/local/bin", "/opt/homebrew/bin"] { all.push(d.clone()) }
     for d in all {
-        let n: str = std.path.normalize(d)
+        let n: str = tidy(d)
         if bfazai.sys.rooted(d) && !out.contains(n) { out.push(n) }
     }
     out
@@ -38,7 +38,7 @@ pub fn program_folders(home: str) -> Vec<str> needs { std.sys.Env } {
 /// Whether only root and the user may put files there.
 fn trusted(d: str) -> bool needs { bfazai.sys.Sys } {
     let i: bfazai.sys.Info = bfazai.sys.at_path(d) catch { _ => return false }
-    i.what == .Folder && i.mode & 0o002 == 0 && (i.uid == 0 || i.uid == bfazai.sys.my_uid())
+    i.what == .Folder && bfazai.sys.only_mine(d)
 }
 
 /// Finds a program, or "".
@@ -60,8 +60,13 @@ fn Room.program(r: Room, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env, 
     if p == "" { fail No { msg: "$name isn't installed, or isn't in a folder of PATH bfazai trusts" } }
     // A link called "notes" to bash is still bash, and a program the plugin could have written itself is
     // not the one the user agreed to.
-    let real: str = std.sys.Fs.resolve(p) catch { _ => fail No { msg: "can't tell what $name is" } }
+    let real: str = resolved(p) ?? fail No { msg: "can't tell what $name is" }
     let base: str = std.path.file_name_in(std.path.host_flavor(), real) ?? name
+    if std.os.windows() {
+        // Windows loads libraries from beside a program before any other place.
+        for x in [p.clone(), real.clone(), up_of(real) ?? real.clone()] { if !bfazai.sys.only_mine(x) { fail denied("others on this computer can change $x") } }
+        if low(base).ends_with(".exe") { base = base[0..base.len() - 4].clone() }
+    }
     let why: str = forbidden(base)
     if why != "" && base != "busybox" && base != "toybox" { fail denied("$name is really $base, and $why") }
     let mine: Vec<str> = [r.files.data.clone()]
@@ -94,7 +99,7 @@ fn Room.which(r: Room, name: str) -> str needs { bfazai.sys.Sys, std.sys.Env, st
 fn Room.environment(r: Room) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Env } {
     let dirs: Vec<str> = program_folders(r.files.home).filter { d => trusted(d) }
     let out: Vec<str> = bfazai.tools.clean_env().filter { v => !v.starts_with("PATH=") }
-    out.push("PATH=${std.text.join(dirs, ":")}")
+    out.push("PATH=${if std.os.windows() { std.text.join(dirs, ";").replace("/", "\\") } else { std.text.join(dirs, ":") }}")
     if r.mark != "" { out.push("${bfazai.origin.MARK}=${r.mark}") }
     out
 }

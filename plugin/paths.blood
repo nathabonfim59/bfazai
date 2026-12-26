@@ -1,0 +1,138 @@
+/// Paths of both kinds of systems, always written with `/`: `/home/ana` elsewhere, and `C:/Users/ana` or
+/// `//nas/photos` on Windows. The rules look at the text alone and take the system as an argument, so that
+/// all of them are tested everywhere.
+namespace bfazai.plugin
+
+/// The drive or share of a path of Windows, and what is below it.
+fn volume(p: str) -> (str, str) {
+    if p.starts_with("//") {
+        let rest: str = p[2..p.len()].clone()
+        let parts: Vec<str> = rest.split("/")
+        let share: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+        let vol: str = "//${parts[0]}/$share"
+        return (vol.clone(), if p.len() > vol.len() { p[vol.len()..p.len()].clone() } else { "" })
+    }
+    if p.len() > 1 && p.byte(1) == ':' {
+        let letter: str = p[0..1].clone()
+        return ("${std.text.ascii_upper_str(letter)}:", p[2..p.len()].clone())
+    }
+    ("", p.clone())
+}
+
+/// The plain form of a path: `.` and `..` worked out, one kind of slash, the drive in upper case.
+fn tidy_in(windows: bool, p: str) -> str {
+    if !windows { return std.path.normalize(p) }
+    let s: str = p.replace("\\", "/")
+    let v: (str, str) = volume(s)
+    if v.0 == "" { return std.path.normalize(s) }
+    "${v.0}${std.path.normalize("/${v.1}")}"
+}
+
+pub fn tidy(p: str) -> str { tidy_in(std.os.windows(), p) }
+
+fn full_in(windows: bool, p: str) -> bool {
+    if !windows { return p.starts_with("/") }
+    let s: str = p.replace("\\", "/")
+    if s.starts_with("//") {
+        let after: str = s[2..s.len()].clone()
+        let parts: Vec<str> = after.split("/")
+        return parts.len() > 1 && parts[0] != "" && parts[1] != ""
+    }
+    s.len() > 2 && s.byte(1) == ':' && s.byte(2) == '/' && (s.byte(0) | 32) >= 'a' && (s.byte(0) | 32) <= 'z'
+}
+
+/// Whether a path says where it is whatever the current folder and drive.
+pub fn full(p: str) -> bool { full_in(std.os.windows(), p) }
+
+fn up_in(windows: bool, p: str) -> Option<str> {
+    let v: (str, str) = if windows { volume(p) } else { ("", p.clone()) }
+    let up: Result<str, std.NotFound> = try std.path.parent(v.1)
+    if up is .Ok(u) { .Some("${v.0}$u") } else { .None }
+}
+
+/// The folder a path is in; `.None` for the root of a disk or share.
+pub fn up_of(p: str) -> Option<str> { up_in(std.os.windows(), p) }
+
+fn names_of(p: str) -> Vec<str> { p.split("/").filter { x => x != "" } }
+
+/// Whether `path` is `dir` or in it. Windows tells no upper case from lower.
+fn inside_in(windows: bool, dir: str, path: str) -> bool {
+    if windows { return under(low(dir), low(path)) }
+    under(dir, path)
+}
+
+fn under(dir: str, path: str) -> bool { path == dir || path.starts_with(if dir.ends_with("/") { dir.clone() } else { "$dir/" }) }
+
+pub fn inside(dir: str, path: str) -> bool { inside_in(std.os.windows(), dir, path) }
+
+pub fn same_path(a: str, b: str) -> bool { a == b || std.os.windows() && low(a) == low(b) }
+
+/// The way from `dir` down to `path`, which is in it: "" when they are the same.
+pub fn way(dir: str, path: str) -> str {
+    let all: Vec<str> = names_of(path)
+    std.text.join(all.slice(std.num.min(names_of(dir).len(), all.len()), all.len()), "/")
+}
+
+/// Whether a path is all of a disk or share.
+fn whole_disk(p: str) -> bool { up_of(p) is .None }
+
+/// Why a path isn't in the form people know, or "". Windows has many more names for a file, and rules about
+/// folders go by that one. `computer` is the name of this one.
+fn not_plain_in(windows: bool, p: str, computer: str) -> str {
+    if !windows { return "" }
+    let s: str = p.replace("\\", "/")
+    if s.starts_with("//?/") || s.starts_with("//./") || s.starts_with("/??/") { return "is a name for programs: write it as C:\\…" }
+    let rest: str = s.clone()
+    if s.starts_with("//") {
+        if !full_in(true, s) { return "isn't a full path" }
+        let after: str = s[2..s.len()].clone()
+        let parts: Vec<str> = after.split("/")
+        if this_computer(parts[0], computer) { return "is another name for a folder of this computer: write it as C:\\…" }
+        rest = std.text.join(parts.slice(1, parts.len()), "/")
+    } else if s.starts_with("/") { return "doesn't say which drive it is on" } else if s.len() > 1 && s.byte(1) == ':' {
+        if s.len() == 2 || s.byte(2) != '/' { return "isn't a full path" }
+        rest = s[3..s.len()].clone()
+    }
+    for part in rest.split("/") {
+        if part == "" || part == "." || part == ".." { continue }
+        for c in part.chars() { if c < 0x20 || [60u32, 62, 58, 34, 124, 63, 42].any({ x => x == c }) { return "has a character in it that names can't have" } }
+        if part.ends_with(".") || part.ends_with(" ") { return "has a name in it that ends in a dot or a space" }
+        if device(part) { return "has a name in it that Windows keeps for a device" }
+    }
+    ""
+}
+
+fn device(part: str) -> bool {
+    let base: str = low(part.split(".")[0]).trim().clone()
+    if has(["con", "prn", "aux", "nul", "conin$$", "conout$$", "clock$$"], base) { return true }
+    if !base.starts_with("com") && !base.starts_with("lpt") { return false }
+    let n: str = base[3..base.len()].clone()
+    n.len() == 1 && n.byte(0) >= '0' && n.byte(0) <= '9' || n == "¹" || n == "²" || n == "³"
+}
+
+/// Whether the computer of a share leads back here, by its name.
+fn this_computer(name: str, computer: str) -> bool {
+    let host: str = low(name).split("@")[0].clone()
+    let first: str = host.split(".")[0].clone()
+    host == "localhost" || host == "0.0.0.0" || host.starts_with("127.") || host.contains("--1.ipv6-literal") || host == "wsl$$" || host == "wsl.localhost" || computer != "" && first == low(computer)
+}
+
+pub fn not_plain(p: str) -> str needs { bfazai.sys.Sys } { not_plain_in(std.os.windows(), p, bfazai.sys.computer()) }
+
+/// Windows' own folders, on any drive: it can be on another one than C.
+const WINDOWS_OWN: [str; 17] = [
+    "windows", "windows.old", "$$windows.~bt", "$$windows.~ws", "$$winreagent", "$$recycle.bin", "system volume information", "program files", "program files (x86)",
+    "programdata", "recovery", "boot", "efi", "perflogs", "config.msi", "msocache", "documents and settings",
+]
+
+/// Why no plugin gets a folder of Windows that isn't in the home folder, or "", by its name.
+fn windows_place(p: str) -> str {
+    if p.starts_with("//") { return "" }
+    let names: Vec<str> = names_of(low(volume(p).1))
+    if names.is_empty() { return WHY_BROAD }
+    if has(WINDOWS_OWN, names[0]) { return "belongs to the system" }
+    if names[0] == "users" && names.len() == 1 { return WHY_BROAD }
+    // Of another user.
+    if names[0] == "users" && names.len() > 2 && names[2] == "appdata" { return WHY_PROGRAMS }
+    ""
+}

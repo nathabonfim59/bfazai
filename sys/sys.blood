@@ -335,6 +335,13 @@ pub shareable extern service Sys {
     @target(os: "windows") fn a_open(root: u64, @ptr key: [u16], none: u32, how: u32, @ptr mut out: [u64]) -> i32 = "RegOpenKeyExW";
     @target(os: "windows") fn a_name(key: u64, at: u32, @ptr mut name: [u16], @ptr mut n: [u32], none: u64, class: u64, class_n: u64, time: u64) -> i32 = "RegEnumKeyExW";
     @target(os: "windows") fn a_close(key: u64) -> i32 = "RegCloseKey";
+    @target(os: "windows") fn a_token(process: u64, how: u32, @ptr mut out: [u64]) -> i32 = "OpenProcessToken";
+    @target(os: "windows") fn a_token_info(token: u64, what: u32, @ptr mut out: [u8], n: u32, @ptr mut used: [u32]) -> i32 = "GetTokenInformation";
+    @target(os: "windows") fn a_rights(file: u64, what: u32, @ptr mut out: [u8], n: u32, @ptr mut used: [u32]) -> i32 = "GetKernelObjectSecurity";
+    @target(os: "windows") fn w_computer(@ptr mut out: [u16], @ptr mut n: [u32]) -> i32 = "GetComputerNameW";
+    @target(os: "windows") fn w_long_name(@ptr path: [u16], @ptr mut out: [u16], n: u32) -> u32 = "GetLongPathNameW";
+    @target(os: "windows") fn w_drive_kind(@ptr root: [u16]) -> u32 = "GetDriveTypeW";
+    @target(os: "windows") fn w_info_of(file: u64, what: u32, @ptr mut out: [u32], n: u32) -> i32 = "GetFileInformationByHandleEx";
     @target(os: "windows") fn a_put(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], n: u32) -> i32 = "RegSetKeyValueW";
     @target(os: "windows") fn a_drop(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
     @target(os: "windows") fn u_close_clip() -> i32 = "CloseClipboard";

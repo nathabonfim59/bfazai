@@ -210,7 +210,7 @@ pub fn Reach.picture(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std
     }
     root.close()
     match head {
-        .Ok(b) => if picture_kind(b.view_of()) == "" { fail No { msg: "$path isn't a PNG, JPEG, WebP, GIF or SVG picture" } } else { real_path(std.path.normalize("${s.dir}/${s.rel}")) },
+        .Ok(b) => if picture_kind(b.view_of()) == "" { fail No { msg: "$path isn't a PNG, JPEG, WebP, GIF or SVG picture" } } else { real_path(tidy("${s.dir}/${s.rel}")) },
         .Err(e) => fail plain_error(path, e),
     }
 }
@@ -218,16 +218,16 @@ pub fn Reach.picture(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std
 /// A folder inside the plugin or its data folder.
 pub fn Reach.own_folder(a: Reach, p: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
     for base in [a.code.clone(), a.data.clone()] {
-        let full: str = if p.starts_with("/") { std.path.normalize(p) } else { std.path.normalize("$base/$p") }
-        if base == "" || !inside(base, full) { continue }
-        let rel: str = if full == base { "." } else { full[base.len() + 1..full.len()].clone() }
+        let at: str = if full(p) { tidy(p) } else { tidy("$base/$p") }
+        if base == "" || !inside(base, at) { continue }
+        let rel: str = if same_path(at, base) { "." } else { way(base, at) }
         let there: Result<bool, bfazai.sys.SysError> = try {
             let r: bfazai.sys.Root = bfazai.sys.root(base)?
             let i: Result<bfazai.sys.Info, bfazai.sys.SysError> = try r.info(rel)
             r.close()
             i?.what == .Folder
         }
-        if there is .Ok(yes) && yes { return real_path(full) }
+        if there is .Ok(yes) && yes { return real_path(at) }
     }
     fail No { msg: "$p isn't a folder inside the plugin or its data folder" }
 }

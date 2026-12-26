@@ -608,9 +608,9 @@ fn Trying.write(t: Trying, name: str, data: Vec<u8>) -> str needs { bfazai.sys.S
     let i: u64 = t.p.find(t.id) ?? return "the plugin is gone"
     let base: str = if name.starts_with("~/") { t.home.clone() } else { t.p.disk.at("data/${t.p.records[i].id}") }
     let rel: str = if name.starts_with("~/") { name[2..name.len()].clone() } else { name.clone() }
-    let to: str = std.path.normalize("$base/$rel")
+    let to: str = tidy("$base/$rel")
     if rel == "" || rel.starts_with("/") || !to.starts_with("$base/") { return "the path must start with ~/, or be one in the plugin's data folder" }
-    let dir: str = std.path.parent(to) ?? base
+    let dir: str = up_of(to) ?? base
     std.sys.Fs.make_dir_all(dir) catch { std.sys.IoError { .. } => return "can't make the folder of $name" }
     // The plugin may have made a link there.
     if !inside(real_path(base), real_path(to)) { return "the path must start with ~/, or be one in the plugin's data folder" }

@@ -149,7 +149,7 @@ pub struct Installed {
 
 /// Reads what `install` puts in place.
 pub fn read_install(path: str, link: bool) -> Bundle needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
-    if !path.starts_with("/") { fail No { msg: "${bfazai.quote(cut(clean_line(path, 400), 200))} isn't a full path" } }
+    if !full(path) { fail No { msg: "${bfazai.quote(cut(clean_line(path, 400), 200))} isn't a full path" } }
     if link && !(try { bfazai.sys.at_path(path)? } is .Ok(i) && i.what == .Folder) { fail No { msg: "only a folder can be linked" } }
     read_source(path)?
 }

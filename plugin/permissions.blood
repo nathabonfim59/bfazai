@@ -83,15 +83,18 @@ pub fn id_problem(id: str) -> str {
 
 /// `~/…` and full paths. The home folder itself and the disk's root are too much to agree to in one line.
 pub fn folder_problem(s: str) -> str {
-    let drive: bool = s.len() > 2 && s.byte(1) == ':' && (s.byte(2) == '/' || s.byte(2) == '\\')
+    // Of any system: a plugin is the same everywhere, and a path of another one gives nothing.
+    let drive: bool = s.starts_with("\\") || s.starts_with("//") || s.len() > 1 && s.byte(1) == ':'
+    if drive {
+        let why: str = not_plain_in(true, s, "")
+        if why != "" { return why }
+    }
     if !s.starts_with("~/") && !s.starts_with("/") && !drive { return "must start with ~/ or be a full path" }
-    let skip: u64 = if s.starts_with("/") { 1 } else if drive { 3 } else { 2 }
-    let rest: str = s[skip..s.len()].clone()
-    if drive { rest = rest.replace("\\", "/") }
+    let rest: str = if drive { volume(s.replace("\\", "/")).1 } else { s[1..s.len()].clone() }
     let named: bool = false
     for part in rest.split("/") {
         if part == "" { continue }
-        if part == "." || part == ".." { return "can't have . or .. in it" }
+        if part.replace(".", "").trim() == "" { return "can't have . or .. in it" }
         named = true
     }
     if !named { return WHY_BROAD }

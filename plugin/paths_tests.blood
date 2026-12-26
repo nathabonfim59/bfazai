@@ -1,0 +1,26 @@
+namespace bfazai.plugin
+
+test "paths of Windows are read" {
+    for (from, to) in [("c:\\Users\\Ana\\..\\Bob\\", "C:/Users/Bob"), ("C:\\", "C:/"), ("C:/../../x", "C:/x"), ("\\\\nas\\photos\\2024\\..", "//nas/photos/"), ("//nas/photos/a/./b", "//nas/photos/a/b")] {
+        std.r#test.assert_eq(from, tidy_in(true, from), to)
+    }
+    assert up_in(true, "C:/a") == .Some("C:/") && up_in(true, "C:/a/b") == .Some("C:/a") && up_in(true, "C:/") is .None
+    assert up_in(true, "//nas/photos/a") == .Some("//nas/photos/") && up_in(true, "//nas/photos/") is .None
+    assert full_in(true, "C:\\a") && full_in(true, "\\\\nas\\photos") && !full_in(true, "C:a") && !full_in(true, "\\a") && !full_in(true, "/home/ana") && !full_in(true, "a\\b")
+    assert inside_in(true, "C:/Users/Ana", "c:/users/ANA/x") && !inside_in(true, "C:/Users/Ana", "C:/Users/Anabel") && inside_in(true, "C:/", "C:/x") && !inside_in(false, "/A", "/a/b")
+    assert way("C:/", "C:/a/b") == "a/b" && way("/a", "/a/b/c") == "b/c" && way("/a", "/a") == "" && way("//nas/photos/", "//nas/photos/x") == "x"
+}
+
+test "names that mean another file are refused" {
+    for p in [
+        "\\\\?\\C:\\a", "\\\\.\\C:\\a", "C:folder", "C:", "\\folder", "C:\\a.\\b", "C:\\a \\b", "C:\\file.txt:hidden", "C:\\file.txt::$$DATA", "C:\\NUL", "C:\\x\\con.txt", "C:\\com¹",
+        "\\\\localhost\\C$$", "\\\\127.0.0.1\\c$$", "\\\\DESK\\share", "\\\\desk.lan\\share", "\\\\wsl.localhost\\Ubuntu", "\\\\wsl$$\\Ubuntu", "\\\\nas", "C:\\a?b", "C:\\a|b",
+    ] { std.r#test.assert_eq(p, not_plain_in(true, p, "Desk") != "", true) }
+    for p in ["C:\\Users\\Ana\\Área de Trabalho", "\\\\nas\\photos\\2024", "D:/", "C:\\console\\comet", "C:\\a\\..\\b"] { std.r#test.assert_eq(p, not_plain_in(true, p, "Desk"), "") }
+    assert not_plain_in(false, "/a:b/c.", "") == ""
+}
+
+test "Windows' own folders" {
+    for p in ["C:/", "C:/Windows/Temp", "d:/program files", "C:/Users", "C:/Users/Bob/AppData/Local", "C:/ProgramData/x"] { std.r#test.assert_eq(p, windows_place(p) != "", true) }
+    for p in ["C:/Projects", "D:/Photos", "C:/Users/Public/Documents", "//nas/windows"] { std.r#test.assert_eq(p, windows_place(p), "") }
+}

@@ -91,14 +91,14 @@ fn chain_of(p: str) -> Chain needs { bfazai.sys.Sys } {
     let at: str = p.clone()
     loop {
         if try { bfazai.sys.at_path(at)? } is .Ok(i) { c.on.push((at.clone(), i)) }
-        at = std.path.parent(at) catch { std.NotFound { .. } => return c }
+        at = up_of(at) ?? return c
     }
 }
 
 /// The way from `place` down to the folder, when it is `place` or in it.
 fn Chain.from(c: Chain, place: str) -> Option<str> needs { bfazai.sys.Sys } {
     let .Ok(info) = try bfazai.sys.at_path(place) else { return .None }
-    for d in c.on { if d.1.same(info) { return .Some(if c.path == d.0 { "" } else { c.path[(if d.0 == "/" { 1 } else { d.0.len() + 1 })..c.path.len()].clone() }) } }
+    for d in c.on { if d.1.same(info) { return .Some(way(d.0, c.path)) } }
     .None
 }
 
@@ -153,7 +153,7 @@ fn key_name(path: str, in_home: str) -> str {
 fn below_home(home: str, n: str) -> Option<str> needs { std.sys.Fs, bfazai.sys.Sys } {
     for h in [home.clone(), real_path(home)] {
         if low(h) == low(n) { return .Some("") }
-        if inside(low(h), low(n)) { return .Some(n[h.len() + 1..n.len()].clone()) }
+        if inside(low(h), low(n)) { return .Some(way(h, n)) }
     }
     .None
 }
@@ -165,7 +165,7 @@ pub fn key_limits(home: str, path: str, real: str, keys: Vec<Chain>) -> str need
     let names: Vec<str> = [path.clone(), real.clone()]
     if at.from(home) is .Some(rel) { names.push(std.path.join(home, rel)) }
     for n in names {
-        if n == "/" || has(SHARED, low(n)) { return WHY_BROAD }
+        if whole_disk(n) || has(SHARED, low(n)) { return WHY_BROAD }
         let rel: Option<str> = below_home(home, n)
         if rel is .Some(r) && r == "" { return WHY_BROAD }
         let why: str = key_name(n, rel ?? "")
@@ -191,19 +191,20 @@ pub fn starts_itself(home: str, target: str, starts: Vec<Chain>) -> bool needs {
 /// Where `path` really is, for people, or "" when its name says so already.
 pub fn leads(home: str, path: str, real: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
     let h: str = real_path(home)
-    if real == "" || path == real || inside(home, path) && std.path.join(h, if path == home { "" } else { path[home.len() + 1..path.len()].clone() }) == real { return "" }
+    if real == "" || path == real || inside(home, path) && std.path.join(h, way(home, path)) == real { return "" }
     let to: str = tilde(home, real)
     if to != real { to } else { tilde(h, real) }
 }
 
 /// What is kept of a real path besides the path: the folder itself, so another one put in its place doesn't
 /// count. Programs save a file by replacing it, so for a file it is the folder it is in.
-pub fn place_id(real: str, file: bool) -> str needs { bfazai.sys.Sys } { bfazai.sys.lasting_id(if file { std.path.parent(real) ?? "/" } else { real.clone() }) }
+pub fn place_id(real: str, file: bool) -> str needs { bfazai.sys.Sys } { bfazai.sys.lasting_id(if file { up_of(real) ?? real.clone() } else { real.clone() }) }
 
 /// Finds where a path of plugin.json leads, and refuses what no yes can give.
 pub fn find_place(home: str, private: Vec<str>, protected: Vec<str>, path: str, file: bool, keys: Vec<Chain>) -> Place needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
     let p: Place = Place { path: path.clone(), real: real_path(path) }
-    let why: str = key_limits(home, path, p.real, keys)
+    let why: str = if std.os.windows() { bfazai.sys.back_here(p.real) } else { "" }
+    if why == "" { why = key_limits(home, path, p.real, keys) }
     if why != "" {
         let to: str = leads(home, path, p.real)
         fail denied("${tilde(home, path)}${if to == "" { "" } else { ", which leads to $to," }} $why")
@@ -247,7 +248,7 @@ pub fn Grant.moved(g: Grant, real: str) -> str needs { bfazai.sys.Sys } {
     if g.real == "" { return "you haven't agreed yet to where it leads" }
     if g.real != real { return "leads somewhere else since you allowed it" }
     if g.id == "" { return "" }
-    let at: str = if g.file { std.path.parent(real) ?? "/" } else { real.clone() }
+    let at: str = if g.file { up_of(real) ?? real.clone() } else { real.clone() }
     if !g.user && try { bfazai.sys.look_link(at)? } is .Err(e) && e.code == bfazai.sys.ENOENT { return "" }
     if bfazai.sys.lasting_id(at) == g.id { "" } else { "is another folder than the one you allowed" }
 }

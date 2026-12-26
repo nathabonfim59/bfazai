@@ -317,6 +317,59 @@ pub fn opened_path(fd: i32) -> str needs { Sys } {
     std.text.from_utf8_lossy(b.view_range(0, n.to_u64()))
 }
 
+/// Where something at a path of Windows really is: no link, drive of `subst` or short name is left in it.
+pub fn real_at(path: str) -> Option<str> needs { Sys } {
+    if std.os.target() is .Windows {
+        let at: i32 = w_open_place(path, false, 0, 7)
+        if at < 0 { return .None }
+        let p: str = w_opened_path(at)
+        w_close(at)
+        if p.contains("~") {
+            let b: Vec<u16> = std.Vec.filled(4096, 0u16)
+            let n: u32 = Sys.w_long_name(wide(p.replace("/", "\\")), mut b.items.slice_mut(0, 4096), 4096)
+            if n > 0 && n < 4096 { p = slashes(narrow(b)) }
+        }
+        return if p == "" { .None } else { .Some(p) }
+    }
+    .None
+}
+
+/// The name of this computer on Windows' network.
+pub fn computer() -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u16> = std.Vec.filled(64, 0u16)
+        let n: Vec<u32> = [64]
+        if Sys.w_computer(mut b.items.slice_mut(0, 64), mut n.items.slice_mut(0, 1)) != 0 { return narrow(b) }
+    }
+    ""
+}
+
+/// Why a share of Windows' network can't be told from a folder of this computer, or "".
+pub fn back_here(path: str) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        if !path.starts_with("//") { return "" }
+        let at: i32 = w_open_place(path, false, 0, 7)
+        if at < 0 { return "can't be reached now" }
+        let b: Vec<u32> = std.Vec.filled(29, 0u32)
+        let known: bool = Sys.w_info_of(at.to_u64(), 13, mut b.items.slice_mut(0, 29), 116) != 0
+        let disk: Result<Info, SysError> = try w_info(at)
+        w_close(at)
+        let .Ok(i) = disk else { return "may be a folder of this computer" }
+        if !known { return "may be a folder of this computer" }
+        // A server passes on the number of the disk that a share is on.
+        let ours: bool = b[4] & 1 != 0
+        for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ".chars() {
+            let root: str = ""
+            root.push_scalar(c)
+            root.push(":/")
+            let kind: u32 = Sys.w_drive_kind(wide(root.replace("/", "\\")))
+            if (kind == 2 || kind == 3) && try { w_info_at(root, false)? } is .Ok(d) && d.dev == i.dev { ours = true }
+        }
+        if ours { return "is a share of this computer: name the folder itself" }
+    }
+    ""
+}
+
 /// `struct flock`: a write lock on the whole file, by the open file and not by the process.
 @derive(Copy)
 @repr(C)

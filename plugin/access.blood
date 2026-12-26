@@ -78,16 +78,14 @@ pub struct Access {
     pub off: Vec<str> = []
 }
 
-pub fn inside(dir: str, path: str) -> bool { path == dir || path.starts_with(if dir.ends_with("/") { dir.clone() } else { "$dir/" }) }
-
 /// The full path of one written for a person or in a plugin.json; `.None` when it isn't one of this system.
 pub fn expand_home(home: str, p: str) -> Option<str> {
-    let full: str = if p.starts_with("~/") { "$home/${p[2..p.len()]}" } else { p.clone() }
-    if full.starts_with("/") { .Some(std.path.normalize(full)) } else { .None }
+    let at: str = if p.starts_with("~/") || std.os.windows() && p.starts_with("~\\") { "$home/${p[2..p.len()]}" } else { p.clone() }
+    if full(at) { .Some(tidy(at)) } else { .None }
 }
 
 /// A path in the home folder, shortened for people.
-pub fn tilde(home: str, path: str) -> str { if home != "" && path != home && inside(home, path) { "~${path[home.len()..path.len()]}" } else { path.clone() } }
+pub fn tilde(home: str, path: str) -> str { if home != "" && !same_path(path, home) && inside(home, path) { "~/${way(home, path)}" } else { path.clone() } }
 
 fn rank(access: str) -> u64 { match access { "write" => 2, "read" => 1, _ => 0 } }
 
@@ -169,7 +167,7 @@ pub fn Access.works(a: Access, g: Grant) -> bool { a.blocked(g, g.path) == "" }
 /// What gives access to exactly this path, the one that may write when there are two.
 pub fn Access.at(a: Access, from: From, full: str) -> Option<Grant> {
     let found: Option<Grant> = .None
-    for g in a.grants { if g.from == from && g.path == full && (found is .None || g.write) { found = .Some(g.clone()) } }
+    for g in a.grants { if g.from == from && same_path(g.path, full) && (found is .None || g.write) { found = .Some(g.clone()) } }
     found
 }
 
@@ -181,9 +179,9 @@ fn Access.off_at(a: Access, g: Grant, target: str, dir: str) -> str needs { bfaz
     let infos: Vec<Option<bfazai.sys.Info>> = []
     for o in a.off { infos.push((try bfazai.sys.at_path(o)).ok()) }
     let p: str = target.clone()
-    while !(g.user && p == dir) {
+    while !(g.user && same_path(p, dir)) {
         if try { bfazai.sys.at_path(p)? } is .Ok(here) { for i in 0..infos.len() { if infos[i] is .Some(o) && o.same(here) { return a.off[i].clone() } } }
-        p = std.path.parent(p) catch { std.NotFound { .. } => return "" }
+        p = up_of(p) ?? return ""
     }
     ""
 }
@@ -203,12 +201,14 @@ fn off_limits_name(home: str, private: Vec<str>, dir: str) -> str needs { std.sy
         if inside(d, h) { return WHY_BROAD }
         if !inside(h, d) { continue }
         in_home = true
-        let rest: str = d[h.len() + 1..d.len()].clone()
+        let rest: str = way(h, d)
         if rest.starts_with(".") || inside("snap", rest) { return WHY_PROGRAMS }
+        if std.os.windows() && (inside("appdata", rest) || rest.starts_with("ntuser.")) { return WHY_PROGRAMS }
     }
     for p in private { for q in [low(p), low(real_path(p))] { if inside(q, d) || inside(d, q) { return WHY_OTHERS } } }
     for part in d.split("/") { if has(SECRET, part) { return WHY_KEYS } }
-    if d == "/" || has(SHARED, d) { return WHY_BROAD }
+    if whole_disk(d) || has(SHARED, d) { return WHY_BROAD }
+    if std.os.windows() { return if in_home { "" } else { windows_place(d) } }
     if in_home || inside("/run/media", d) || inside("/private/tmp", d) || inside("/var/home", d) || inside("/private/var/folders", d) { return "" }
     for p in SYSTEM { if inside(p, d) { return "belongs to the system" } }
     ""
@@ -229,14 +229,17 @@ pub fn off_limits(home: str, private: Vec<str>, path: str, real: str) -> str nee
     key_limits(home, path, real, key_spots(home, private))
 }
 
+/// Where something that exists really is.
+pub fn resolved(p: str) -> Option<str> needs { std.sys.Fs, bfazai.sys.Sys } { if std.os.windows() { bfazai.sys.real_at(p) } else { (try std.sys.Fs.resolve(p)).ok() } }
+
 /// Resolves the links of as much of `p` as exists.
 pub fn real_path(p: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
-    let dir: str = std.path.normalize(p)
+    let dir: str = tidy(p)
     let rest: str = ""
     loop {
-        if try { bfazai.sys.at_path(dir)? } is .Ok(_) && try { std.sys.Fs.resolve(dir)? } is .Ok(r) { return if rest == "" { r } else { std.path.join(r, rest) } }
-        let up: str = std.path.parent(dir) catch { std.NotFound { .. } => return std.path.normalize(p) }
-        let name: str = dir[if up == "/" { 1 } else { up.len() + 1 }..dir.len()].clone()
+        if try { bfazai.sys.at_path(dir)? } is .Ok(_) && resolved(dir) is .Some(r) { return if rest == "" { r } else { std.path.join(r, rest) } }
+        let up: str = up_of(dir) ?? return tidy(p)
+        let name: str = way(up, dir)
         rest = if rest == "" { name } else { "$name/$rest" }
         dir = up
     }
@@ -245,11 +248,12 @@ pub fn real_path(p: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
 /// Decides whether the user may be asked about a folder, or with `file` a file, at all. The name and the
 /// place it really leads to both have to pass.
 pub fn check_user_path(home: str, private: Vec<str>, path: str, file: bool = false) -> UserFolder needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
-    if !path.starts_with("/") || !plain(path) || path.len() > 1024 { fail No { msg: "the path isn't valid" } }
-    let p: str = std.path.normalize(path)
+    if !full(path) || !plain(path) || path.len() > 1024 { fail No { msg: "the path isn't valid" } }
+    let p: str = tidy(path)
     // As far as there is something: an error must not tell whether a private file exists.
     let real: str = real_path(p)
-    let why: str = off_limits(home, private, p, real)
+    let why: str = if std.os.windows() { bfazai.sys.back_here(real) } else { "" }
+    if why == "" { why = off_limits(home, private, p, real) }
     if why != "" { fail denied("${tilde(home, p)} $why") }
     let info: bfazai.sys.Info = bfazai.sys.at_path(p) catch { e => fail plain_error(p, e) }
     if info.what != (if file { .File } else { .Folder }) { fail No { msg: "$p isn't a ${if file { "file" } else { "folder" }}" } }
