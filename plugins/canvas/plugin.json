@@ -1,0 +1,27 @@
+{
+  "id": "canvas",
+  "name": "Canvas",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Lets the agent make a screen for you",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": {
+    "ui": true,
+    "html": true,
+    "ask": true
+  },
+  "settings": [
+    {
+      "key": "folders",
+      "type": "paths",
+      "label": "Folders",
+      "hint": "Where it may take pictures from without asking you",
+      "access": "read",
+      "default": [
+        "~/Documents", "~/Documentos", "~/Downloads", "~/Desktop", "~/Área de Trabalho", "~/Pictures", "~/Imagens",
+        "~/Videos", "~/Vídeos", "~/Designs"
+      ]
+    }
+  ]
+}

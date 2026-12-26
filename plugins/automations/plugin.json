@@ -1,0 +1,34 @@
+{
+  "id": "automations",
+  "name": "Automations",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Saves a flow that worked and runs it again by name",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": {
+    "tools": [
+      "windows",
+      "focus_window",
+      "elements",
+      "click_element",
+      "set_text",
+      "browser_tabs",
+      "browser_activate",
+      "browser_snapshot",
+      "browser_click",
+      "browser_fill",
+      "browser_press",
+      "browser_select",
+      "browser_open",
+      "open_url",
+      "launch_app",
+      "type_text",
+      "press_keys",
+      "clipboard_set",
+      "run_command"
+    ],
+    "ui": true,
+    "ask": true
+  }
+}

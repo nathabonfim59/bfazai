@@ -1,0 +1,2 @@
+-- The browser_* tools are part of fazai itself (internal/tools, internal/browser): "native" in
+-- plugin.json ties them to this plugin, so turning it off removes them. There is nothing to add.

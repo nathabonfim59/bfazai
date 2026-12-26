@@ -1,0 +1,9 @@
+{
+  "id": "browser",
+  "name": "Browser",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Uses web pages through the fazai browser extension",
+  "author": "fazai",
+  "native": "browser"
+}

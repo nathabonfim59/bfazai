@@ -1,0 +1,26 @@
+{
+  "id": "ttb",
+  "name": "ttb",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Follows and directs your agents and terminals in ttb",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": {
+    "commands": [
+      "ttb ls",
+      "ttb agents",
+      "ttb pane ls",
+      "ttb tab ls",
+      "ttb capture",
+      "ttb wait",
+      "ttb send",
+      "ttb exec",
+      "ttb split",
+      "ttb tab new",
+      "ttb worktree ls",
+      "ttb worktree new"
+    ],
+    "ui": true
+  }
+}

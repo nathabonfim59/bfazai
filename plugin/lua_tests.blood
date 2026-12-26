@@ -1,0 +1,42 @@
+/// fazai's own tests of its plugins (plugins/testdata), on Blood's Lua.
+namespace bfazai.plugin
+
+layer Files: lua.Host needs { std.sys.Host } {
+    fn call(name: str, args: [lua.Value]) -> Vec<lua.Value> fails { lua.Error } {
+        match name {
+            "test_read" => {
+                let path: str = args[0].to_str() ?? ""
+                [lua.Value.from_str(std.sys.Fs.read_text(path) catch { _ => fail lua.Error.host("can't read $path") })]
+            },
+            "test_clock" => [.Num(1000.0)],
+            "test_date" => [lua.Value.from_str("2026-12-26 10:00")],
+            _ => fail lua.Error.host("no $name"),
+        }
+    }
+    fn print(line: str) { std.sys.Stdio.eprintln(line) }
+}
+
+test "the plugins' own tests pass" {
+    provide { std.sys.Host } {
+        let vm: lua.Vm = lua.Vm.with_limits(lua.Limits { max_steps: 500_000_000, max_tables: 4_000_000, max_mem_bytes: 1_000_000_000 })?
+        for f in ["test_read", "test_clock", "test_date"] { vm.register_fn(f)? }
+        let _ = vm.eval(PRELUDE)?
+        // A chunk of its own for every file: a module is a function of what it may see.
+        let _ = vm.eval("os = { time = test_clock, clock = test_clock, date = test_date }; modules = {}")?
+        for plugin in ["automations", "canvas", "gallery", "notes", "ttb"] {
+            for e in std.sys.Fs.list("plugins/$plugin")? {
+                if !e.name.ends_with(".lua") { continue }
+                let _ = vm.eval(older("modules['$plugin/${e.name}'] = function(fazai, require, os) ${std.sys.Fs.read_text("plugins/$plugin/${e.name}")?}\nend"))?
+            }
+        }
+        let _ = vm.eval(older("mock = (function() ${std.sys.Fs.read_text("plugins/testdata/mock.lua")?}\nend)()"))?
+        let out: lua.Value = provide { Files } { vm.eval_with_host(older(std.sys.Fs.read_text("plugins/testdata/run.lua")?))? }
+        assert out == .Num(0.0)
+    }
+}
+
+test "newer escapes become bytes, outside of comments and long text" {
+    assert older("a = \"\\x41\\u{e9}\\u{202e}\\n\\\\x41\" -- \\x41 it's") == std.bytes.of_str("a = \"\\065\\195\\169\\226\\128\\174\\n\\\\x41\" -- \\x41 it's")
+    assert older("[[\\x41]] '\\z\n  b' --[==[ ']] \\x41 ]==] '\\x7a'") == std.bytes.of_str("[[\\x41]] 'b' --[==[ ']] \\x41 ]==] '\\122'")
+    assert older("'\\x") == std.bytes.of_str("'\\x")
+}

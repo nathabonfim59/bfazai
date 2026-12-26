@@ -1,0 +1,12 @@
+{
+  "id": "notes",
+  "name": "Notes for apps",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Remembers how you want things done in each app",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": {
+    "ui": true
+  }
+}

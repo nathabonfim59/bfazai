@@ -1,0 +1,58 @@
+{
+  "id": "gallery",
+  "name": "Gallery",
+  "version": "1.0.0",
+  "api": 1,
+  "description": "Shows files full screen, to review by voice",
+  "author": "fazai",
+  "main": "main.lua",
+  "permissions": {
+    "tools": ["open_file"],
+    "ui": true,
+    "ask": true
+  },
+  "settings": [
+    {
+      "key": "folders",
+      "type": "paths",
+      "label": "Folders",
+      "hint": "What it may show without asking you. You can call each by its name.",
+      "access": "read",
+      "default": [
+        "~/Documents", "~/Documentos", "~/Downloads", "~/Desktop", "~/Área de Trabalho", "~/Pictures", "~/Imagens",
+        "~/Videos", "~/Vídeos", "~/Music", "~/Músicas", "~/Designs"
+      ]
+    },
+    {
+      "key": "view",
+      "type": "choice",
+      "label": "Opens with",
+      "hint": "Automatic is the overview when you ask by voice, and one file when the agent opens it.",
+      "default": "auto",
+      "choices": [
+        { "value": "auto", "label": "Automatic" },
+        { "value": "grid", "label": "Overview" },
+        { "value": "slides", "label": "One file" }
+      ]
+    },
+    {
+      "key": "sort",
+      "type": "choice",
+      "label": "Order",
+      "default": "name",
+      "choices": [
+        { "value": "name", "label": "Name" },
+        { "value": "newest", "label": "Newest first" }
+      ]
+    },
+    {
+      "key": "subfolders",
+      "type": "slider",
+      "label": "Levels of subfolders",
+      "hint": "How deep it looks inside a folder. 0 is only the folder itself.",
+      "default": 0,
+      "min": 0,
+      "max": 5
+    }
+  ]
+}

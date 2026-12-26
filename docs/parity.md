@@ -59,21 +59,14 @@ What doesn't exist there, from the unresolved symbols:
 
 `speak_replies` is read from the settings and does nothing yet.
 
-## Where the rules get in the way
+## Decided
 
-- **Lua.** Blood's `pkg/lua` is Lua 5.1: no integers, `goto`, `utf8` or `global`. fazai's plugins are written for a subset of 5.5, so it can't run them as they are. Written here.
-- **Pictures, zip.** `pkg/image`, `pkg/svg` and `pkg/zip` are plain Blood without C and without permissions, but "std only" excludes them. ttb uses such packages.
+- **Lua.** Blood's `pkg/lua` is 5.1 and fazai's plugins are written for a subset of 5.5. `plugin/source.blood` and `plugin/prelude.lua` make up for most of it: fazai's own tests of its plugins pass, with four lines changed. `//`, `goto`, `global` and `<const>` still don't work.
+- **Pictures, zip.** From `pkg/image`, `pkg/svg` and `pkg/zip`.
 - **https for plugins.** `pkg/tls` says it isn't for production. `curl` is used for OpenCode's model list already.
 - **HTML pages on Linux** need WebKitGTK, a C library with GTK. It would have to stay in a process of its own, loaded only when pages are on. Windows has WebView2 and macOS WebKit. Not tried yet on any of them.
 - **The local voice** is a Rust program that fazai starts. bfazai can start the same one.
 
 ## Order
 
-1. A build for the three on GitHub's machines, with the tests that need no desktop.
-2. `sys/` for Windows and macOS: processes, socket, waiting, folders.
-3. Safety on the three, before anything new can act.
-4. Screen, input, windows, elements, takeover on Windows and macOS.
-5. The capsule and the windows there.
-6. Lua and permissions, then views, then the plugins that come with fazai. The rules for plugin folders are taken from fazai once its fixes are merged there; at bb197c8 `parity-system` still had 16 commits to go.
-7. Speech.
-8. HTML pages.
+Everything on Linux first, tested. Then Windows, on spot machines of AWS. Then macOS and the rest on GitHub's machines, with as few pushes as possible: objects are made on Linux, so nothing is pushed to find out whether it compiles.
