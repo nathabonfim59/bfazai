@@ -2,6 +2,7 @@ namespace bfazai.sys
 
 /// The process that listens on a unix socket, or 0 when nobody does or it can't be told.
 pub fn listener_pid(path: str) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return 0 }
     let fd: i32 = unix_connect(path) catch { SysError { .. } => return 0 }
     let cred: Vec<u32> = [0, 0, 0]
     let len: IntOut = IntOut { value: 12 }

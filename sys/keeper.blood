@@ -14,8 +14,11 @@ const SFD_FLAGS: i32 = 0x80800
 
 /// The descriptors a keeper gets besides stdin, stdout and stderr: when the first ends, the command is
 /// to stop; the second takes the report.
-pub const CONTROL_FD: i32 = 3
-pub const REPORT_FD: i32 = 4
+const CONTROL_FD: i32 = 3
+const REPORT_FD: i32 = 4
+
+pub fn control_fd() -> i32 needs { Sys } { if std.os.target() is .Windows { w_given(0) } else { CONTROL_FD } }
+pub fn report_fd() -> i32 needs { Sys } { if std.os.target() is .Windows { w_given(1) } else { REPORT_FD } }
 
 /// The program that is running, also after an update replaced its file.
 pub fn own_program() -> str needs { std.sys.Host } { if std.os.linux() { "/proc/self/exe" } else { std.sys.Process.self_path() ?? "" } }
@@ -24,6 +27,14 @@ pub fn own_program() -> str needs { std.sys.Host } { if std.os.linux() { "/proc/
 /// session of its own. Answers a descriptor that is readable when a child ended or this process was
 /// asked to end.
 pub fn become_keeper() -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows {
+        // The job it is in already does that.
+        for fd in [w_given(0), w_given(1)] {
+            if fd <= 0 { fail SysError { code: 22, what: "take over the pipes" } }
+            let _ = Sys.w_handle_info(fd.to_u64(), 1, 0)
+        }
+        return -1
+    }
     if std.os.target() is .Linux {
         for fd in [CONTROL_FD, REPORT_FD] { let _ = Sys.fcntl(fd, F_SETFD, 1) catch { std.os.Errno { code } => fail SysError { code, what: "take over the pipes" } } }
         let _ = Sys.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) catch { std.os.Errno { code } => fail SysError { code, what: "become a subreaper" } }
@@ -50,7 +61,13 @@ pub fn asked_to_end(signals: i32) -> bool needs { Sys } {
 
 /// Starts `program` below this process with its environment, folder, stdin, stdout and stderr, in a
 /// group of its own, so that `kill 0` in a script doesn't reach the keeper. It dies with the keeper.
-pub fn start_leader(program: str, argv: Vec<str>) -> i32 needs { Sys } fails { SysError } {
+/// Answers its number, or on Windows the handle of it.
+pub fn start_leader(program: str, argv: Vec<str>) -> i32 needs { Sys, std.sys.Env } fails { SysError } {
+    if std.os.target() is .Windows {
+        let env: Vec<str> = []
+        for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+        return w_start_leader(program, argv, env)?.process.to_i32()
+    }
     if std.os.target() is .Linux {
         let me: i32 = Sys.getpid()
         let path: Vec<u8> = cstr(program)
@@ -87,6 +104,7 @@ pub fn start_leader(program: str, argv: Vec<str>) -> i32 needs { Sys } fails { S
 
 /// Lets go of stdin, stdout and stderr, so that the command's pipes close with the command.
 pub fn leave_stdio() needs { Sys } {
+    if std.os.target() is .Windows { return w_leave_stdio() }
     let null: i32 = Sys.open(cstr("/dev/null"), 2 | O_CLOEXEC, 0) catch { std.os.Errno { .. } => return }
     for fd in [0i32, 1, 2] { let _ = Sys.dup2(null, fd) catch { std.os.Errno { .. } => -1 } }
     close(null)
@@ -94,6 +112,13 @@ pub fn leave_stdio() needs { Sys } {
 
 /// Collects every process that ended below this one, and tells how `leader` did if it is among them.
 pub fn collect(leader: i32) -> Option<Exit> needs { Sys } {
+    if std.os.target() is .Windows {
+        // Its handle stays open, so that its number isn't given again.
+        if Sys.w_wait_for(leader.to_u64(), 0) == 258 { return .None }
+        let code: Vec<u32> = [0]
+        let _ = Sys.w_exit_code(leader.to_u64(), mut code.items.slice_mut(0, 1))
+        return .Some(if code[0] == KILLED { .Signal(9) } else { .Code((code[0] & 0x7fff_ffff).to_i32()) })
+    }
     let out: Option<Exit> = .None
     loop {
         let st: IntOut = IntOut { value: 0 }
@@ -103,8 +128,12 @@ pub fn collect(leader: i32) -> Option<Exit> needs { Sys } {
     }
 }
 
+/// What is readable once the leader ended: the keeper's signals, or on Windows the leader itself.
+pub fn leader_fd(signals: i32, leader: i32) -> i32 { if std.os.target() is .Windows { leader } else { signals } }
+
 /// `fd` with a number that `spawn` doesn't give to the child.
 fn above_the_given(fd: i32) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return fd }
     let up: i32 = Sys.fcntl(fd, F_DUPFD_CLOEXEC, 16) catch { std.os.Errno { code } => {
         close(fd)
         fail SysError { code, what: "create a pipe" }

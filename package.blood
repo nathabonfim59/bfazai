@@ -11,7 +11,10 @@ Package {
             "readlinkat", "mkdirat", "unlinkat", "renameat", "fchmod", "getpid", "getppid", "clock_gettime", "prctl",
             "dlopen", "dlsym", "calloc", "free", "bfazai_web_*", "@indirect",
             "signalfd", "sigprocmask", "fork", "setpgid", "dup2", "execvp", "_exit",
+            // Windows.
+            "AssignProcessToJobObject", "CloseHandle", "CreateFileW", "CreateJobObjectW", "CreatePipe", "CreateProcessW", "CreateToolhelp32Snapshot", "ExitProcess", "GetConsoleMode", "GetCurrentDirectoryW", "GetCurrentProcessId", "GetEnvironmentVariableW", "GetExitCodeProcess", "GetFileInformationByHandle", "GetFileType", "GetFinalPathNameByHandleW", "GetLastError", "GetModuleFileNameW", "GetProcessTimes", "GetStdHandle", "GetSystemTimePreciseAsFileTime", "GetTickCount64", "IsProcessInJob", "NtCreateFile", "NtQueryInformationProcess", "NtSetInformationFile", "OpenProcess", "PeekNamedPipe", "Process32FirstW", "Process32NextW", "QueryInformationJobObject", "ReadConsoleW", "ReadFile", "ResumeThread", "SearchPathW", "SetConsoleCP", "SetConsoleMode", "SetConsoleOutputCP", "SetEnvironmentVariableW", "SetHandleInformation", "SetInformationJobObject", "SetNamedPipeHandleState", "SetStdHandle", "Sleep", "TerminateJobObject", "TerminateProcess", "WSAGetLastError", "WSAIoctl", "WSAPoll", "WSASocketW", "WSAStartup", "WaitForSingleObject", "WriteFile", "_gmtime64_s", "_localtime64_s", "_mktime64", "accept", "closesocket", "ioctlsocket", "memcpy", "memmove", "recv", "send", "timeBeginPeriod",
         ]
+        windows: Link { libs: ["ws2_32", "ntdll", "winmm", "user32", "advapi32"] }
     }
     deps: [Dep { name: "lua", source: .Blood }, Dep { name: "zip", source: .Blood }, Dep { name: "image", source: .Blood }, Dep { name: "svg", source: .Blood }, Dep { name: "regex", source: .Blood }]
 }

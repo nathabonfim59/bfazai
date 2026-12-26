@@ -10,7 +10,7 @@ fn Brain.advance(mut b: Brain, now: u64) -> Option<bfazai.tools.Reply> needs { b
     if mark == "" && pid > 0 {
         mark = b.calls[0].job[0].command_mark()
         b.commands.begin(mark, "A command")
-        b.commands.started(mark, pid)
+        b.commands.started(mark, pid, b.calls[0].job[0].command_job())
     }
     if r is .Some(_) { b.commands.forget(mark) }
     r

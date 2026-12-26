@@ -22,6 +22,10 @@ fn no_time() -> Tm { Tm { sec: 0, min: 0, hour: 0, mday: 0, mon: 0, year: 0, wda
 
 fn tm_of(secs: i64, utc: bool) -> Tm needs { Sys } {
     let t: Tm = no_time()
+    if std.os.target() is .Windows {
+        let _ = if utc { Sys.w_utc_time(mut t, [secs]) } else { Sys.w_local_time(mut t, [secs]) }
+        return t
+    }
     let _ = if utc { Sys.gmtime_r([secs], mut t) } else { Sys.localtime_r([secs], mut t) }
     t
 }
@@ -41,6 +45,7 @@ pub fn make_time(n: Vec<i64>) -> i64 needs { Sys } {
     t.hour = n[3].to_i32()
     t.min = n[4].to_i32()
     t.sec = n[5].to_i32()
+    if std.os.target() is .Windows { return Sys.w_make_time(mut t) }
     Sys.mktime(mut t)
 }
 

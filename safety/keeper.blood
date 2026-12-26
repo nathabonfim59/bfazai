@@ -54,7 +54,7 @@ fn parse(line: [u8]) -> Option<Report> {
 /// Runs `args` (the program and its arguments) and everything it starts, to the end.
 pub fn keep(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } {
     let r: Report = try { watch(args)? } catch { bfazai.sys.SysError { code, what } => Report { error: bfazai.sys.SysError { code, what }.text() } }
-    let _ = bfazai.sys.write_some(bfazai.sys.REPORT_FD, std.bytes.of_str("${r.json()}\n"))
+    let _ = bfazai.sys.write_some(bfazai.sys.report_fd(), std.bytes.of_str("${r.json()}\n"))
 }
 
 fn watch(args: Vec<str>) -> Report needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
@@ -65,13 +65,14 @@ fn watch(args: Vec<str>) -> Report needs { bfazai.sys.Sys, std.sys.Host } fails 
     let r: Report = Report {}
     // Until the command exits or is to stop.
     let running: bool = true
+    let control: i32 = bfazai.sys.control_fd()
     while running {
         let fds: Vec<bfazai.sys.PollFd> = [
-            bfazai.sys.PollFd { fd: bfazai.sys.CONTROL_FD, events: bfazai.sys.POLLIN, revents: 0 },
-            bfazai.sys.PollFd { fd: signals, events: bfazai.sys.POLLIN, revents: 0 },
+            bfazai.sys.PollFd { fd: control, events: bfazai.sys.POLLIN, revents: 0 },
+            bfazai.sys.PollFd { fd: bfazai.sys.leader_fd(signals, leader), events: bfazai.sys.POLLIN, revents: 0 },
         ]
         let _ = bfazai.sys.wait(mut fds, 1000)
-        if fds[0].revents != 0 || (fds[1].revents != 0 && bfazai.sys.asked_to_end(signals)) {
+        if fds[0].revents != 0 || (signals >= 0 && fds[1].revents != 0 && bfazai.sys.asked_to_end(signals)) {
             r.stopped = true
             running = false
         }
@@ -101,7 +102,7 @@ fn watch(args: Vec<str>) -> Report needs { bfazai.sys.Sys, std.sys.Host } fails 
             },
         }
         let _ = bfazai.sys.wait_one(signals, bfazai.sys.POLLIN, ROUND)
-        let _ = bfazai.sys.asked_to_end(signals)
+        if signals >= 0 { let _ = bfazai.sys.asked_to_end(signals) }
     }
     if !r.stopped { r.ended = std.mem.take(mut end.ended) }
     r

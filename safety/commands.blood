@@ -9,6 +9,8 @@ pub struct Command {
     pub name: str
     /// The process every program of the command is below, 0 before it runs.
     pub pid: i32 = 0
+    /// Windows' handle on everything the command started, 0 elsewhere.
+    pub job: u64 = 0
     /// The request is done with it; its programs may still be ending.
     pub over: bool = false
 }
@@ -30,7 +32,10 @@ pub struct Origin {
 
 pub fn Commands.begin(mut c: Commands, mark: str, name: str) { c.all.push(Command { mark: mark.clone(), name: name.clone() }) }
 
-pub fn Commands.started(mut c: Commands, mark: str, pid: i32) { for x in mut c.all { if x.mark == mark { x.pid = pid } } }
+pub fn Commands.started(mut c: Commands, mark: str, pid: i32, job: u64 = 0) { for x in mut c.all { if x.mark == mark {
+    x.pid = pid
+    x.job = job
+} } }
 
 pub fn Commands.end(mut c: Commands, mark: str) { for x in mut c.all { if x.mark == mark { x.over = true } } }
 

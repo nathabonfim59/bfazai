@@ -94,7 +94,7 @@ pub struct Plugins {
     /// What the user was asked about last, see `Plugins.outside`.
     asked: Option<Held> = .None
     /// Started and over marks, for whoever keeps `bfazai.origin.Commands`: mark, name, pid (0: over).
-    pub marks: Vec<(str, str, i32)> = []
+    pub marks: Vec<(str, str, i32, u64)> = []
 }
 
 pub fn plugins(move setup: Setup) -> Plugins { Plugins { disk: Disk { dir: setup.dir.clone() }, setup } }
@@ -332,7 +332,7 @@ fn Plugins.launch(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host 
         let mark: str = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail No { msg: "no random numbers" } })
         let line: str = p.load_line(p.records[i], m, mark)?
         let l: Live = p.spawn(line, mark)?
-        p.marks.push((mark, "The plugin ${m.shown_name()}", l.child.pid))
+        p.marks.push((mark, "The plugin ${m.shown_name()}", l.child.pid, l.child.job))
         l
     }
     match started {
@@ -352,7 +352,7 @@ fn Plugins.halt(mut p: Plugins, i: u64, why: str) needs { bfazai.sys.Sys, std.sy
     p.wants.retain { w => w.key != l.key }
     for o in p.opened { if o.key == l.key { p.wants.push(Want { key: 0, id: o.id.clone(), op: "closed", v: .Null }) } }
     p.opened.retain { o => o.key != l.key }
-    p.marks.push((l.mark.clone(), "", 0))
+    p.marks.push((l.mark.clone(), "", 0, 0))
     // It ends by itself when its input does, and takes what it runs with it.
     l.child.close_pipes()
     p.leaving.push((l.child, std.sys.Clock.now() + GRACE))

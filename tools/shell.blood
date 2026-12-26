@@ -19,6 +19,9 @@ const LOST: str = "the process that watches over the command ended too early, so
 pub fn Job.command_mark(j: Job) -> str { j.mark.clone() }
 
 /// The process everything the command starts is below, 0 when there is none.
+/// Windows' handle on all the command started, 0 elsewhere.
+pub fn Job.command_job(j: Job) -> u64 { if j.kept is .Some(k) { k.child.job } else { 0 } }
+
 pub fn Job.command_pid(j: Job) -> i32 { if j.kept is .Some(k) { k.child.pid } else { 0 } }
 
 /// Stops or starts the command's time limit, for as long as the user is asked something for it.

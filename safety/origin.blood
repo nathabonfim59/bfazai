@@ -41,6 +41,15 @@ fn Commands.kin(c: Commands, caller: bfazai.sys.Peer) -> Kin needs { bfazai.sys.
         .Closed => return .Unsure,
     }
     if p.exiting || p.start > caller.accepted { return .Gone }
+    if std.os.windows() {
+        // Nothing leaves a command's job, so parents say nothing more. A command that is over has none left.
+        let told: bool = true
+        for x in c.all { match bfazai.sys.in_job(p.pid, x.job) {
+            .Some(is) => if is { return .Member(x.mark.clone()) },
+            .None => told = false,
+        } }
+        return if told || p.pid == me { .Stranger } else { .Unsure }
+    }
     let sure: bool = true
     for _ in 0..DEPTH {
         // Everything between was seen, as for the agent and its tools.

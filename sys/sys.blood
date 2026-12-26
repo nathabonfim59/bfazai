@@ -161,6 +161,75 @@ pub shareable extern service Sys {
     fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
     fn execvp(@ptr path: [u8], @ptr argv: [u64]) -> i32 fails { std.os.Errno } = "execvp";
     fn leave(code: i32) = "_exit";
+    // Windows, see `win`.
+    @target(os: "windows") fn w_std(which: u32) -> u64 = "GetStdHandle";
+    @target(os: "windows") fn w_error() -> u32 = "GetLastError";
+    @target(os: "windows") fn w_file_type(h: u64) -> u32 = "GetFileType";
+    @target(os: "windows") fn w_peek(h: u64, buf: u64, size: u32, got: u64, @ptr mut waiting: [u32], left: u64) -> i32 = "PeekNamedPipe";
+    @target(os: "windows") fn w_get_mode(h: u64, @ptr mut mode: [u32]) -> i32 = "GetConsoleMode";
+    @target(os: "windows") fn w_set_mode(h: u64, mode: u32) -> i32 = "SetConsoleMode";
+    @target(os: "windows") fn w_output_page(page: u32) -> i32 = "SetConsoleOutputCP";
+    @target(os: "windows") fn w_input_page(page: u32) -> i32 = "SetConsoleCP";
+    @target(os: "windows") fn w_ticks() -> u64 = "GetTickCount64";
+    @target(os: "windows") fn w_sleep(ms: u32) = "Sleep";
+    @target(os: "windows") fn w_short_naps(ms: u32) -> u32 = "timeBeginPeriod";
+    @target(os: "windows") fn w_startup(version: u16, @ptr mut about: [u64]) -> i32 = "WSAStartup";
+    @target(os: "windows") fn w_socket_error() -> u32 = "WSAGetLastError";
+    @target(os: "windows") fn w_poll(@ptr mut fds: [u64], n: u32, ms: i32) -> u32 = "WSAPoll";
+    @target(os: "windows") fn w_make_socket(domain: i32, kind: i32, proto: i32, info: u64, group: u32, flags: u32) -> u64 = "WSASocketW";
+    @target(os: "windows") fn w_getsockopt(s: u64, level: i32, name: i32, @ptr mut value: [u32], @ptr mut len: [u32]) -> i32 = "getsockopt";
+    @target(os: "windows") fn w_ioctl(s: u64, what: u32, @ptr mut value: [u32]) -> i32 = "ioctlsocket";
+    @target(os: "windows") fn w_connect(s: u64, @ptr addr: [u8], len: u32) -> i32 = "connect";
+    @target(os: "windows") fn w_bind(s: u64, @ptr addr: [u8], len: u32) -> i32 = "bind";
+    @target(os: "windows") fn w_listen(s: u64, backlog: i32) -> i32 = "listen";
+    @target(os: "windows") fn w_accept(s: u64, addr: u64, len: u64) -> u64 = "accept";
+    @target(os: "windows") fn w_recv(s: u64, @ptr mut buf: [u8], n: u32, flags: i32) -> u32 = "recv";
+    @target(os: "windows") fn w_send(s: u64, @ptr buf: [u8], n: u32, flags: i32) -> u32 = "send";
+    @target(os: "windows") fn w_closesocket(s: u64) -> i32 = "closesocket";
+    @target(os: "windows") fn w_close_handle(h: u64) -> i32 = "CloseHandle";
+    @target(os: "windows") fn w_handle_info(h: u64, mask: u32, flags: u32) -> i32 = "SetHandleInformation";
+    @target(os: "windows") fn w_read(h: u64, @ptr mut buf: [u8], n: u32, @ptr mut got: [u32], over: u64) -> i32 = "ReadFile";
+    @target(os: "windows") fn w_write(h: u64, @ptr buf: [u8], n: u32, @ptr mut got: [u32], over: u64) -> i32 = "WriteFile";
+    @target(os: "windows") fn w_create_file(@ptr path: [u16], access: u32, share: u32, sec: u64, how: u32, flags: u32, like: u64) -> u64 = "CreateFileW";
+    @target(os: "windows") fn w_create_pipe(@ptr mut r: [u64], @ptr mut w: [u64], sec: u64, size: u32) -> i32 = "CreatePipe";
+    @target(os: "windows") fn w_pipe_state(h: u64, @ptr mode: [u32], most: u64, late: u64) -> i32 = "SetNamedPipeHandleState";
+    @target(os: "windows") fn w_create_process(app: u64, @ptr mut line: [u16], a: u64, b: u64, inherit: i32, flags: u32, @ptr env: [u16], @ptr dir: [u16], @ptr start: [u64], @ptr mut info: [u64]) -> i32 = "CreateProcessW";
+    @target(os: "windows") fn w_create_job(sec: u64, name: u64) -> u64 = "CreateJobObjectW";
+    @target(os: "windows") fn w_assign_job(job: u64, h: u64) -> i32 = "AssignProcessToJobObject";
+    @target(os: "windows") fn w_end_job(job: u64, code: u32) -> i32 = "TerminateJobObject";
+    @target(os: "windows") fn w_resume(thread: u64) -> u32 = "ResumeThread";
+    @target(os: "windows") fn w_wait_for(h: u64, ms: u32) -> u32 = "WaitForSingleObject";
+    @target(os: "windows") fn w_exit_code(h: u64, @ptr mut code: [u32]) -> i32 = "GetExitCodeProcess";
+    @target(os: "windows") fn w_end_process(h: u64, code: u32) -> i32 = "TerminateProcess";
+    @target(os: "windows") fn w_exit(code: u32) = "ExitProcess";
+    @target(os: "windows") fn w_address(@ptr mut dst: [u64], @ptr src: [u8], n: u64) -> u64 = "memcpy";
+    @target(os: "windows") fn w_snapshot(what: u32, pid: u32) -> u64 = "CreateToolhelp32Snapshot";
+    @target(os: "windows") fn w_first_process(h: u64, @ptr mut e: [u8]) -> i32 = "Process32FirstW";
+    @target(os: "windows") fn w_next_process(h: u64, @ptr mut e: [u8]) -> i32 = "Process32NextW";
+    @target(os: "windows") fn w_open_process(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess";
+    @target(os: "windows") fn w_process_times(h: u64, @ptr mut born: [u64], @ptr mut ended: [u64], @ptr mut kernel: [u64], @ptr mut user: [u64]) -> i32 = "GetProcessTimes";
+    @target(os: "windows") fn w_about_process(h: u64, what: u32, @ptr mut buf: [u8], size: u32, @ptr mut need: [u32]) -> u32 = "NtQueryInformationProcess";
+    @target(os: "windows") fn w_module_name(module: u64, @ptr mut buf: [u16], size: u32) -> u32 = "GetModuleFileNameW";
+    @target(os: "windows") fn w_current_dir(size: u32, @ptr mut buf: [u16]) -> u32 = "GetCurrentDirectoryW";
+    @target(os: "windows") fn w_pid() -> u32 = "GetCurrentProcessId";
+    @target(os: "windows") fn w_set_env(@ptr name: [u16], @ptr value: [u16]) -> i32 = "SetEnvironmentVariableW";
+    @target(os: "windows") fn w_set_std(which: u32, h: u64) -> i32 = "SetStdHandle";
+    @target(os: "windows") fn w_address16(@ptr mut dst: [u16], @ptr src: [u8], n: u64) -> u64 = "memmove";
+    @target(os: "windows") fn w_nt_create(@ptr mut h: [u64], access: u32, @ptr about: [u64], @ptr mut io: [u64], size: u64, kind: u32, share: u32, how: u32, options: u32, more: u64, len: u32) -> u32 = "NtCreateFile";
+    @target(os: "windows") fn w_nt_set(h: u64, @ptr mut io: [u64], @ptr info: [u8], n: u32, what: u32) -> u32 = "NtSetInformationFile";
+    @target(os: "windows") fn w_file_info(h: u64, @ptr mut info: [u32]) -> i32 = "GetFileInformationByHandle";
+    @target(os: "windows") fn w_final_path(h: u64, @ptr mut out: [u16], n: u32, how: u32) -> u32 = "GetFinalPathNameByHandleW";
+    @target(os: "windows") fn w_local_time(mut out: Tm, @ptr secs: [i64]) -> i32 = "_localtime64_s";
+    @target(os: "windows") fn w_utc_time(mut out: Tm, @ptr secs: [i64]) -> i32 = "_gmtime64_s";
+    @target(os: "windows") fn w_make_time(mut t: Tm) -> i64 = "_mktime64";
+    @target(os: "windows") fn w_search(@ptr path: [u16], @ptr name: [u16], @ptr end: [u16], n: u32, @ptr mut out: [u16], part: u64) -> u32 = "SearchPathW";
+    @target(os: "windows") fn w_set_job(job: u64, what: i32, @ptr info: [u64], size: u32) -> i32 = "SetInformationJobObject";
+    @target(os: "windows") fn w_ask_job(job: u64, what: i32, @ptr mut info: [u64], size: u32, @ptr mut got: [u32]) -> i32 = "QueryInformationJobObject";
+    @target(os: "windows") fn w_in_job(h: u64, job: u64, @ptr mut is: [u32]) -> i32 = "IsProcessInJob";
+    @target(os: "windows") fn w_file_time(@ptr mut t: [u64]) = "GetSystemTimePreciseAsFileTime";
+    @target(os: "windows") fn w_ask_socket(s: u64, what: u32, give: u64, size: u32, @ptr mut out: [u32], room: u32, @ptr mut got: [u32], over: u64, done: u64) -> i32 = "WSAIoctl";
+    @target(os: "windows") fn w_get_env(@ptr name: [u16], @ptr mut out: [u16], n: u32) -> u32 = "GetEnvironmentVariableW";
+    @target(os: "windows") fn w_read_console(h: u64, @ptr mut out: [u16], n: u32, @ptr mut got: [u32], how: u64) -> i32 = "ReadConsoleW";
 }
 
 const NUL: [u8; 1] = [0]
@@ -202,6 +271,7 @@ fn errno_text(code: i32) -> str {
 /// Waits until a descriptor is ready or `timeout_ms` passes (-1 waits forever). An interrupted wait
 /// answers 0, like a timeout.
 pub fn wait(mut fds: Vec<PollFd>, timeout_ms: i32) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return w_wait(mut fds, timeout_ms) }
     let n: u64 = fds.len()
     Sys.poll(mut fds.items.slice_mut(0, n), timeout_ms) catch { std.os.Errno { .. } => 0 }
 }
@@ -219,10 +289,12 @@ pub fn nap(ms: i32) needs { Sys } {
 }
 
 pub fn close(fd: i32) needs { Sys } {
+    if std.os.target() is .Windows { return w_close(fd) }
     if fd >= 0 { let _ = Sys.close(fd) }
 }
 
 pub fn set_nonblocking(fd: i32) needs { Sys } {
+    if std.os.target() is .Windows { return }
     let _ = Sys.fcntl(fd, F_SETFL, O_NONBLOCK) catch { std.os.Errno { .. } => -1 }
 }
 
@@ -236,6 +308,7 @@ pub enum Got {
 
 /// Appends what is ready on `fd` to `into`, at most `max` bytes.
 pub fn read_some(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { Sys } {
+    if std.os.target() is .Windows { return w_read(fd, mut into, max) }
     let start: u64 = into.len()
     into.resize(start + max, 0)
     let r: Result<i64, i32> = try { Result.Ok(Sys.read(fd, mut into.slice_mut(start, start + max))?) } catch { std.os.Errno { code } => Result.Err(code) }
@@ -252,6 +325,7 @@ pub fn read_some(fd: i32, mut into: std.bytes.Bytes, max: u64) -> Got needs { Sy
 
 /// Writes what fits without blocking and answers how much went out; `.None` is a dead peer.
 pub fn write_some(fd: i32, bytes: [u8]) -> Option<u64> needs { Sys } {
+    if std.os.target() is .Windows { return w_write(fd, bytes) }
     if bytes.len() == 0 { return .Some(0) }
     let r: Result<i64, i32> = try { Result.Ok(Sys.write(fd, bytes)?) } catch { std.os.Errno { code } => Result.Err(code) }
     match r {
@@ -262,6 +336,7 @@ pub fn write_some(fd: i32, bytes: [u8]) -> Option<u64> needs { Sys } {
 
 /// An anonymous file of `len` zero bytes.
 pub fn memfd(name: str, len: u64) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { fail SysError { code: 38, what: "create shared memory" } }
     let fd: i32 = Sys.memfd_create(cstr(name), 1) catch { std.os.Errno { code } => fail SysError { code, what: "create shared memory" } }
     let _ = Sys.ftruncate(fd, len.to_i64()) catch {
         std.os.Errno { code } => {
@@ -297,6 +372,7 @@ fn push_word(mut b: std.bytes.Bytes, x: u64) { b.push_u64_le(x) }
 /// Sends `bytes` on a unix socket with `fds` attached to the first byte (`SCM_RIGHTS`). Answers how
 /// much went out, 0 when the socket is full.
 pub fn send_fds(sock: i32, bytes: [u8], fds: Vec<i32>) -> u64 needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { fail SysError { code: 38, what: "send" } }
     let data: std.bytes.Bytes = std.bytes.Bytes.new()
     data.push_bytes(bytes)
     let data_len: u64 = data.len()
@@ -333,6 +409,7 @@ pub fn send_fds(sock: i32, bytes: [u8], fds: Vec<i32>) -> u64 needs { Sys } fail
 
 /// Like `read_some` on a unix socket, keeping the descriptors that came along in `fds`.
 pub fn recv_fds(sock: i32, mut into: std.bytes.Bytes, max: u64, mut fds: Vec<i32>) -> Got needs { Sys } {
+    if std.os.target() is .Windows { return .Closed }
     let data: std.bytes.Bytes = std.bytes.Bytes.zeroed(max)
     let control: std.bytes.Bytes = std.bytes.Bytes.zeroed(256)
     let iov: std.bytes.Bytes = std.bytes.Bytes.new()
@@ -371,6 +448,7 @@ pub fn recv_fds(sock: i32, mut into: std.bytes.Bytes, max: u64, mut fds: Vec<i32
 
 /// Whether `path` is on tmpfs or ramfs.
 pub fn in_memory(path: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows { return false }
     let st: StatFs = StatFs { words: [0; 16] }
     let rc: i32 = Sys.statfs(cstr(path), mut st) catch { std.os.Errno { .. } => -1 }
     rc == 0 && (st.words[0] == 0x01021994 || st.words[0] == 0x858458f6)
@@ -378,15 +456,17 @@ pub fn in_memory(path: str) -> bool needs { Sys } {
 
 /// Opens an input device for reading without waiting, or -1.
 pub fn open_input(path: str) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return w_open(path, 1) }
     Sys.open(cstr(path), O_RDONLY | O_NONBLOCK | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 }
 }
 
 /// Creates a file only the user can read, for appending, or -1; one already there is refused.
 pub fn create_private(path: str) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return w_open(path, 3) }
     // O_WRONLY | O_CREAT | O_EXCL | O_APPEND
     Sys.open(cstr(path), 0x4c1 | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => -1 }
 }
 
 /// Runs a write under a private umask, so the files it makes are the user's alone. The umask is the
 /// process's, which is why it is put back at once.
-pub fn private_umask(on: bool, old: u32) -> u32 needs { Sys } { Sys.umask(if on { 0o077 } else { old }) }
+pub fn private_umask(on: bool, old: u32) -> u32 needs { Sys } { if std.os.target() is .Windows { 0 } else { Sys.umask(if on { 0o077 } else { old }) } }

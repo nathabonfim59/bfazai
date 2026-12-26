@@ -213,7 +213,7 @@ fn Brain.serve_wants(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
         // Whatever it runs is a command of bfazai's: a yes to the plugin is none to more.
         if m.2 != 0 {
             b.commands.begin(m.0, m.1)
-            b.commands.started(m.0, m.2)
+            b.commands.started(m.0, m.2, m.3)
         } else { b.commands.forget(m.0) }
     }
 }

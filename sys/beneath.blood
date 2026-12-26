@@ -57,12 +57,21 @@ fn info_at(dir: i32, path: str, flags: i32) -> Info needs { Sys } fails { SysErr
 }
 
 /// What is at `path`, following links.
-pub fn at_path(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, 0)? }
+pub fn at_path(path: str) -> Info needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_info_at(path, false)? }
+    info_at(AT_FDCWD, path, 0)?
+}
 
 /// What is at `path` itself.
-pub fn look_link(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, AT_NOFOLLOW)? }
+pub fn look_link(path: str) -> Info needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_info_at(path, true)? }
+    info_at(AT_FDCWD, path, AT_NOFOLLOW)?
+}
 
-pub fn look_fd(fd: i32) -> Info needs { Sys } fails { SysError } { info_at(fd, "", AT_EMPTY_PATH)? }
+pub fn look_fd(fd: i32) -> Info needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_info(fd)? }
+    info_at(fd, "", AT_EMPTY_PATH)?
+}
 
 @derive(Copy)
 pub struct Root {
@@ -73,6 +82,14 @@ pub fn Root.close(r: Root) needs { Sys } { close(r.fd) }
 
 /// Opens the folder `path`, whose links are already resolved.
 pub fn root(path: str) -> Root needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows {
+        // It can't be renamed or removed while it is open.
+        let fd: i32 = w_open_place(path, true, 0x21, 3)
+        if fd < 0 { fail w_failed("open the folder") }
+        if try { w_info(fd)?.what } is .Ok(w) && w == .Folder { return Root { fd } }
+        w_close(fd)
+        fail SysError { code: ENOTDIR, what: "open the folder" }
+    }
     Root { fd: Sys.open(cstr(path), O_PATH | o_directory() | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { code } => fail SysError { code, what: "open the folder" } } }
 }
 
@@ -88,7 +105,8 @@ fn Root.at(r: Root, rel: str, flags: i32, mode: u32 = 0) -> i32 needs { Sys } fa
 
 /// Opens a regular file for reading.
 pub fn Root.read(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
-    let fd: i32 = r.at(rel, O_RDONLY | O_NONBLOCK)?
+    // GENERIC_READ; FILE_OPEN
+    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0x8000_0000, 7, 1, 0, false)? } else { r.at(rel, O_RDONLY | O_NONBLOCK)? }
     let what: What = try { look_fd(fd)?.what } catch { SysError { .. } => .Other }
     if what == .File { return fd }
     close(fd)
@@ -96,16 +114,21 @@ pub fn Root.read(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
 }
 
 /// Creates a file only the user can read; one already there is refused.
-pub fn Root.create(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } { r.at(rel, O_WRONLY | O_CREAT | O_EXCL | o_nofollow(), 0o600)? }
+pub fn Root.create(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
+    // FILE_APPEND_DATA; FILE_CREATE, FILE_NON_DIRECTORY_FILE
+    if std.os.target() is .Windows { return w_at(r.fd, rel, 6, 1, 2, 0x40, false)? }
+    r.at(rel, O_WRONLY | O_CREAT | O_EXCL | o_nofollow(), 0o600)?
+}
 
 pub fn Root.info(r: Root, rel: str, follow: bool = true) -> Info needs { Sys } fails { SysError } {
-    let fd: i32 = r.at(rel, if follow { O_PATH } else { O_PATH | o_nofollow() })?
+    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0, 7, 1, 0, !follow)? } else { r.at(rel, if follow { O_PATH } else { O_PATH | o_nofollow() })? }
     let i: Result<Info, SysError> = try look_fd(fd)
     close(fd)
     i?
 }
 
 pub fn Root.read_link(r: Root, rel: str) -> str needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { fail SysError { code: EINVAL, what: "read the link" } }
     let fd: i32 = r.at(rel, O_PATH | o_nofollow())?
     let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
     let n: i64 = Sys.readlinkat(fd, cstr(""), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { .. } => -1 }
@@ -135,6 +158,11 @@ pub fn Root.make_dirs(r: Root, rel: str) needs { Sys } fails { SysError } {
     for part in rel.split("/") {
         if part == "." || part == "" { continue }
         at = if at == "" { part.clone() } else { "$at/$part" }
+        if std.os.target() is .Windows {
+            // FILE_OPEN_IF, FILE_DIRECTORY_FILE
+            w_close(w_at(r.fd, at, 0x21, 7, 3, 1, false)?)
+            continue
+        }
         try { r.beside(at, { fd, name =>
             try {
                 let _ = Sys.mkdirat(fd, cstr(name), 0o755)?
@@ -146,6 +174,10 @@ pub fn Root.make_dirs(r: Root, rel: str) needs { Sys } fails { SysError } {
 
 /// Removes a file, a link or an empty folder.
 pub fn Root.remove(r: Root, rel: str) needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows {
+        w_remove(r.fd, rel)?
+        return
+    }
     let flags: i32 = if r.info(rel, false)?.what == .Folder { AT_REMOVEDIR } else { 0 }
     r.beside(rel, { fd, name =>
         try {
@@ -158,6 +190,10 @@ pub fn Root.remove(r: Root, rel: str) needs { Sys } fails { SysError } {
 /// Puts the file `from` at `to`, in the same folder.
 pub fn Root.rename(r: Root, from: str, to: str) needs { Sys } fails { SysError } {
     let to_name: str = split(to).1
+    if std.os.target() is .Windows {
+        w_rename(r.fd, from, to_name)?
+        return
+    }
     r.beside(from, { fd, name =>
         try {
             let _ = Sys.renameat(fd, cstr(name), fd, cstr(to_name))?
@@ -168,19 +204,27 @@ pub fn Root.rename(r: Root, from: str, to: str) needs { Sys } fails { SysError }
 
 /// The names in the folder `rel`, sorted.
 pub fn Root.names(r: Root, rel: str) -> Vec<str> needs { Sys, std.sys.Fs } fails { SysError } {
-    let fd: i32 = r.at(rel, O_RDONLY | o_directory())?
+    let fd: i32 = if std.os.target() is .Windows { w_at(r.fd, rel, 0x21, 3, 1, 1, false)? } else { r.at(rel, O_RDONLY | o_directory())? }
     let out: Vec<str> = []
-    let got: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list("/proc/self/fd/$fd")
+    let got: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list(if std.os.target() is .Windows { w_opened_path(fd) } else { "/proc/self/fd/$fd" })
     close(fd)
     let .Ok(list) = got else { fail SysError { code: 5, what: "list the folder" } }
     for e in list { out.push(e.name.clone()) }
     out
 }
 
-pub fn chmod_fd(fd: i32, mode: u32) needs { Sys } fails { SysError } { let _ = Sys.fchmod(fd, mode) catch { std.os.Errno { code } => fail SysError { code, what: "set the file's permissions" } } }
+pub fn chmod_fd(fd: i32, mode: u32) needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return }
+    let _ = Sys.fchmod(fd, mode) catch { std.os.Errno { code } => fail SysError { code, what: "set the file's permissions" } }
+}
 
 /// Everything of an open file, or `.None` past `most` bytes.
 pub fn read_all(fd: i32, most: u64) -> Option<std.bytes.Bytes> needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows {
+        let all: std.bytes.Bytes = std.bytes.Bytes.new()
+        while all.len() <= most { if w_read(fd, mut all, 65536) is .Closed { return .Some(all) } }
+        return .None
+    }
     let out: std.bytes.Bytes = std.bytes.Bytes.new()
     loop {
         let start: u64 = out.len()
@@ -194,6 +238,13 @@ pub fn read_all(fd: i32, most: u64) -> Option<std.bytes.Bytes> needs { Sys } fai
 
 pub fn write_all(fd: i32, bytes: [u8]) needs { Sys } fails { SysError } {
     let done: u64 = 0
+    if std.os.target() is .Windows {
+        while done < bytes.len() {
+            let .Some(n) = w_write(fd, bytes[done..bytes.len()]) else { fail SysError { code: 28, what: "write the file" } }
+            done += n
+        }
+        return
+    }
     while done < bytes.len() {
         let n: i64 = Sys.write(fd, bytes[done..bytes.len()]) catch { std.os.Errno { code } => if code == EINTR { 0 } else { fail SysError { code, what: "write the file" } } }
         done += n.to_u64()
@@ -202,6 +253,13 @@ pub fn write_all(fd: i32, bytes: [u8]) needs { Sys } fails { SysError } {
 
 /// Copies the rest of one file to another.
 pub fn copy(from: i32, to: i32) needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows {
+        loop {
+            let part: std.bytes.Bytes = std.bytes.Bytes.new()
+            if w_read(from, mut part, 262144) is .Closed { return }
+            write_all(to, part.view_of())?
+        }
+    }
     let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(262144)
     loop {
         let n: i64 = Sys.read(from, mut b.slice_mut(0, 262144)) catch { std.os.Errno { code } => if code == EINTR { continue } else { fail SysError { code, what: "read the file" } } }
@@ -211,7 +269,10 @@ pub fn copy(from: i32, to: i32) needs { Sys } fails { SysError } {
 }
 
 /// Opens a file that is there for appending, or -1.
-pub fn open_append(path: str) -> i32 needs { Sys } { Sys.open(cstr(path), O_WRONLY | 0x400 | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 } }
+pub fn open_append(path: str) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return w_open(path, 5) }
+    Sys.open(cstr(path), O_WRONLY | 0x400 | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { .. } => -1 }
+}
 
 /// Disks that number their files for good: ext4, btrfs, xfs, f2fs, bcachefs, tmpfs, zfs. Others, such as FAT,
 /// FUSE and network disks, may number them anew each time they are mounted.
@@ -220,6 +281,12 @@ const LASTING: [u64; 7] = [0xef53, 0x9123683e, 0x58465342, 0xf2f52010, 0xca451a4
 /// Tells the folder at `path` from any other that could take its place, or is "" where the disk has no
 /// lasting numbers.
 pub fn lasting_id(path: str) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let at: i32 = w_open_place(path, false, 0x80, 7)
+        let found: str = w_lasting_id(at)
+        if at >= 0 { w_close(at) }
+        return found
+    }
     let fd: i32 = Sys.open(cstr(path), O_PATH | O_CLOEXEC, 0) catch { std.os.Errno { .. } => return "" }
     let id: str = lasting_id_of(fd)
     close(fd)
@@ -227,6 +294,7 @@ pub fn lasting_id(path: str) -> str needs { Sys } {
 }
 
 pub fn lasting_id_of(fd: i32) -> str needs { Sys } {
+    if std.os.target() is .Windows { return w_lasting_id(fd) }
     let st: StatFs = StatFs { words: [0; 16] }
     let rc: i32 = Sys.statfs(cstr("/proc/self/fd/$fd"), mut st) catch { std.os.Errno { .. } => return "" }
     let lasting: bool = false
@@ -243,6 +311,7 @@ pub fn lasting_id_of(fd: i32) -> str needs { Sys } {
 
 /// Where an open file is, by its handle; "" when the system doesn't say.
 pub fn opened_path(fd: i32) -> str needs { Sys } {
+    if std.os.target() is .Windows { return w_opened_path(fd) }
     let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
     let n: i64 = Sys.readlinkat(AT_FDCWD, cstr("/proc/self/fd/$fd"), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { .. } => return "" }
     std.text.from_utf8_lossy(b.view_range(0, n.to_u64()))
@@ -261,6 +330,7 @@ struct Flock {
 /// Opens and locks the file `path`, which this makes when it isn't there. The lock lasts until the
 /// descriptor is closed or the process ends; -1 when somebody else has it.
 pub fn lock_file(path: str) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return w_lock(path) }
     // O_RDWR
     let fd: i32 = Sys.open(cstr(path), 2 | O_CREAT | o_nofollow() | O_CLOEXEC, 0o600) catch { std.os.Errno { .. } => return -1 }
     // F_OFD_SETLK

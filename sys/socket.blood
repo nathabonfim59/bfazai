@@ -26,6 +26,7 @@ fn new_socket(domain: i32) -> i32 needs { Sys } fails { SysError } {
 
 /// A connected pair of non-blocking unix sockets.
 pub fn socket_pair() -> (i32, i32) needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { fail SysError { code: 38, what: "create a socket pair" } }
     let p: FdPair = FdPair { a: -1, b: -1 }
     let _ = Sys.socketpair(AF_UNIX, SOCK_FLAGS, 0, mut p) catch { std.os.Errno { code } => fail SysError { code, what: "create a socket pair" } }
     (p.a, p.b)
@@ -33,6 +34,7 @@ pub fn socket_pair() -> (i32, i32) needs { Sys } fails { SysError } {
 
 /// Connects to a unix socket. A local connect never waits for the peer to accept.
 pub fn unix_connect(path: str) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_connect(1, sockaddr_un(path)?, "connect to $path")? }
     let addr: Vec<u8> = sockaddr_un(path)?
     let fd: i32 = new_socket(AF_UNIX)?
     let _ = Sys.connect(fd, addr, addr.len().to_u32()) catch {
@@ -46,6 +48,7 @@ pub fn unix_connect(path: str) -> i32 needs { Sys } fails { SysError } {
 
 /// Listens on `path`; the socket file is only for this user (0600).
 pub fn unix_listen(path: str) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_listen(1, sockaddr_un(path)?, "listen on $path")? }
     let addr: Vec<u8> = sockaddr_un(path)?
     let fd: i32 = new_socket(AF_UNIX)?
     let old: u32 = Sys.umask(0x7f)
@@ -61,19 +64,22 @@ pub fn unix_listen(path: str) -> i32 needs { Sys } fails { SysError } {
 
 /// The next waiting client, non-blocking and close-on-exec.
 pub fn accept(listener: i32) -> Option<i32> needs { Sys } {
+    if std.os.target() is .Windows { return w_accept(listener) }
     let fd: i32 = Sys.accept4(listener, .None, .None, SOCK_FLAGS - SOCK_STREAM) catch { std.os.Errno { .. } => -1 }
     if fd >= 0 { .Some(fd) } else { .None }
 }
 
 /// The user a unix peer runs as.
 pub fn peer_uid(fd: i32) -> Option<u32> needs { Sys } {
+    // Its folder is only for this user.
+    if std.os.target() is .Windows { return .Some(0) }
     let cred: Vec<u32> = [0, 0, 0]
     let len: IntOut = IntOut { value: 12 }
     let rc: i32 = Sys.getsockopt(fd, SOL_SOCKET, SO_PEERCRED, mut cred.items.slice_mut(0, 3), mut len) catch { std.os.Errno { .. } => -1 }
     if rc == 0 && len.value == 12 { .Some(cred[1]) } else { .None }
 }
 
-pub fn my_uid() -> u32 needs { Sys } { Sys.getuid() }
+pub fn my_uid() -> u32 needs { Sys } { if std.os.target() is .Windows { 0 } else { Sys.getuid() } }
 
 /// Starts connecting to a port on 127.0.0.1; `connect_error` says how it went once writable.
 pub fn loopback_connect(port: u16) -> i32 needs { Sys } fails { SysError } {
@@ -83,6 +89,7 @@ pub fn loopback_connect(port: u16) -> i32 needs { Sys } fails { SysError } {
     b.push_bytes([127, 0, 0, 1])
     b.push_u64_le(0)
     let addr: Vec<u8> = std.bytes.Bytes.into_vec(move b)
+    if std.os.target() is .Windows { return w_connect(2, addr, "connect to port $port")? }
     let fd: i32 = new_socket(AF_INET)?
     let _ = Sys.connect(fd, addr, 16) catch {
         std.os.Errno { code } => if code == EINPROGRESS { 0i32 } else {
@@ -95,6 +102,7 @@ pub fn loopback_connect(port: u16) -> i32 needs { Sys } fails { SysError } {
 
 /// 0 when a started connect succeeded, else its error code.
 pub fn connect_error(fd: i32) -> i32 needs { Sys } {
+    if std.os.target() is .Windows { return w_connect_error(fd) }
     let v: Vec<u32> = [0]
     let len: IntOut = IntOut { value: 4 }
     let _ = Sys.getsockopt(fd, SOL_SOCKET, SO_ERROR, mut v.items.slice_mut(0, 1), mut len) catch { std.os.Errno { code } => return code }

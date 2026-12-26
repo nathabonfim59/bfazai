@@ -31,6 +31,9 @@ pub struct Child {
     pub stdin: i32 = -1
     pub stdout: i32 = -1
     pub stderr: i32 = -1
+    /// Handles that Windows knows it and all it starts by.
+    process: u64 = 0
+    pub job: u64 = 0
 }
 
 @derive(Copy, Eq)
@@ -41,6 +44,7 @@ pub enum Exit {
 }
 
 fn pipe_pair() -> FdPair needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_pipe(2)? }
     let p: FdPair = FdPair { a: -1, b: -1 }
     let _ = Sys.pipe2(mut p, O_CLOEXEC) catch { std.os.Errno { code } => fail SysError { code, what: "create a pipe" } }
     p
@@ -71,6 +75,7 @@ fn c_array(items: Vec<str>) -> CArray needs { Sys } {
 
 /// Starts a process in its own group with default signals.
 pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
+    if std.os.target() is .Windows { return w_spawn(s)? }
     let none: FdPair = FdPair { a: -1, b: -1 }
     let inp: FdPair = if s.stdin { pipe_pair()? } else { none }
     let out: FdPair = if s.capture { pipe_pair()? } else { none }
@@ -120,6 +125,7 @@ pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
 
 /// Reaps the child if it ended.
 pub fn Child.try_wait(c: Child) -> Exit needs { Sys } {
+    if std.os.target() is .Windows { return w_try_wait(c) }
     let st: IntOut = IntOut { value: 0 }
     let r: i32 = Sys.waitpid(c.pid, mut st, WNOHANG) catch { std.os.Errno { .. } => return .Signal(0) }
     if r == 0 { .Running } else { exit_of(st.value) }
@@ -132,6 +138,7 @@ fn exit_of(status: i32) -> Exit {
 
 /// Kills the child's whole process group. A group that is already gone counts as killed.
 pub fn Child.kill_group(c: Child) -> bool needs { Sys } {
+    if std.os.target() is .Windows { return w_kill(c) }
     if c.pid <= 1 { return true }
     try {
         let _ = Sys.kill(-c.pid, SIGKILL)?
@@ -150,4 +157,7 @@ pub fn Child.close_pipes(mut c: Child) needs { Sys } {
 }
 
 /// Broken pipes are reported by `write`, never by a signal.
-pub fn ignore_sigpipe() needs { Sys } { let _ = Sys.signal(SIGPIPE, 1) }
+pub fn ignore_sigpipe() needs { Sys } {
+    if std.os.target() is .Windows { return }
+    let _ = Sys.signal(SIGPIPE, 1)
+}
