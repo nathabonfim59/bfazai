@@ -15,3 +15,10 @@ test "the report names each problem and its fix" {
     let s: str = report([Check { name: "Hex", problem: "Hex isn't running", fix: "Run hex start." }, Check { name: "Input", ok: "Fine" }], 1)
     assert s == "bfazai doctor\n\n  fail  Hex            Hex isn't running\n                       Run hex start.\n  ok    Input          Fine\n\n1 problem to fix.\n"
 }
+
+test "only an empty answer means that the extension is connected" {
+    for (answer, why) in [(r#"{"status":""}"#, ""), (r#"{"status":"Browser extension is not connected"}"#, "Browser extension is not connected"), ("{}", "bfazai didn't say whether the extension is connected"), (r#"{"status":null}"#, "bfazai didn't say whether the extension is connected")] {
+        let c: Check = extension_said(std.json.Value.parse(answer)?)
+        assert c.problem == why && !c.required
+    }
+}

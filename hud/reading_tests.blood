@@ -1,0 +1,34 @@
+namespace bfazai.reading
+
+test "a question counts as read only from its start and without a gap" {
+    let s: Seen = Seen {}
+    assert !s.all(0.0)
+    s.show(200.0, 300.0)
+    assert !s.all(300.0)
+    s.show(0.0, 120.0)
+    s.show(200.0, 300.0)
+    assert !s.all(300.0)
+    s.show(100.0, 220.0)
+    s.show(200.0, 300.0)
+    assert s.all(300.0)
+}
+
+test "a selection is copied as it was written, not as it is broken into lines" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: bfazai.paint.Type = bfazai.paint.typeface(bfazai.font.load())
+        let style: bfazai.theme.Style = bfazai.theme.ROW
+        let s: str = "One long line that has to be broken, привет and more.\n\nA second  one\twith a tab"
+        let l: Text = lay(t, s, style, 120.0)
+        assert l.lines.len() > 5
+        let end: f64 = l.lines.len().to_f64() * style.line
+        assert l.between(l.spot(t, style, 0.0, 0.0), l.spot(t, style, 999.0, end - 1.0)) == s.replace("\t", "    ")
+        assert l.between(l.spot(t, style, 0.0, style.line * 1.5), 0) == "${l.lines[0]} "
+        assert l.goes_on(1) && !l.goes_on(0)
+        let blank: u64 = l.lines.find_index({ x => x == "" }) ?? 0
+        assert !l.goes_on(blank) && !l.goes_on(blank + 1)
+        let (a, b) = l.word(6)
+        assert l.between(a, b) == "long"
+        assert l.band(t, style, 0, 0, 3) is .Some(first) && first.0 == 0.0 && first.1 > 5.0
+        assert l.band(t, style, 1, 0, 3) is .None
+    }
+}

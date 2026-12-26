@@ -185,3 +185,20 @@ test "timers, calls to other tools and a plugin that can't load" {
         worse.end()
     }
 }
+
+// ---- for tests ----
+
+/// For a test, which begins with `if stood_in() { return }`: what to start as the plugin's process.
+pub fn pretend() -> Vec<str> needs { std.sys.Env } {
+    let args: Vec<str> = std.os.args()
+    ["$ROOM test", if args.is_empty() { "0" } else { args[0].clone() }]
+}
+
+/// Whether this process was started by `pretend`, as a plugin's or as the keeper of what one runs.
+pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    if bfazai.keeper.stood_in() { return true }
+    if bfazai.sys.own_name() != "$ROOM test" { return false }
+    let args: Vec<str> = std.os.args()
+    serve(if args.is_empty() { "0" } else { args[0].clone() })
+    true
+}

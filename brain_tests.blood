@@ -267,3 +267,13 @@ test "the answer is read aloud, and the microphone waits until it is quiet" {
         }
     }
 }
+
+test "the status says the settings in force" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let b: Brain = brain("sleep 5", .Everything)?
+        let v: std.json.Value = std.json.Value.parse(b.status())?
+        let .Some(s) = v.get_view("settings") else { fail bfazai.Fail { msg: "no settings" } }
+        assert s.get_view("approvals") is .Some(a) && a.as_str() == .Some(bfazai.config.Approvals.Everything.name())
+        b.close()
+    }
+}

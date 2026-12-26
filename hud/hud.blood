@@ -10,6 +10,11 @@ const SETTLE: u64 = 400_000_000
 const MARGIN: f64 = 12.0
 const MARGIN_LOW: f64 = 24.0
 const ENTRY_MAX: u64 = 8000
+/// How long the keyboard has to be here and at rest before Enter answers a question.
+const STILL: u64 = 500_000_000
+/// How far apart the compositor and the kernel may tell of one key.
+const HAND: u64 = 500_000_000
+const DOUBLE: u64 = 400_000_000
 const RING: f64 = 28.0
 /// Room around an annotation's box for its strokes.
 const ROOM: f64 = 12.0
@@ -65,6 +70,25 @@ pub struct Hud {
     wait: u64 = 600_000_000
     pace: u64 = 40_000_000
     typed: Option<str> = .None
+    /// The compositor says that keys go to the capsule, and since when.
+    keyed: bool = false
+    keyed_at: u64 = 0
+    /// The user turned to another window; the question waits without the keyboard.
+    aside: bool = false
+    /// Whether somebody tells when the user's own hands press a key, and when they last did.
+    pub watched: bool = false
+    hand_at: u64 = 0
+    /// An Enter that waits to be told that it came from the user's hand, 0 for none.
+    enter_at: u64 = 0
+    /// When a key last went to a question that means nothing to it: somebody is typing.
+    stray_at: u64 = 0
+    reader: bfazai.atspi.Reader
+    /// Words to put on the clipboard.
+    copied: Option<str> = .None
+    /// The button is down on the reply's words; when it last went down there, and where.
+    picking: bool = false
+    picked_at: u64 = 0
+    picked_x: f64 = 0.0
     shapes: u32 = 0
     shape: u32 = 0
     xdg: u32 = 0
@@ -100,7 +124,7 @@ pub struct Hud {
     now: u64 = 0
 }
 
-pub fn none() -> Hud { Hud { conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new(), keys: bfazai.typing.keyboard(false) } }
+pub fn none() -> Hud { Hud { reader: bfazai.atspi.none(), conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new(), keys: bfazai.typing.keyboard(false) } }
 
 /// Connects to the compositor. Without layer-shell or a font there is no capsule, and stderr says so.
 pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
@@ -115,6 +139,7 @@ pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
         return h
     }
     h.on = true
+    h.reader = bfazai.atspi.open()
     h
 }
 
@@ -196,8 +221,7 @@ fn Hud.event(mut h: Hud, mut m: bfazai.wl.Msg) needs { bfazai.sys.Sys } {
         // A pointer from before the last mouse went away stays silent when another comes.
         if !has {
             h.pointer = 0
-            h.over = false
-            h.pressed = .None
+            h.leave()
         }
         if has && h.pointer == 0 {
             h.pointer = h.conn.new_id()
@@ -246,7 +270,18 @@ fn Hud.key_event(mut h: Hud, mut m: bfazai.wl.Msg) needs { bfazai.sys.Sys } {
             let _ = m.u32()
             h.keys.read(h.conn.take_fd(), m.u32())
         },
-        2 => h.held = .None,
+        1 => {
+            // Keys that are down already were pressed for another window; they never come as presses.
+            let _ = m.u32()
+            h.keyed = !h.capsule.is_empty() && m.u32() == h.capsule[0].surface
+            h.keyed_at = h.now
+            h.held = .None
+        },
+        2 => {
+            h.held = .None
+            h.keyed = false
+            h.enter_at = 0
+        },
         3 => {
             let _ = m.u32()
             let _ = m.u32()
@@ -271,9 +306,20 @@ fn Hud.key_event(mut h: Hud, mut m: bfazai.wl.Msg) needs { bfazai.sys.Sys } {
     }
 }
 
+/// Whether the key that is held down counts again. One that answers a question never does.
+fn Hud.repeats(h: Hud) -> bool {
+    let .Some(code) = h.held else { return false }
+    if h.pace == 0 { return false }
+    if h.view.entry is .Some(_) { return true }
+    h.view.asks() && h.keys.moves(code)
+}
+
 fn Hud.key(mut h: Hud, code: u32) {
     let k: bfazai.typing.Key = h.keys.press(code)
-    let .Some(e) = h.view.entry.clone() else { return }
+    let .Some(e) = h.view.entry.clone() else {
+        if h.view.asks() { h.answer(k) }
+        return
+    }
     match k {
         .Enter => if e.trim() != "" {
             h.typed = .Some(e.trim())
@@ -288,6 +334,69 @@ fn Hud.key(mut h: Hud, code: u32) {
     }
     h.touch()
 }
+
+/// A key while a question is on screen. No is always taken at once; yes only when the user can have
+/// meant this question.
+fn Hud.answer(mut h: Hud, k: bfazai.typing.Key) {
+    match k {
+        .Enter => if h.keys.bare() && h.may_enter() { h.enter_at = std.num.max(h.now, 1) },
+        .Escape => h.clicks.push(.Deny),
+        .Up => h.scroll(-2.0 * bfazai.theme.CODE.line),
+        .Down => h.scroll(2.0 * bfazai.theme.CODE.line),
+        .PageUp => h.scroll(-h.view.page()),
+        .PageDown => h.scroll(h.view.page()),
+        // Somebody writes to another window and hasn't seen yet that the question took the keyboard.
+        _ => h.stray_at = std.num.max(h.now, 1),
+    }
+    h.queued = true
+}
+
+/// Whether an Enter can be an answer: all of the question was on screen, for a moment, and the
+/// keyboard was here and at rest that long too.
+fn Hud.may_enter(h: Hud) -> bool {
+    h.keyed && !h.hidden && !h.through && h.view.armed(h.now) && h.now >= h.keyed_at + STILL && (h.stray_at == 0 || h.now >= h.stray_at + STILL)
+}
+
+/// The user pressed a key on their own keyboard, whichever window it went to.
+pub fn Hud.by_hand(mut h: Hud, now: u64) { h.hand_at = std.num.max(now, 1) }
+
+/// Lets a waiting Enter count once the user's hand is known to be behind it. A program can press keys
+/// too, and one that the agent started must not allow the next thing the agent wants. While nobody
+/// watches for hands, only the button and `ctl approve` allow.
+fn Hud.enter(mut h: Hud) {
+    if h.enter_at == 0 { return }
+    let mine: bool = h.watched && h.hand_at != 0 && h.hand_at + HAND >= h.enter_at && h.hand_at <= h.enter_at + HAND
+    if mine {
+        if h.view.asks() && h.may_enter() { h.clicks.push(.Allow) }
+        h.hand_at = 0
+        h.enter_at = 0
+    } else if h.now >= h.enter_at + HAND { h.enter_at = 0 }
+}
+
+/// Tells screen readers what the capsule shows and says.
+fn Hud.speak(mut h: Hud, now: u64) needs { bfazai.sys.Sys } {
+    h.reader.pump()
+    let says: Vec<bfazai.spoken.Say> = h.view.take_says()
+    if !h.reader.on() { return }
+    let there: bool = !h.hidden && !h.capsule.is_empty() && h.view.visible()
+    h.reader.tell(if there { .Some(h.view.spoken(h.buttons, h.box, h.keyed, now)) } else { .None })
+    for s in says { h.reader.say(s) }
+}
+
+/// Whether Esc reaches a question that takes it for a no.
+pub fn Hud.takes_escape(h: Hud) -> bool { h.on && h.keyed && h.view.asks() }
+
+/// The user clicked somewhere. On another window they want their keyboard back.
+pub fn Hud.clicked(mut h: Hud) {
+    if h.over || !h.view.asks() { return }
+    h.aside = true
+    h.queued = true
+}
+
+fn Hud.scroll(mut h: Hud, by: f64) { if h.view.scroll(by) { h.touch() } }
+
+/// What the user asked to copy, once.
+pub fn Hud.take_copied(mut h: Hud) -> Option<str> { std.mem.replace(mut h.copied, .None) }
 
 /// Opens the capsule for a typed request; false when it can't take the keyboard.
 pub fn Hud.compose(mut h: Hud) -> bool {
@@ -325,22 +434,21 @@ fn Hud.pointed(mut h: Hud, mut m: bfazai.wl.Msg) {
         0 => {
             let serial: u32 = m.u32()
             h.over = !h.capsule.is_empty() && m.u32() == h.capsule[0].surface
+            h.view.hovering(h.over, h.now)
+            h.queued = true
             h.x = m.fixed()
             h.y = m.fixed()
             h.hover()
             // The arrow.
             if h.shape != 0 { h.conn.send(h.shape, 1, bfazai.wl.args().u32(serial).u32(1)) }
         },
-        1 => {
-            h.over = false
-            h.pressed = .None
-            h.hover()
-        },
+        1 => h.leave(),
         2 => {
             let _ = m.u32()
             h.x = m.fixed()
             h.y = m.fixed()
             h.hover()
+            if h.picking { h.choose(false, false) }
         },
         3 => {
             let _ = m.u32()
@@ -349,8 +457,26 @@ fn Hud.pointed(mut h: Hud, mut m: bfazai.wl.Msg) {
             let down: bool = m.u32() == 1
             if left && h.over { h.click(down) }
         },
+        4 => {
+            let _ = m.u32()
+            if m.u32() == 0 && h.over { h.scroll(m.fixed() * 3.0) }
+        },
         _ => {},
     }
+}
+
+fn Hud.leave(mut h: Hud) {
+    h.over = false
+    h.pressed = .None
+    h.picking = false
+    h.view.hovering(false, h.now)
+    h.hover()
+    h.queued = true
+}
+
+fn Hud.choose(mut h: Hud, begin: bool, word: bool) {
+    h.view.choose(h.letters, h.x, h.y, begin, word)
+    h.touch()
 }
 
 fn Hud.under(h: Hud) -> Option<bfazai.view.Press> {
@@ -371,6 +497,18 @@ fn Hud.hover(mut h: Hud) {
 fn Hud.click(mut h: Hud, down: bool) {
     let hit: Option<bfazai.view.Press> = h.under()
     if down {
+        if h.aside {
+            h.aside = false
+            h.queued = true
+        }
+        if hit is .None && h.view.on_reply(h.x, h.y) {
+            let twice: bool = h.picked_at != 0 && h.now < h.picked_at + DOUBLE && (h.x - h.picked_x).abs() < 4.0
+            h.picking = !twice
+            h.picked_at = h.now
+            h.picked_x = h.x
+            h.choose(true, twice)
+            return
+        }
         h.pressed = if hit is .Some(.Allow) && !h.view.armed(h.now) { .None } else { hit }
         return
     }
@@ -384,8 +522,18 @@ fn Hud.click(mut h: Hud, down: bool) {
                 h.view.dismiss()
                 h.touch()
             },
+            .More => h.scroll(h.view.page()),
+            .Copy => {
+                h.copied = .Some(h.view.take_copy(h.now))
+                h.touch()
+            },
+            .Expand => {
+                h.view.expand()
+                h.touch()
+            },
         }
     }
+    h.picking = false
     h.pressed = .None
 }
 
@@ -603,8 +751,12 @@ fn Hud.drop_capsule(mut h: Hud) {
     h.capsule.clear()
     h.buttons.clear()
     h.over = false
+    h.picking = false
+    h.view.hovering(false, h.now)
     h.view.hover = .None
     h.focused = false
+    h.keyed = false
+    h.enter_at = 0
     h.held = .None
 }
 
@@ -613,6 +765,7 @@ fn Hud.wait_done(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } { h.round()
 fn Hud.lost(mut h: Hud, why: str) needs { bfazai.sys.Sys } {
     if h.conn.dead == "" { h.conn.dead = why.clone() }
     h.on = false
+    h.reader.close()
     h.shelf.close()
     h.conn.close()
 }
@@ -627,10 +780,33 @@ pub fn Hud.pass_through(mut h: Hud, on: bool) needs { bfazai.sys.Sys, std.sys.Cl
     if on { h.wait_done() } else { h.queued = true }
 }
 
+/// Gives the keyboard back to the window that had it, before keys are typed into that.
+pub fn Hud.free_keys(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if !h.on || !h.focused || h.capsule.is_empty() || h.wants_keys() { return }
+    h.ask_keys()
+    h.wait_done()
+}
+
+fn Hud.wants_keys(h: Hud) -> bool { h.view.entry is .Some(_) || h.view.asks() && !h.aside }
+
+/// All keys while something is being typed or a question waits, none otherwise.
+fn Hud.ask_keys(mut h: Hud) {
+    let on: bool = h.wants_keys()
+    if h.capsule.is_empty() || on == h.focused { return }
+    h.focused = on
+    h.conn.send(h.capsule[0].layer, 4, bfazai.wl.args().u32(if on { 1 } else { 0 }))
+    h.conn.send(h.capsule[0].surface, 6, bfazai.wl.args())
+}
+
 pub fn Hud.news(mut h: Hud, n: bfazai.News, now: u64) {
     if !h.on { return }
     h.view.news(n, now)
-    if n is .Asked(_) { h.pressed = .None }
+    if n is .Asked(_) {
+        h.pressed = .None
+        h.aside = false
+        h.enter_at = 0
+        h.stray_at = 0
+    }
     if n is .Level(_) && h.view.moves() && h.settled && !h.capsule.is_empty() && !h.capsule[0].dirty {
         // Only the dot field shows it, with its next picture.
         if h.frame == 0 { h.frame = std.num.max(now, 1) }
@@ -661,7 +837,9 @@ pub fn Hud.reveal(mut h: Hud, now: u64) {
 // ---- the loop's view ----
 
 pub fn Hud.watch(h: Hud, mut fds: Vec<bfazai.sys.PollFd>) {
-    if h.on { fds.push(bfazai.sys.PollFd { fd: h.conn.fd, events: bfazai.sys.POLLIN, revents: 0 }) }
+    if !h.on { return }
+    fds.push(bfazai.sys.PollFd { fd: h.conn.fd, events: bfazai.sys.POLLIN, revents: 0 })
+    h.reader.watch(mut fds)
 }
 
 pub fn Hud.due(h: Hud) -> u64 {
@@ -670,7 +848,8 @@ pub fn Hud.due(h: Hud) -> u64 {
     let at: u64 = h.view.due()
     let frame: u64 = if h.capsule.is_empty() { 0 } else { h.frame }
     if frame != 0 && (at == 0 || frame < at) { at = frame }
-    if h.held is .Some(_) && h.pace != 0 && h.view.entry is .Some(_) && (at == 0 || h.again < at) { at = h.again }
+    if h.held is .Some(_) && h.repeats() && (at == 0 || h.again < at) { at = h.again }
+    if h.enter_at != 0 && (at == 0 || h.enter_at + HAND < at) { at = h.enter_at + HAND }
     for p in h.panes {
         let t: u64 = if p.note is .Some(n) { n.until } else if p.born == 0 { 0 } else { h.now + FRAME }
         if t != 0 && (at == 0 || t < at) { at = t }
@@ -686,6 +865,7 @@ pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sy
     h.queued = false
     let why: str = try { h.refresh(now)?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" { h.lost(why) }
+    h.speak(now)
     for a in h.clicks { out.push(a) }
     h.clicks.clear()
     out
@@ -698,10 +878,11 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fai
         h.event(mut e)
     }
     h.conn.check()?
-    if h.held is .Some(code) && h.pace != 0 && h.view.entry is .Some(_) && now >= h.again {
+    if h.held is .Some(code) && h.repeats() && now >= h.again {
         h.again = now + h.pace
         h.key(code)
     }
+    h.enter()
     if h.view.tick(now) { h.touch() }
     if h.view.visible() && h.capsule.is_empty() && !h.hidden {
         let scale: i32 = 1
@@ -717,13 +898,7 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfazai.Fai
             h.last = .None
         }
     }
-    let typing: bool = h.view.entry is .Some(_)
-    if !h.capsule.is_empty() && typing != h.focused {
-        // All keys while something is being typed, none otherwise.
-        h.focused = typing
-        h.conn.send(h.capsule[0].layer, 4, bfazai.wl.args().u32(if typing { 1 } else { 0 }))
-        h.conn.send(h.capsule[0].surface, 6, bfazai.wl.args())
-    }
+    h.ask_keys()
     if !h.capsule.is_empty() && h.capsule[0].ready && (h.capsule[0].dirty || h.frame != 0 && now >= h.frame) {
         h.draw_capsule(now)?
         h.capsule[0].dirty = false
@@ -747,7 +922,7 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
     }
     h.view.dot = h.motion.breath(h.view.moves(), now)
     h.view.clock = h.motion.clock(now)
-    if !h.capsule[0].dirty && h.motion.rests(now) && h.settled {
+    if !h.capsule[0].dirty && h.view.moves() && h.motion.rests(now) && h.settled {
         if h.last is .Some(_) {
             let kept: bfazai.paint.Canvas = std.mem.replace(mut h.last, .None) ?? bfazai.paint.canvas(0.0, 0.0, 1.0)
             let at: bfazai.Rect = h.view.redot(mut kept, h.box)
@@ -767,6 +942,7 @@ fn Hud.draw_capsule(mut h: Hud, now: u64) needs { bfazai.sys.Sys } fails { bfaza
     h.buttons = buttons.clone()
     take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, if h.through { .None } else { .Some(box) })
     let part: f64 = h.motion.seen(now)
+    if part >= 1.0 && h.settled { h.view.showed(now) }
     if part >= 1.0 {
         h.shelf.show(mut h.conn, h.shm, h.capsule[0].surface, c, c.whole())?
         h.last = .Some(c)
@@ -850,6 +1026,7 @@ fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: 
 pub fn Hud.close(mut h: Hud) needs { bfazai.sys.Sys } {
     if !h.on { return }
     h.on = false
+    h.reader.close()
     h.shelf.close()
     h.conn.close()
 }

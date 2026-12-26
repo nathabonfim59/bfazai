@@ -112,7 +112,7 @@ fn on_element(t: Tools, a: std.json.Value, n: std.json.Value, tool: str, title: 
     Prepared {
         tool: tool.clone(),
         title: title.clone(),
-        detail: with_detail("$actual on ${node_text(n)} in $where", a),
+        detail: "$actual on ${node_text(n)} in $where",
         target,
         mutates: true,
         work: helper(tool, request, done),
@@ -155,9 +155,9 @@ fn set_text(t: Tools, a: std.json.Value) -> Prepared fails { bfazai.Fail } {
 
 /// Suggests `click_element` when a click lands on a control of the latest snapshot, as long as
 /// nothing has changed since and the same application is in front.
-fn Tools.tip(t: Tools, p: bfazai.Point) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
+fn Tools.tip(t: Tools, p: bfazai.Point) -> str needs { bfazai.sys.Sys, std.sys.Clock } {
     let .Some(n) = control_at(t, p) else { return "" }
-    if bfazai.niri.focused_pid() != t.elements.pid { return "" }
+    if t.windows.focused_pid() != t.elements.pid { return "" }
     // Names come from the screen: quoted and cut, they can't read as part of this.
     let what: str = "role ${bfazai.quote(bfazai.clip(one_line(str_arg(n, "role")), 32))}"
     if str_arg(n, "name") != "" { what.push(", name ${bfazai.quote(bfazai.clip(one_line(str_arg(n, "name")), 48))}") }

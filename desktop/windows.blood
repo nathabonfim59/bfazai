@@ -1,0 +1,102 @@
+/// The windows on the desktop: what one is, and which compositor can tell of them.
+namespace bfazai.windows
+
+pub struct Window {
+    pub id: str
+    pub app: str
+    pub title: str
+    pub pid: i64 = 0
+    pub output: str = ""
+    pub workspace: str = ""
+    pub focused: bool = false
+    pub bounds: Option<bfazai.Rect> = .None
+}
+
+@derive(Copy, Eq)
+pub enum Kind {
+    Niri
+    Sway
+    /// The desk's connection may know the windows, through wlr-foreign-toplevel.
+    Other
+}
+
+/// The compositor of `WAYLAND_DISPLAY`.
+pub struct Session {
+    pub kind: Kind
+    socket: str = ""
+}
+
+pub const NO_WINDOWS: str = "this compositor doesn't let bfazai list or focus windows; use screenshots and the pointer"
+
+/// Chooses by who listens: a compositor started inside another one inherits the outer one's
+/// variables, so its socket has to belong to the process that serves the display. Only when that
+/// process can't be told do the variables decide.
+fn pick(display: i32, niri: (str, i32), sway: Vec<(str, i32)>) -> Session {
+    if niri.0 != "" && (display == 0 || niri.1 == display) { return Session { kind: .Niri, socket: niri.0.clone() } }
+    for s in sway { if s.0 != "" && (display == 0 || s.1 == display) { return Session { kind: .Sway, socket: s.0.clone() } } }
+    Session { kind: .Other }
+}
+
+fn variable(name: str) -> str needs { std.sys.Env } { (std.sys.Env.var(name) ?? "").trim() }
+
+fn heard(path: str) -> (str, i32) needs { bfazai.sys.Sys } { (path.clone(), if path == "" { 0 } else { bfazai.sys.listener_pid(path) }) }
+
+/// Looks at the environment's sockets.
+pub fn find() -> Session needs { bfazai.sys.Sys, std.sys.Env } {
+    let dir: str = variable("XDG_RUNTIME_DIR")
+    let name: str = variable("WAYLAND_DISPLAY")
+    let display: i32 = if name == "" { 0 } else { heard(if name.starts_with("/") { name } else { "$dir/$name" }).1 }
+    let sway: Vec<(str, i32)> = [heard(variable("SWAYSOCK"))]
+    // The name sway gives its socket: a service may have WAYLAND_DISPLAY without SWAYSOCK, or one
+    // left from the last session.
+    if dir != "" && display != 0 { sway.push(heard("$dir/sway-ipc.${bfazai.sys.my_uid()}.$display.sock")) }
+    pick(display, heard(variable("NIRI_SOCKET")), sway)
+}
+
+pub fn Session.windows(s: Session) -> Vec<Window> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    match s.kind {
+        .Niri => bfazai.niri.windows(s.socket)?,
+        .Sway => bfazai.sway.windows(s.socket)?,
+        .Other => fail bfazai.Fail { msg: NO_WINDOWS.clone() },
+    }
+}
+
+/// Asks for a window to be focused; `is_focused` tells when it happened.
+pub fn Session.focus(s: Session, id: str) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    match s.kind {
+        .Niri => bfazai.niri.focus(s.socket, id)?,
+        .Sway => bfazai.sway.focus(s.socket, id)?,
+        .Other => fail bfazai.Fail { msg: NO_WINDOWS.clone() },
+    }
+}
+
+pub fn Session.is_focused(s: Session, id: str) -> bool needs { bfazai.sys.Sys, std.sys.Clock } {
+    match s.kind {
+        .Niri => bfazai.niri.is_focused(s.socket, id),
+        .Sway => s.front() is .Some(w) && w.id == id,
+        .Other => false,
+    }
+}
+
+fn Session.front(s: Session) -> Option<Window> needs { bfazai.sys.Sys, std.sys.Clock } {
+    let all: Vec<Window> = s.windows() catch { bfazai.Fail { .. } => return .None }
+    all.find { w => w.focused }
+}
+
+/// The process of the focused window, 0 when there is none to tell.
+pub fn Session.focused_pid(s: Session) -> i64 needs { bfazai.sys.Sys, std.sys.Clock } {
+    match s.kind {
+        .Niri => bfazai.niri.focused_pid(s.socket),
+        .Sway => if s.front() is .Some(w) { w.pid } else { 0 },
+        .Other => 0,
+    }
+}
+
+/// The output with keyboard focus, or "".
+pub fn Session.focused_output(s: Session) -> str needs { bfazai.sys.Sys, std.sys.Clock } {
+    match s.kind {
+        .Niri => bfazai.niri.focused_output(s.socket),
+        .Sway => bfazai.sway.focused_output(s.socket),
+        .Other => "",
+    }
+}

@@ -9,16 +9,34 @@ const HISTORY: u64 = 500
 const SCHEME_TIME: u64 = 200
 const SPIN: u64 = 100_000_000
 
-/// Another bfazai whose output the window waits for: the doctor's report, an agent's models, or what
-/// the Voice settings asked for.
+const AFTER_WORK: u64 = 1_000_000_000
+const DOUBLE: u64 = 400_000_000
+/// How long a copy button says that it did.
+const COPIED: u64 = 1_500_000_000
+
+/// What a program that the window started was started for.
+@derive(Eq)
+enum Errand {
+    Doctor
+    /// An agent's models.
+    Models(str)
+    /// Starting at login.
+    Startup
+    /// Adding the user to the input group.
+    Group
+    /// `bfazai voice window` with these words.
+    Voice(str)
+}
+
+/// A program whose output the window waits for.
 struct Run {
     child: bfazai.sys.Child
     heard: std.bytes.Bytes
-    /// The agent whose models it lists, "" for the doctor, or `VOICE` and what it was run with.
-    agent: str
+    errand: Errand
+    /// It closed its output and is about to end.
+    quiet: bool = false
 }
 
-const VOICE: str = "voice window "
 /// How long a voice, or a download, may take to end when the window closes.
 const LAST_WORDS: u64 = 1500
 
@@ -61,6 +79,18 @@ struct Window {
     letters: bfazai.paint.Type
     jobs: Vec<bfazai.pages.Job> = []
     runs: Vec<Run> = []
+    feed: bfazai.feed.Feed
+    clip: bfazai.clip.Clip
+    reader: bfazai.atspi.Reader
+    /// The keyboard is here.
+    front: bool = false
+    /// When the words were last pressed, and where.
+    pressed_at: u64 = 0
+    pressed: bfazai.Point = bfazai.Point { x: 0.0, y: 0.0 }
+    /// When a copy button looks as before again, 0 for not.
+    copied_until: u64 = 0
+    /// When bfazai last worked: input it sent may still arrive.
+    worked_at: u64 = 0
 }
 
 fn Window.bind(mut w: Window, name: u32, iface: str, version: u32) -> u32 {
@@ -140,7 +170,7 @@ fn Window.event(mut w: Window, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sy
         }
         return
     }
-    if m.obj == w.pointer { w.pointed(mut m) }
+    if m.obj == w.pointer { w.pointed(mut m, now) }
     if m.obj == w.keyboard { w.typed(mut m, now) }
 }
 
@@ -167,7 +197,7 @@ fn Window.moved(mut w: Window, at: Option<bfazai.Point>) {
     for r in w.pages.point(at) { w.spots.push(r) }
 }
 
-fn Window.pointed(mut w: Window, mut m: bfazai.wl.Msg) {
+fn Window.pointed(mut w: Window, mut m: bfazai.wl.Msg, now: u64) {
     match m.op {
         0 => {
             let serial: u32 = m.u32()
@@ -178,13 +208,17 @@ fn Window.pointed(mut w: Window, mut m: bfazai.wl.Msg) {
         1 => w.moved(.None),
         2 => {
             let _ = m.u32()
-            w.moved(.Some(bfazai.Point { x: m.fixed(), y: m.fixed() }))
+            let at: bfazai.Point = bfazai.Point { x: m.fixed(), y: m.fixed() }
+            w.moved(.Some(at))
+            if w.pages.drag(w.letters, at) { w.dirty = true }
         },
         3 => {
             let _ = m.u32()
             let _ = m.u32()
             let left: bool = m.u32() == bfazai.desk.LEFT
-            if left && m.u32() == 1 && w.at is .Some(at) { w.do(w.pages.click(at)) }
+            let down: bool = m.u32() == 1
+            if left && !down { w.pages.drop() }
+            if left && down && w.at is .Some(at) { w.click(at, now) }
         },
         4 => {
             let _ = m.u32()
@@ -197,13 +231,33 @@ fn Window.pointed(mut w: Window, mut m: bfazai.wl.Msg) {
     }
 }
 
+fn Window.click(mut w: Window, at: bfazai.Point, now: u64) {
+    if !w.pages.on_words(at) {
+        w.do(w.pages.click(at))
+        return
+    }
+    let twice: bool = w.pressed_at != 0 && now < w.pressed_at + DOUBLE && (at.x - w.pressed.x).abs() < 4.0 && (at.y - w.pressed.y).abs() < 4.0
+    w.pressed_at = now
+    w.pressed = at
+    w.pages.grab(w.letters, at, twice)
+    w.dirty = true
+}
+
 fn Window.typed(mut w: Window, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sys.Sys } {
     match m.op {
         0 => {
             let _ = m.u32()
             w.keys.read(w.conn.take_fd(), m.u32())
         },
-        2 => w.held = .None,
+        // The user is back; the system's own settings may have changed it meanwhile.
+        1 => {
+            w.front = true
+            if w.pages.tab == 1 && w.pages.startup is .Some(_) { w.jobs.push(.List) }
+        },
+        2 => {
+            w.held = .None
+            w.front = false
+        },
         3 => {
             let _ = m.u32()
             let _ = m.u32()
@@ -265,6 +319,7 @@ fn Window.draw(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } fails { bf
     let c: bfazai.paint.Canvas = part ?? bfazai.paint.canvas(0.0, 0.0, 1.0)
     let changed: bfazai.paint.Area = bfazai.paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 }
     if w.dirty {
+        w.pages.date(now)
         w.pages.light = w.scheme.light
         c = w.pages.draw(w.w, w.h, s.to_f64(), mut w.letters, now)
         changed = c.whole()
@@ -318,26 +373,44 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             w.pages.report = []
             w.pages.checking = true
             w.spin_at = 1
-            w.start(exe, "")
+            w.pages.group_note = ""
+            w.group()
+            w.start([exe.clone(), "doctor"], .Doctor)
         },
-        .List => {},
+        .List => if !w.pages.starting && !w.runs.any({ r => r.errand == .Startup }) { w.start([exe.clone(), "autostart"], .Startup) },
+        .Startup(on) => w.start([exe.clone(), "autostart", if on { "on" } else { "off" }], .Startup),
+        .Copy(s) => {
+            w.clip.put(s)
+            w.copied_until = std.sys.Clock.now() + COPIED
+        },
+        .New => {
+            w.pages.note = try { let _ = bfazai.ipc.call("ctl.new", "null", 2000)?; "" } catch { bfazai.Fail { msg } => msg }
+            w.pages.bad = w.pages.note != ""
+            w.feed.hurry()
+        },
+        .Group => {
+            let argv: Vec<str> = bfazai.inputgroup.command()
+            // What the agent pressed may arrive a moment after it stopped.
+            if argv.is_empty() || w.pages.busy || std.sys.Clock.now() < w.worked_at + AFTER_WORK { w.pages.adding = false } else { w.start(argv, .Group) }
+        },
         .Voice(a) => match a {
             .Cancel => w.end_voice("download"),
             .Quiet => w.end_voice("try"),
-            _ => w.start(exe, "$VOICE${a.words()}"),
+            _ => w.voice(exe, a.words()),
         },
     }
     let engine: str = w.pages.unheard()
-    let look: str = "${VOICE}list $engine"
-    if w.pages.tab == 1 && engine != "" && !w.runs.any({ r => r.agent == look }) { w.start(exe, look) }
+    let look: Errand = .Voice("list $engine")
+    if w.pages.tab == 1 && engine != "" && !w.runs.any({ r => r.errand == look }) { w.voice(exe, "list $engine") }
     let agent: str = w.pages.unlisted()
-    if w.pages.tab == 1 && agent != "" && !w.runs.any({ r => r.agent == agent }) { w.start(exe, agent) }
+    let models: Errand = .Models(agent.clone())
+    if w.pages.tab == 1 && agent != "" && !w.runs.any({ r => r.errand == models }) { w.start([exe.clone(), "models", agent], models) }
 }
 
 /// Asks a voice run to end by closing what it reads from.
 fn Window.end_voice(mut w: Window, what: str) needs { bfazai.sys.Sys } {
     for r in mut w.runs {
-        if !r.agent.starts_with("$VOICE$what") { continue }
+        if !(r.errand is .Voice(s) && s.starts_with(what)) { continue }
         bfazai.sys.close(r.child.stdin)
         r.child.stdin = -1
     }
@@ -348,66 +421,121 @@ fn Window.leave(mut w: Window) needs { bfazai.sys.Sys, std.sys.Clock } {
     w.end_voice("")
     let end: u64 = std.sys.Clock.now() + LAST_WORDS * bfazai.MS
     for r in w.runs {
-        while r.agent.starts_with(VOICE) && std.sys.Clock.now() < end && r.child.try_wait() == .Running { std.sys.Clock.sleep(std.time.millis(10)) }
+        while r.errand is .Voice(_) && std.sys.Clock.now() < end && r.child.try_wait() == .Running { std.sys.Clock.sleep(std.time.millis(10)) }
         let _ = r.child.kill_group()
     }
 }
 
-fn Window.start(mut w: Window, exe: str, agent: str) needs { bfazai.sys.Sys, std.sys.Host } {
+fn Window.voice(mut w: Window, exe: str, words: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let argv: Vec<str> = [exe.clone(), "voice", "window"]
+    for s in words.split(" ") { argv.push(s.clone()) }
+    w.start(argv, .Voice(words.clone()))
+}
+
+/// Looks up where the user stands with the input group.
+fn Window.group(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } {
+    w.pages.group = bfazai.inputgroup.standing()
+    w.pages.group_command = std.text.join(bfazai.inputgroup.command(), " ")
+}
+
+fn Window.start(mut w: Window, argv: Vec<str>, errand: Errand) needs { bfazai.sys.Sys, std.sys.Host } {
     let env: Vec<str> = []
-    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
-    let voice: bool = agent.starts_with(VOICE)
-    let argv: Vec<str> = if agent == "" { [exe.clone(), "doctor"] } else if voice { "$exe\n${agent.replace(" ", "\n")}".split("\n") } else { [exe.clone(), "models", agent.clone()] }
-    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/", stdin: voice }) catch {
+    if errand == .Group { env = ["PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"] } else { for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") } }
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: argv.clone(), env, cwd: "/", stdin: errand is .Voice(_) }) catch {
         e => {
-            w.heard(agent, "${if voice { "! can't" } else { "Can't" }} run bfazai: ${e.text()}")
+            w.heard(errand, "${if errand is .Voice(_) { "! can't" } else { "Can't" }} run bfazai: ${e.text()}", -1)
             return
         }
     }
-    w.runs.push(Run { child, heard: std.bytes.Bytes.new(), agent: agent.clone() })
+    w.runs.push(Run { child, heard: std.bytes.Bytes.new(), errand: errand.clone() })
 }
 
-fn Window.heard(mut w: Window, agent: str, said: str) {
+fn Window.heard(mut w: Window, errand: Errand, said: str, code: i32) needs { bfazai.sys.Sys, std.sys.Host } {
     w.dirty = true
-    if agent == "" {
-        w.pages.checking = false
-        w.spin_at = 0
-        w.pages.report = said.lines()
-        return
+    match errand {
+        .Doctor => {
+            w.pages.checking = false
+            w.spin_at = 0
+            w.pages.report = said.lines()
+        },
+        .Models(agent) => if w.pages.unlisted() == agent {
+            w.pages.models_of = agent.clone()
+            // The reason for having none goes to its stderr, and Setup shows it.
+            w.pages.models = said.lines().filter { l => l != "" && !l.contains(" ") }
+        },
+        .Startup => {
+            // The state comes first, then why a change failed.
+            let all: Vec<str> = said.trim().lines()
+            w.pages.starting = false
+            w.pages.startup = if all.is_empty() { .None } else { bfazai.autostart.read(all[0]) }
+            w.pages.startup_bad = if w.pages.startup is .None { if said.trim() == "" { "no answer" } else { said.trim() } } else { std.text.join(all.slice(1, all.len()), " ") }
+        },
+        .Group => {
+            w.pages.adding = false
+            w.pages.group_note = bfazai.inputgroup.problem(code)
+            w.group()
+        },
+        .Voice(words) => {
+            w.pages.voiced(words, said)
+            // What it changed may have to be looked at again.
+            w.jobs.push(.List)
+        },
     }
-    if agent.starts_with(VOICE) {
-        w.pages.voiced(agent[VOICE.len()..agent.len()], said)
-        // What it changed may have to be looked at again.
-        w.jobs.push(.List)
-        return
-    }
-    if w.pages.unlisted() != agent { return }
-    w.pages.models_of = agent.clone()
-    // The reason for having none goes to its stderr, and Setup shows it.
-    w.pages.models = said.lines().filter { l => l != "" && !l.contains(" ") }
 }
 
 /// Collects what the runs say until they end.
-fn Window.listen(mut w: Window) needs { bfazai.sys.Sys } {
+fn Window.listen(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } {
     let i: u64 = 0
     while i < w.runs.len() {
         if bfazai.sys.read_some(w.runs[i].child.stdout, mut w.runs[i].heard, 65536) != .Closed {
-            if w.runs[i].agent == "${VOICE}download" && w.pages.progress(std.text.from_utf8_lossy(w.runs[i].heard.view_of())) { w.dirty = true }
+            if w.runs[i].errand == .Voice("download") && w.pages.progress(std.text.from_utf8_lossy(w.runs[i].heard.view_of())) { w.dirty = true }
             i += 1
             continue
         }
-        let _ = w.runs[i].child.try_wait()
+        let end: bfazai.sys.Exit = w.runs[i].child.try_wait()
+        w.runs[i].quiet = true
+        if end == .Running {
+            i += 1
+            continue
+        }
         let _ = w.runs[i].child.kill_group()
         w.runs[i].child.close_pipes()
-        let _ = w.runs[i].child.try_wait()
-        let agent: str = w.runs[i].agent.clone()
+        let errand: Errand = w.runs[i].errand.clone()
         let said: str = std.text.from_utf8_lossy(w.runs[i].heard.view_of())
         let _ = w.runs.remove(i) catch { _ => return }
-        w.heard(agent, said)
+        w.heard(errand, said, if end is .Code(n) { n } else { -1 })
     }
 }
 
-pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+fn Window.fresh(mut w: Window, n: bfazai.feed.Fresh) needs { bfazai.sys.Sys, std.sys.Host } {
+    w.dirty = true
+    match n {
+        .Talk { old, busy } => w.pages.live(old, busy),
+        .Gone => {
+            w.pages.up = false
+            w.pages.busy = false
+        },
+        .History => w.read_history(),
+        // A setting that changed elsewhere, as with ctl yolo. What is being typed stays.
+        .Settings => w.pages.settings = bfazai.config.current() catch { bfazai.Fail { .. } => return },
+    }
+}
+
+fn Window.read_history(mut w: Window) needs { std.sys.Host } {
+    let (news, names) = w.feed.history(HISTORY)
+    w.pages.saved(news, names)
+}
+
+/// Opens the window on a page: "conversations", "settings", "setup" or "" for the first.
+pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let tab: u64 = match page {
+        "" => 0,
+        "window" => 0,
+        "conversations" => 0,
+        "settings" => 1,
+        "setup" => 2,
+        _ => fail bfazai.Fail { msg: "there is no page ${bfazai.quote(page)}; the pages are conversations, settings and setup" },
+    }
     bfazai.sys.ignore_sigpipe()
     let exe: str = std.sys.Process.self_path() catch { _ => fail bfazai.Fail { msg: "can't find my own program file" } }
     let faces: Vec<bfazai.font.Font> = bfazai.font.load()
@@ -415,7 +543,7 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let w: Window = Window {
         conn: bfazai.wl.dial()?, outputs: Map.new(), scheme: bfazai.scheme.open(),
         keys: bfazai.typing.keyboard((std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_CTYPE") ?? std.sys.Env.var("LANG") ?? "").starts_with("pt")),
-        letters: bfazai.paint.typeface(move faces),
+        letters: bfazai.paint.typeface(move faces), feed: bfazai.feed.open(bfazai.ipc.socket_path()), clip: bfazai.clip.none(), reader: bfazai.atspi.open(),
     }
     w.registry = w.conn.new_id()
     w.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(w.registry))
@@ -423,19 +551,23 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     w.round()?
     if w.compositor == 0 || w.shm == 0 || w.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
     w.pages.settings = bfazai.config.current()?
-    w.pages.olds = bfazai.config.history(HISTORY)
-    w.pages.current = try {
-        let s: std.json.Value = bfazai.ipc.call("ctl.status", "null", 1000)?
-        if s.get_view("conversation") is .Some(c) { c.as_str() ?? "" } else { "" }
-    } catch { bfazai.Fail { .. } => "" }
+    w.read_history()
+    w.pages.sway = bfazai.windows.find().kind == .Sway
+    w.do(w.pages.go(tab))
     w.show()
     let patience: u64 = std.sys.Clock.now() + SCHEME_TIME * bfazai.MS
     while w.open {
         w.conn.flush()?
         let fds: Vec<bfazai.sys.PollFd> = [bfazai.sys.PollFd { fd: w.conn.fd, events: bfazai.sys.POLLIN, revents: 0 }]
-        for r in w.runs { fds.push(bfazai.sys.PollFd { fd: r.child.stdout, events: bfazai.sys.POLLIN, revents: 0 }) }
+        for r in w.runs { fds.push(bfazai.sys.PollFd { fd: if r.quiet { -1 } else { r.child.stdout }, events: bfazai.sys.POLLIN, revents: 0 }) }
         w.scheme.watch(mut fds)
+        w.feed.watch(mut fds)
+        w.reader.watch(mut fds)
         let rest: i32 = if !w.spots.is_empty() || !w.jobs.is_empty() { 0 } else if w.held is .Some(_) { 40 } else if w.spin_at != 0 { 100 } else { 60000 }
+        if w.runs.any({ r => r.quiet }) { rest = std.num.min(rest, 20) }
+        for at in [w.feed.due(), w.copied_until, w.clip.due] {
+            if at != 0 { rest = std.num.min(rest, std.num.min((at - std.num.min(at, std.sys.Clock.now())) / bfazai.MS + 1, 60000).to_i32()) }
+        }
         if w.shown is .None && !w.scheme.known { rest = std.num.min(rest, 20) }
         let _ = bfazai.sys.wait(mut fds, rest)
         let now: u64 = std.sys.Clock.now()
@@ -451,6 +583,20 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
             w.press(code, true)
         }
         for j in std.mem.take(mut w.jobs) { w.carry_out(j, exe) }
+        for n in w.feed.pump(now) { w.fresh(n) }
+        if w.pages.busy { w.worked_at = now }
+        if w.clip.pump(now) {}
+        let no: str = w.clip.take_problem()
+        if no != "" {
+            w.pages.note = no
+            w.pages.bad = true
+            w.dirty = true
+        }
+        if w.copied_until != 0 && now >= w.copied_until {
+            w.copied_until = 0
+            w.pages.copied = .None
+            w.dirty = true
+        }
         w.listen()
         if w.spin_at != 0 && now >= w.spin_at {
             w.spin_at = now + SPIN
@@ -460,8 +606,12 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
         // A light desktop would see a dark flash.
         let sure: bool = w.shown is .Some(_) || w.scheme.known || now >= patience
         if w.ready && sure && (w.dirty || w.shown is .None || !w.spots.is_empty()) { w.draw()? }
+        w.reader.pump()
+        if w.reader.on() && w.shown is .Some(_) { w.reader.tell(.Some(w.pages.spoken(w.front))) }
     }
     w.leave()
+    w.reader.close()
+    w.feed.close()
     w.shelf.close()
     w.conn.close()
 }

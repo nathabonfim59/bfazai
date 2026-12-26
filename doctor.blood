@@ -89,14 +89,17 @@ fn takeover(needed: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
 }
 
 fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
-    let d: bfazai.desk.Desk = bfazai.desk.closed(bfazai.niri.available())
+    let session: bfazai.windows.Session = bfazai.windows.find()
+    let d: bfazai.desk.Desk = bfazai.desk.closed(session.kind == .Niri)
+    d.wants_windows = session.kind == .Other
     let why: str = try { d.ready()?; "" } catch { bfazai.Fail { msg } => msg }
     let o: bfazai.desk.Offers = d.offers()
+    let windows: bool = session.kind != .Other || d.knows_windows()
     d.close()
     [
         Check { name: "Screenshots", ok: "The compositor lets bfazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "This compositor doesn't let bfazai take screenshots" }, fix: "Use a compositor with wlr-screencopy, such as niri or sway." },
         Check { name: "Input", ok: "The compositor lets bfazai click and type", problem: if why != "" { why.clone() } else if o.input { "" } else { "This compositor doesn't let bfazai send input" }, fix: "Use a compositor with virtual pointer and keyboard, such as niri or sway." },
-        Check { name: "Windows", ok: "niri lists and focuses windows", problem: if bfazai.niri.available() { "" } else { "Window titles and focus need niri" }, fix: "Optional: without it the agent finds windows by looking at the screen.", required: false },
+        Check { name: "Windows", ok: "The compositor lists and focuses windows", problem: if windows { "" } else { "This compositor doesn't let bfazai list and focus windows" }, fix: "Optional: without it the agent finds windows by looking at the screen.", required: false },
     ]
 }
 
@@ -104,6 +107,36 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
 fn speech(settings: bfazai.config.Settings) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let on: bool = bfazai.speech.on(settings)
     Check { name: "Speaking aloud", ok: if on { "bfazai can read aloud, on this computer alone" } else { "Off; Settings turns it on" }, problem: bfazai.speech.problem(settings), fix: "Open Settings and look under Voice, or run bfazai voice list.", required: false }
+}
+
+fn accessibility() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    let c: Check = Check { name: "Accessibility", ok: "Apps tell bfazai the names of their buttons", required: false }
+    c.fix = "Optional: install at-spi2-core. Without it the agent works from the picture of the screen alone."
+    c.problem = try {
+        let s: bfazai.bus.Conn = bfazai.bus.session()?
+        let why: str = try { let _ = s.call("org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", [], 3000)?; "" } catch { bfazai.bus.Trouble { .. } => "The accessibility bus doesn't answer" }
+        s.close()
+        why
+    } catch { bfazai.Fail { .. } => "There is no session bus" }
+    c
+}
+
+/// Asks the running bfazai about its extension. All of it is optional.
+fn extension() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+    try { extension_said(bfazai.ipc.call("browser.status", "null", 1500)?) } catch {
+        bfazai.Fail { msg } => Check {
+            name: "Browser", required: false,
+            problem: if msg == bfazai.ipc.NOT_RUNNING { "bfazai isn't running, so nobody knows whether the extension is connected" } else { "bfazai didn't say whether the extension is connected" },
+            fix: "Optional: start bfazai, then check again.",
+        },
+    }
+}
+
+fn extension_said(answer: std.json.Value) -> Check {
+    let c: Check = Check { name: "Browser", ok: "The browser extension is connected", required: false, fix: "Optional: run bfazai browser install and turn the extension on. Without it bfazai uses web pages like any other window." }
+    let said: Option<str> = if answer.get_view("status") is .Some(s) { s.as_str() } else { .None }
+    c.problem = said ?? "bfazai didn't say whether the extension is connected"
+    c
 }
 
 /// Prints the report; answers how many required things fail.
@@ -117,6 +150,8 @@ pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, 
     ]
     for c in desktop() { all.push(c.clone()) }
     all.push(speech(settings))
+    all.push(accessibility())
+    all.push(extension())
     let failed: u64 = all.filter { c => c.required && c.problem != "" }.len()
     std.sys.Stdio.write_out(report(all, failed))?
     failed

@@ -1,0 +1,159 @@
+/// sway's IPC socket: the i3 protocol, one framed JSON request and reply per connection.
+namespace bfazai.sway
+
+const MAGIC: str = "i3-ipc"
+const HEAD: u64 = 14
+const COMMAND: u32 = 0
+const TREE_REQUEST: u32 = 4
+const MAX_REPLY: u64 = 33554432
+const SCRATCHPAD: str = "__i3_scratch"
+const UNAVAILABLE: str = "sway: IPC unavailable (SWAYSOCK unset or unreachable)"
+
+fn call(path: str, kind: u32, payload: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let fd: i32 = bfazai.sys.unix_connect(path) catch { e => fail bfazai.Fail { msg: "$UNAVAILABLE: ${e.text()}" } }
+    defer bfazai.sys.close(fd)
+    // The header is the magic, the payload's length and the kind.
+    let request: std.bytes.Bytes = std.bytes.Bytes.new()
+    request.push_str(MAGIC)
+    request.push_u32_le(payload.len().to_u32())
+    request.push_u32_le(kind)
+    request.push_str(payload)
+    if bfazai.sys.write_some(fd, request.view_of()) is .None { fail bfazai.Fail { msg: UNAVAILABLE.clone() } }
+    let until: u64 = std.sys.Clock.now() + 2000 * bfazai.MS
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let size: u64 = HEAD
+    let open: bool = true
+    while open && b.len() < size {
+        let now: u64 = std.sys.Clock.now()
+        if now >= until { fail bfazai.Fail { msg: "sway: no answer in time" } }
+        if bfazai.sys.wait_one(fd, bfazai.sys.POLLIN, ((until - now) / bfazai.MS + 1).to_i32()) {
+            if bfazai.sys.read_some(fd, mut b, 65536) == .Closed { open = false }
+        }
+        if size == HEAD && b.len() >= HEAD {
+            let head: [u8] = b.view_of()
+            size += std.bytes.load_u32_le(head, 6).to_u64()
+            if !std.text.from_utf8_lossy(b.view_range(0, 6)).starts_with(MAGIC) || std.bytes.load_u32_le(head, 10) != kind || size > MAX_REPLY { fail bfazai.Fail { msg: "sway: the reply isn't one of sway's" } }
+        }
+    }
+    if b.len() < size { fail bfazai.Fail { msg: "sway: the reply ended early" } }
+    std.json.Value.parse_bytes(b.view_range(HEAD, size)) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "sway: unreadable reply" } }
+}
+
+fn tree(path: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let root: std.json.Value = call(path, TREE_REQUEST, "")?
+    if bfazai.niri.text_at(root, "type") != "root" { fail bfazai.Fail { msg: "sway: the reply isn't a window tree" } }
+    root
+}
+
+/// Every window with its workspace and output. Bounds is the application's part of the window,
+/// without sway's borders and title, and is missing while the window can't be seen: on a hidden
+/// workspace, behind another tab or in the scratchpad.
+pub fn windows(path: str) -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } { describe(tree(path)?) }
+
+fn children(n: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    for key in ["nodes", "floating_nodes"] {
+        let .Some(l) = n.get_view(key) else { continue }
+        for i in 0..l.len() { if l.at_view(i) is .Some(c) { out.push(c.to_owned()) } }
+    }
+    out
+}
+
+fn is_window(n: std.json.Value) -> bool { n.get_view("pid") is .Some(p) && p.as_i64() is .Some(_) }
+
+fn describe(root: std.json.Value) -> Vec<bfazai.windows.Window> {
+    let front: Option<u64> = front_window(root)
+    let out: Vec<bfazai.windows.Window> = []
+    walk(root, "", "", front, mut out)
+    out
+}
+
+fn walk(n: std.json.Value, output: str, workspace: str, front: Option<u64>, mut out: Vec<bfazai.windows.Window>) {
+    let name: str = bfazai.niri.text_at(n, "name")
+    let on: str = output.clone()
+    let space: str = workspace.clone()
+    match bfazai.niri.text_at(n, "type") {
+        "output" => on = name.clone(),
+        "workspace" => {
+            space = name.clone()
+            if name == SCRATCHPAD {
+                // On no monitor.
+                space = "scratchpad"
+                on = ""
+            }
+        },
+        _ => {},
+    }
+    if is_window(n) {
+        let id: Option<u64> = bfazai.niri.id_at(n, "id")
+        let app: str = bfazai.niri.text_at(n, "app_id")
+        // An X11 window has a class instead.
+        if app == "" && n.get_view("window_properties") is .Some(x) { app = bfazai.niri.text_at(x, "class") }
+        out.push(bfazai.windows.Window {
+            id: "sway:${id ?? 0}",
+            app,
+            title: name,
+            pid: if n.get_view("pid") is .Some(p) { p.as_i64() ?? 0 } else { 0 },
+            output: on,
+            workspace: space,
+            focused: id is .Some(_) && id == front,
+            bounds: if bfazai.niri.flag_at(n, "visible") { place(n) } else { .None },
+        })
+        return
+    }
+    for c in children(n) { walk(c, on, space, front, mut out) }
+}
+
+fn place(n: std.json.Value) -> Option<bfazai.Rect> {
+    let .Some(r) = n.get_view("rect") else { return .None }
+    let .Some(w) = n.get_view("window_rect") else { return .None }
+    .Some(bfazai.Rect { x: bfazai.niri.num_at(r, "x") + bfazai.niri.num_at(w, "x"), y: bfazai.niri.num_at(r, "y") + bfazai.niri.num_at(w, "y"), w: bfazai.niri.num_at(w, "width"), h: bfazai.niri.num_at(w, "height") })
+}
+
+fn marked(n: std.json.Value) -> Option<std.json.Value> {
+    if bfazai.niri.flag_at(n, "focused") { return .Some(n.clone()) }
+    for c in children(n) { if marked(c) is .Some(f) { return .Some(f) } }
+    .None
+}
+
+/// The window the keyboard belongs to. While a layer surface has the keyboard, bfazai's own capsule
+/// for one, sway marks nothing as focused; the window that had it, and gets it back, is then found
+/// by following the focus order from the root, as niri reports it.
+fn front_window(root: std.json.Value) -> Option<u64> {
+    let found: Option<std.json.Value> = marked(root)
+    if found is .None {
+        let at: Option<std.json.Value> = .Some(root.clone())
+        while at is .Some(n) {
+            if is_window(n) { return bfazai.niri.id_at(n, "id") }
+            at = last_focused(n)
+        }
+    }
+    // An empty workspace, or a group of windows as a whole, is no window.
+    if found is .Some(n) && is_window(n) { bfazai.niri.id_at(n, "id") } else { .None }
+}
+
+/// The child that has, or last had, the focus.
+fn last_focused(n: std.json.Value) -> Option<std.json.Value> {
+    let .Some(order) = n.get_view("focus") else { return .None }
+    let .Some(first) = order.at_view(0) else { return .None }
+    let id: Option<u64> = first.as_u64()
+    children(n).find { c => id is .Some(_) && bfazai.niri.id_at(c, "id") == id }
+}
+
+fn front_output(root: std.json.Value) -> str {
+    if last_focused(root) is .Some(o) && bfazai.niri.text_at(o, "type") == "output" { bfazai.niri.text_at(o, "name") } else { "" }
+}
+
+/// The output with keyboard focus, or "".
+pub fn focused_output(path: str) -> str needs { bfazai.sys.Sys, std.sys.Clock } { if (try tree(path)) is .Ok(t) { front_output(t) } else { "" } }
+
+pub fn focus(path: str, id: str) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let bad: str = "sway: not a sway window id: ${bfazai.quote(id)}"
+    if !id.starts_with("sway:") { fail bfazai.Fail { msg: bad } }
+    let n: u64 = std.num.parse_u64(id[5..id.len()]) catch { _ => fail bfazai.Fail { msg: bad } }
+    let r: std.json.Value = call(path, COMMAND, "[con_id=$n] focus")?
+    if r.len() == 0 { fail bfazai.Fail { msg: "sway: no answer about focusing $id" } }
+    for i in 0..r.len() {
+        if r.at_view(i) is .Some(one) && !bfazai.niri.flag_at(one, "success") { fail bfazai.Fail { msg: "sway: focus $id: ${bfazai.niri.text_at(one, "error")}" } }
+    }
+}

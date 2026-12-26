@@ -1,0 +1,23 @@
+namespace bfazai.windows
+
+fn found(display: i32, niri: (str, i32), sway: Vec<(str, i32)>) -> str {
+    let s: Session = pick(display, niri, sway)
+    "${match s.kind { .Niri => "niri", .Sway => "sway", .Other => "other" }} ${s.socket}"
+}
+
+// A compositor started inside another one inherits the outer one's variables, so the socket has to
+// belong to the process that serves the display.
+test "the compositor is the one that serves the display" {
+    assert found(7, ("n", 7), []) == "niri n"
+    assert found(8, ("", 0), [("s", 8)]) == "sway s"
+    assert found(8, ("n", 7), [("s", 8)]) == "sway s"
+    assert found(7, ("n", 7), [("s", 8)]) == "niri n"
+    assert found(9, ("n", 7), [("s", 8)]) == "other "
+    // Without SWAYSOCK, or with one of the last session, the name sway gives its socket counts.
+    assert found(8, ("", 0), [("", 0), ("by name", 8)]) == "sway by name"
+    assert found(8, ("", 0), [("gone", 0), ("by name", 8)]) == "sway by name"
+    // When nobody can say who serves the display, the variables decide.
+    assert found(0, ("n", 7), []) == "niri n"
+    assert found(0, ("", 0), [("s", 8)]) == "sway s"
+    assert found(0, ("", 0), [("", 0)]) == "other "
+}

@@ -38,13 +38,13 @@ pub struct Panel {
 }
 
 /// The settings of the group, by the number `Do` knows them by.
-const SPEAK_STEPS: u64 = 9
-const SPEAK_REPLIES: u64 = 10
-const ENGINE: u64 = 11
-const VOICE_EN: u64 = 12
-const VOICE_PT: u64 = 13
-const SPEED: u64 = 14
-const VOLUME: u64 = 15
+const SPEAK_STEPS: u64 = 11
+const SPEAK_REPLIES: u64 = 12
+const ENGINE: u64 = 13
+const VOICE_EN: u64 = 14
+const VOICE_PT: u64 = 15
+const SPEED: u64 = 16
+const VOLUME: u64 = 17
 const ENGINES: [str; 2] = ["local", "system"]
 const LANGS: [str; 2] = ["en", "pt"]
 const SPEEDS: [u64; 4] = [75, 100, 125, 150]
@@ -92,20 +92,20 @@ fn Pages.voice_field(p: Pages, k: u64) -> Field {
 }
 
 fn Pages.set_voice(mut p: Pages, field: u64, at: u64) {
-    match field {
-        9 => p.settings.speak_steps = at == 0,
-        10 => p.settings.speak_replies = at == 0,
-        11 => if at < 2 && p.settings.speak_engine != ENGINES[at] {
+    match field - SPEAK_STEPS {
+        0 => p.settings.speak_steps = at == 0,
+        1 => p.settings.speak_replies = at == 0,
+        2 => if at < 2 && p.settings.speak_engine != ENGINES[at] {
             p.settings.speak_engine = ENGINES[at].clone()
             // No two engines name their voices alike.
             p.settings.speak_voice_en = ""
             p.settings.speak_voice_pt = ""
             p.voice.trial_error = ""
         },
-        12 => p.settings.speak_voice_en = p.voice_id(0, at),
-        13 => p.settings.speak_voice_pt = p.voice_id(1, at),
-        14 => if at < 4 { p.settings.speak_speed = SPEEDS[at] },
-        15 => if at < 4 { p.settings.speak_volume = VOLUMES[at] },
+        3 => p.settings.speak_voice_en = p.voice_id(0, at),
+        4 => p.settings.speak_voice_pt = p.voice_id(1, at),
+        5 => if at < 4 { p.settings.speak_speed = SPEEDS[at] },
+        6 => if at < 4 { p.settings.speak_volume = VOLUMES[at] },
         _ => {},
     }
 }
@@ -164,6 +164,19 @@ pub fn Voicing.words(a: Voicing) -> str {
         .Remove => "remove",
         .Try(k) => "try ${LANGS[k]}",
         _ => "",
+    }
+}
+
+/// What a screen reader calls a button of the group.
+fn Pages.voice_name(p: Pages, a: Voicing) -> str {
+    match a {
+        .Look => "Look for the voice again",
+        .UseSystem => "Use the system voice",
+        .Download => "Download the voice model",
+        .Cancel => "Cancel the download",
+        .Remove => "Remove the voice model",
+        .Try(k) => "${p.test_name(k)}: ${if k == 0 { "English" } else { "Portuguese" }} voice",
+        .Quiet => "Stop the voice",
     }
 }
 
@@ -315,6 +328,8 @@ fn Pages.push(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, s: str, what
         .Voice(.Try(k)) => VOICE_BUTTONS + 10 + k,
         .Voice(.Look) => VOICE_BUTTONS,
         .Voice(.UseSystem) => VOICE_BUTTONS + 1,
+        .Group => FIELDS,
+        .Binds => FIELDS + 1,
         _ => VOICE_BUTTONS + 2,
     }
     p.reach(mut b, r, bfazai.theme.BUTTON_R, what, group, true)

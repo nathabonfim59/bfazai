@@ -178,6 +178,8 @@ pub struct Brain {
     /// The question about plugins.json.
     outside: Option<(u64, bfazai.plugin.Outside)> = .None
     next_outside: u64 = 0
+    /// What the user copies from the capsule.
+    clip: bfazai.clip.Clip
 }
 
 pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bfazai.hud.Hud) -> Brain needs { bfazai.sys.Sys, std.sys.Host } {
@@ -193,6 +195,7 @@ pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bf
         turn: Turn {},
         plugins: bfazai.plugin.plugins(bfazai.plugin.Setup { dir: "", home: "", argv: [], program: "", env: [] }),
         aloud: bfazai.speech.aloud(settings),
+        clip: bfazai.clip.none(),
     }
     b.tools.overlay = settings.show_overlay
     b
@@ -335,8 +338,12 @@ fn stop_acting(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// The user did something with their own hands.
 fn touched(mut b: Brain, t: bfazai.takeover.Touch) needs { bfazai.sys.Sys, std.sys.Host } {
+    let now: u64 = std.sys.Clock.now()
+    if t == .Key { b.hud.by_hand(now) }
+    if t == .Click { b.hud.clicked() }
     if t == .Escape {
-        b.cancel()
+        // The question on the capsule takes it for a no, which stops the step and not the task.
+        if !b.hud.takes_escape() { b.cancel() }
         return
     }
     let how: str = match t {
@@ -897,7 +904,7 @@ fn admit(mut b: Brain, p: bfazai.tools.Prepared, now: u64) needs { bfazai.sys.Sy
         return
     }
     b.turn.seq += 1
-    let step: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), target: p.target }
+    let step: bfazai.Step = bfazai.Step { id: "step-${b.number}-${b.turn.seq}", tool: p.tool.clone(), title: p.title.clone(), detail: p.detail.clone(), how: p.how.clone(), note: p.note.clone(), target: p.target }
     b.calls[0].acts = acts
     b.calls[0].step = step.clone()
     let ask: bool = needs_approval(b, p)
@@ -908,6 +915,8 @@ fn admit(mut b: Brain, p: bfazai.tools.Prepared, now: u64) needs { bfazai.sys.Sy
             step: step.id.clone(),
             title: title.clone(),
             detail: if step.detail == "" { step.title.clone() } else { step.detail.clone() },
+            how: step.how.clone(),
+            note: step.note.clone(),
             risk: risk.clone(),
             expires: now + APPROVAL_TIME,
         }
@@ -1028,6 +1037,19 @@ pub fn Brain.status(b: Brain) -> str {
     o.raw("pending", if b.pending() is .Some(a) { a.json() } else { "null" })
     o.raw("health", b.health.json())
     o.text("approvals", b.settings.approvals.name())
+    o.raw("settings", bfazai.config.show(b.settings))
+    o.end()
+}
+
+/// The conversation as it is saved, for a window that shows it while it goes on. "" when the asker,
+/// who sends back the name of what it has, has it all.
+pub fn Brain.conversation(b: Brain, known: str) -> str {
+    let name: str = "${b.talk.id}:${b.talk.messages.len()}:${b.state.busy()}"
+    if known == name { return "" }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("known", name)
+    o.flag("busy", b.state.busy())
+    o.raw("conversation", bfazai.config.conversation_json(b.talk))
     o.end()
 }
 
@@ -1073,7 +1095,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
 /// When `tick` has something to do without input.
 pub fn Brain.due(b: Brain) -> u64 needs { std.sys.Clock } {
     let at: u64 = b.next_health
-    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.question_due(), b.plugins.due(), b.mic_by, b.aloud.due(std.sys.Clock.now())]
+    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.question_due(), b.plugins.due(), b.clip.due, b.mic_by, b.aloud.due(std.sys.Clock.now())]
     for s in b.session { sooner.push(s.agent.due()) }
     for d in b.voice { sooner.push(d.due()) }
     for d in b.old_voice { sooner.push(d.due()) }
@@ -1102,6 +1124,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         b.tools.desk.idle(now)
         b.tools.reap()
     }
+    b.hud.watched = watch_problem(b) == ""
     for act in b.hud.pump(now) {
         match act {
             .Allow => { let _ = b.decide(true) },
@@ -1118,6 +1141,10 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
         tell(mut b, .Health(b.health.clone()))
     }
     open_microphone(mut b, now)
+    if b.hud.take_copied() is .Some(t) { b.clip.put(t) }
+    let _ = b.clip.pump(now)
+    let no: str = b.clip.take_problem()
+    if no != "" { b.notice(no) }
     hear(mut b, now)
     hear_claude(mut b, now)
     finish_resume(mut b)

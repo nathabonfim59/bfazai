@@ -140,3 +140,55 @@ test "the next action first lets go of what is still held" {
         assert told == "0"
     }
 }
+
+/// A message as the compositor would send it.
+fn event(obj: u32, op: u16, a: bfazai.wl.Args) -> bfazai.wl.Msg { bfazai.wl.Msg { obj, op, body: a.b.clone(), at: 0 } }
+
+fn tell(mut d: Desk, obj: u32, op: u16, a: bfazai.wl.Args) {
+    let m: bfazai.wl.Msg = event(obj, op, a)
+    handle(mut d, mut m)
+}
+
+test "another compositor's windows come from its toplevels" {
+    let d: Desk = closed(false)
+    d.toplevels = 9
+    d.outputs = [Output { name: "DP-1", obj: 5 }]
+    for id in [20u32, 21, 22] { tell(mut d, 9, 0, bfazai.wl.args().u32(id)) }
+    tell(mut d, 20, 0, bfazai.wl.args().text("Inbox"))
+    tell(mut d, 20, 1, bfazai.wl.args().text("mail"))
+    tell(mut d, 20, 2, bfazai.wl.args().u32(5))
+    // Maximized and active.
+    tell(mut d, 20, 4, bfazai.wl.args().u32(8).u32(0).u32(2))
+    tell(mut d, 20, 5, bfazai.wl.args())
+    tell(mut d, 21, 0, bfazai.wl.args().text("Notes"))
+    tell(mut d, 21, 5, bfazai.wl.args())
+    let all: Vec<bfazai.windows.Window> = d.windows()
+    // The third has not said what it is yet.
+    assert all.len() == 2
+    assert all[0].id == "window:0-20" && all[0].app == "mail" && all[0].title == "Inbox" && all[0].output == "DP-1" && all[0].focused
+    assert all[1].id == "window:0-21" && !all[1].focused && all[1].output == ""
+    tell(mut d, 20, 4, bfazai.wl.args().u32(0))
+    tell(mut d, 20, 3, bfazai.wl.args().u32(5))
+    assert d.windows()[0].focused
+    tell(mut d, 20, 5, bfazai.wl.args())
+    assert !d.windows()[0].focused && d.windows()[0].output == ""
+    tell(mut d, 20, 6, bfazai.wl.args())
+    assert d.windows().map({ w => w.id.clone() }) == ["window:0-21"]
+}
+
+test "a window's id never means another one after the connection was lost" {
+    provide { bfazai.sys.Sys } {
+        let d: Desk = closed(false)
+        d.toplevels = 9
+        d.seat = 3
+        tell(mut d, 9, 0, bfazai.wl.args().u32(20))
+        tell(mut d, 20, 5, bfazai.wl.args())
+        assert d.toplevel("window:0-20") is .Some(_)
+        drop_session(mut d)
+        d.toplevels = 9
+        tell(mut d, 9, 0, bfazai.wl.args().u32(20))
+        tell(mut d, 20, 5, bfazai.wl.args())
+        assert d.toplevel("window:0-20") is .None && d.toplevel("window:1-20") is .Some(_)
+        assert d.toplevel("20") is .None && d.toplevel("sway:20") is .None
+    }
+}

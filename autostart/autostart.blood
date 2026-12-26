@@ -1,0 +1,63 @@
+/// Starting bfazai when the user logs in. The state is always read from the system, where the user
+/// can change it too, and turning it off takes away only what bfazai made. The rules and the words
+/// are here; each system has a file of its own that reads and changes it.
+namespace bfazai.autostart
+
+/// Why it isn't simply on or off.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    Plain
+    /// bfazai can't be started at login here, or that can't be changed.
+    Unavailable
+    /// Something bfazai didn't make starts it; only the user can turn that off.
+    Elsewhere
+    /// It starts another copy of bfazai; turning it on again corrects that.
+    OtherCopy
+}
+
+const REASONS: [(Reason, str); 4] = [(.Plain, "plain"), (.Unavailable, "unavailable"), (.Elsewhere, "elsewhere"), (.OtherCopy, "other-copy")]
+
+/// What happens at the next login.
+@derive(Eq, Show)
+pub struct State {
+    pub on: bool = false
+    pub reason: Reason = .Plain
+    /// The file or the system's words behind the reason.
+    pub detail: str = ""
+}
+
+/// The state as one line, as `bfazai autostart` prints it and the window reads it.
+pub fn State.line(s: State) -> str {
+    let why: str = ""
+    for r in REASONS { if r.0 == s.reason { why = r.1.clone() } }
+    "${if s.on { "on" } else { "off" }} $why ${s.detail.replace("\n", " ")}".trim()
+}
+
+/// Reads such a line; `.None` for anything else.
+pub fn read(line: str) -> Option<State> {
+    let words: Vec<str> = line.trim().split(" ")
+    if words.len() < 2 || words[0] != "on" && words[0] != "off" { return .None }
+    for r in REASONS { if r.1 == words[1] { return .Some(State { on: words[0] == "on", reason: r.0, detail: std.text.join(words.slice(2, words.len()), " ") }) } }
+    .None
+}
+
+/// Whether the user can turn it on or off here.
+pub fn State.can_change(s: State) -> bool { s.reason == .Plain || s.reason == .OtherCopy }
+
+/// The state after bfazai turned its part off: what still starts it isn't bfazai's.
+pub fn State.after_off(s: State) -> State {
+    let out: State = s.clone()
+    if s.on && s.reason == .Plain { out.reason = .Elsewhere }
+    out
+}
+
+/// Explains a state that isn't simply on or off, "" for one that is.
+pub fn State.note(s: State) -> str {
+    let words: str = match s.reason {
+        .Plain => return "",
+        .Unavailable => return if s.detail == "" { "bfazai can't change this here." } else { "bfazai can't change this here. ${s.detail}" },
+        .Elsewhere => "Something you set up starts bfazai. Remove it there to turn this off",
+        .OtherCopy => "This starts another copy of bfazai. Turn it off and on again to start this one",
+    }
+    if s.detail == "" { "$words." } else { "$words: ${s.detail}" }
+}

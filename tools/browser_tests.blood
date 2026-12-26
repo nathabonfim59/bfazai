@@ -33,3 +33,31 @@ test "bad browser arguments are refused" {
     let r: str = try { browser_call(t, "browser_tabs", none)?.title } catch { bfazai.Fail { msg } => msg }
     assert r == bfazai.browser.GONE
 }
+
+fn shot(mime: str, data: str) -> Result<Reply, str> {
+    try { .Ok(browser_reply("browser_screenshot", "screenshot", "{\"text\":\"Tab\",\"mimeType\":\"$mime\",\"data\":\"$data\"}")?) } catch { bfazai.Fail { msg } => .Err(msg) }
+}
+
+fn tab_picture(w: u32, h: u32) -> image.Image {
+    image.Image { w, h, pixels: Vec.filled<u8>(w.to_u64() * h.to_u64() * 4, 200) }
+}
+
+fn based(raw: Vec<u8>) -> str { std.enc.base64_str(raw, .Standard) }
+
+test "a tab picture reaches the model as a PNG no larger than it can see" {
+    let .Ok(small) = shot("image/png", based(image.png_encode(tab_picture(40, 20))?)) else { fail bfazai.Fail { msg: "refused" } }
+    assert small.text == "Tab\n$TAB_NOTICE"
+    let .Ok(big) = shot("image/jpeg", based(image.jpeg_encode(tab_picture(2000, 1000), 80)?)) else { fail bfazai.Fail { msg: "refused" } }
+    let raw: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(big.image), .Standard)?
+    let head: image.Header = image.inspect(raw, image.Caps {})?
+    assert head.format == .Png
+    let (w, h) = bfazai.picture.fit(2000, 1000)
+    assert head.w.to_u64() == w && head.h.to_u64() == h
+}
+
+test "a tab picture that is not what it says is refused" {
+    let png: str = based(image.png_encode(tab_picture(4, 4))?)
+    for c in [("image/jpeg", png.clone()), ("image/gif", png.clone()), ("image/png", "AAAA"), ("image/png", "not base64!"), ("image/png", "")] {
+        assert shot(c.0, c.1).is_err()
+    }
+}

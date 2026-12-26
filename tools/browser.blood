@@ -3,7 +3,7 @@ namespace bfazai.tools
 
 const PAGE_TEXT_MAX: u64 = 65536
 const TAB_IMAGE_MAX: u64 = 5242880
-const TAB_EDGE_MAX: u64 = 8000
+const TAB_PIXELS_MAX: u64 = 36_000_000
 const TAB_NOTICE: str = "This image is the active browser tab, not a desktop screenshot: its pixels are not desktop coordinates and cannot be used with desktop pointer tools."
 const PAGE_KEYS: [str; 16] = [
     "enter", "space", "spacebar", "escape", "esc", "backspace", "delete", "arrowup", "arrowdown", "arrowleft", "arrowright",
@@ -101,7 +101,7 @@ fn browser_call(t: Tools, name: str, a: std.json.Value) -> Prepared fails { bfaz
     Prepared {
         tool: name.clone(),
         title,
-        detail: with_detail(detail, a),
+        detail: detail,
         mutates: verb != "",
         work: .Browser { name: name.clone(), method, args: o.end(), connection: t.browser.connection(), acts: verb != "" },
     }
@@ -133,16 +133,24 @@ fn browser_reply(name: str, method: str, json: str) -> Reply fails { bfazai.Fail
     let .Some(text) = tv.as_str() else { fail wrong_arg(name, "browser result text must be a string") }
     if text.len() > PAGE_TEXT_MAX { fail wrong_arg(name, "browser result text is larger than $PAGE_TEXT_MAX bytes") }
     if method != "screenshot" { return Reply { text } }
+    if text == "" { fail wrong_arg(name, "browser result is missing text") }
+    let kind: image.Format = match str_arg(v, "mimeType") {
+        "image/png" => .Png,
+        "image/jpeg" => .Jpeg,
+        _ => fail wrong_arg(name, "image must be a PNG or a JPEG"),
+    }
     let data: str = str_arg(v, "data")
-    if str_arg(v, "mimeType") != "image/png" { fail wrong_arg(name, "image must be a PNG") }
-    if data == "" || data.len() > TAB_IMAGE_MAX { fail wrong_arg(name, "image is missing or larger than $TAB_IMAGE_MAX bytes") }
+    if data == "" || data.len() > std.enc.base64_encoded_len(TAB_IMAGE_MAX, .Standard) { fail wrong_arg(name, "image is missing or larger than $TAB_IMAGE_MAX bytes") }
     let raw: Vec<u8> = std.enc.base64_decode_vec(std.bytes.of_str(data), .Standard) catch { _ => fail wrong_arg(name, "image data is not valid base64") }
-    let magic: [u8; 8] = [137, 80, 78, 71, 13, 10, 26, 10]
-    let ok: bool = raw.len() > 33
-    for i in 0..8 { if ok && raw[i] != magic[i] { ok = false } }
-    if !ok { fail wrong_arg(name, "image data is not a valid image") }
-    let w: u64 = std.bytes.load_u32_be(raw, 16).to_u64()
-    let h: u64 = std.bytes.load_u32_be(raw, 20).to_u64()
-    if w == 0 || h == 0 || w > TAB_EDGE_MAX || h > TAB_EDGE_MAX { fail wrong_arg(name, "image of ${w}x$h pixels is not usable") }
+    let caps: image.Caps = image.Caps { max_pixels: TAB_PIXELS_MAX }
+    let head: image.Header = image.inspect(raw, caps) catch { _ => fail wrong_arg(name, "image is broken or has too many pixels") }
+    if head.format != kind { fail wrong_arg(name, "image is not of the kind it says") }
+    let (w, h) = bfazai.picture.fit(head.w.to_u64(), head.h.to_u64())
+    if kind == .Png && w == head.w.to_u64() && h == head.h.to_u64() { return Reply { text: "$text\n$TAB_NOTICE", image: data } }
+    let got: image.Image = image.decode(raw, caps) catch { _ => fail wrong_arg(name, "image could not be decoded") }
+    let full: bfazai.desk.Image = bfazai.desk.Image { w: got.w.to_u64(), h: got.h.to_u64(), px: std.bytes.Bytes.new() }
+    full.px.push_bytes(got.pixels)
+    let part: bfazai.picture.Box = bfazai.picture.Box { x: 0, y: 0, w: full.w, h: full.h }
+    data = std.enc.base64_str(bfazai.picture.png(bfazai.picture.shrink(full, part, w, h), w, h).view_of(), .Standard)
     Reply { text: "$text\n$TAB_NOTICE", image: data }
 }

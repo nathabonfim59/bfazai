@@ -18,7 +18,7 @@ fn go(mut t: Tools, name: str, json: str) -> Reply needs { bfazai.sys.Sys, std.s
 test "live: look, click, type and scroll in a headless compositor" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let want: str = std.sys.Env.var("BFAZAI_LIVE_WAYLAND") ?? ""
-        if want == "" || want != (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") || bfazai.niri.available() { return }
+        if want == "" || want != (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") || bfazai.windows.find().kind == .Niri { return }
         let dir: str = std.sys.Env.var("BFAZAI_LIVE_DIR") ?? "/tmp"
         let t: Tools = open()
         let shot: Reply = go(mut t, "screenshot", "{}")?
@@ -38,5 +38,48 @@ test "live: look, click, type and scroll in a headless compositor" {
         assert !go(mut t, "press_keys", r#"{"keys":["ctrl","d"]}"#)?.error
         t.desk.release_all()?
         t.desk.close()
+    }
+}
+
+fn window_named(mut t: Tools, title: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    for _ in 0..100 {
+        if list_windows(mut t)?.find({ w => w.title == title }) is .Some(w) { return w.id.clone() }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail bfazai.Fail { msg: "no window $title" }
+}
+
+/// Lists two terminals and focuses each.
+fn both(mut t: Tools) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.json.Bad } {
+    let one: str = window_named(mut t, "One")?
+    let two: str = window_named(mut t, "Two")?
+    for id in [one.clone(), two, one] {
+        let r: Reply = go(mut t, "focus_window", "{\"id\":\"$id\"}")?
+        assert !r.error
+        assert list_windows(mut t)?.filter({ w => w.focused }).map({ w => w.id.clone() }) == [id.clone()]
+    }
+    let said: str = go(mut t, "windows", "{}")?.text
+    assert said.contains("\"One\" (foot)")
+    std.sys.Stdio.eprintln(said)
+}
+
+fn terminal(name: str) -> bfazai.sys.Child needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["foot", "-T", name.clone(), "sleep", "30"], env: clean_env(), cwd: "/", capture: false })?
+}
+
+test "live: windows are listed and focused, over sway's socket and over the compositor's toplevels" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let want: str = std.sys.Env.var("BFAZAI_LIVE_WAYLAND") ?? ""
+        if want == "" || want != (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") || bfazai.windows.find().kind != .Sway { return }
+        let a: bfazai.sys.Child = terminal("One")?
+        let b: bfazai.sys.Child = terminal("Two")?
+        let t: Tools = open()
+        let first: str = try { both(mut t)?; "" } catch { bfazai.Fail { msg } => msg, std.json.Bad { .. } => "bad JSON" }
+        t.windows = bfazai.windows.Session { kind: .Other }
+        t.desk.wants_windows = true
+        let second: str = try { both(mut t)?; "" } catch { bfazai.Fail { msg } => msg, std.json.Bad { .. } => "bad JSON" }
+        t.desk.close()
+        for c in [a, b] { let _ = c.kill_group() }
+        assert first == "" && second == ""
     }
 }

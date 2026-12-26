@@ -7,7 +7,7 @@ fn refusal(t: Tools, name: str, json: str) -> str {
 }
 
 fn aimed() -> Tools {
-    let t: Tools = Tools { list: load(), desk: bfazai.desk.closed(false), shots: Map.new() }
+    let t: Tools = Tools { list: load(), desk: bfazai.desk.closed(false), windows: bfazai.windows.Session { kind: .Other }, shots: Map.new() }
     let out: bfazai.Rect = bfazai.Rect { x: 1920.0, y: 0.0, w: 1920.0, h: 1200.0 }
     t.shots.insert("DP-1", Shot {
         view: out,
@@ -26,9 +26,10 @@ fn aimed() -> Tools {
 
 test "every descriptor loads" {
     let t: Tools = aimed()
-    assert t.list.len() == 36
+    assert t.list.len() == 37
     assert t.list[0].name == "screenshot"
-    assert t.list[21].name == "run_command"
+    assert t.list[16].name == "open_file"
+    assert t.list[22].name == "run_command"
 }
 
 test "arguments are checked against the schema" {
@@ -230,4 +231,16 @@ test "an address that can't be opened says so" {
         }
         assert t.left.is_empty()
     }
+}
+
+test "what the agent says about a command stays out of the command" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: Tools = aimed()
+        let a: std.json.Value = std.json.Value.parse(r#"{"command":"ls\n-l","timeout_seconds":5,"detail":"Lists it.\nRuns with sh,\t safe"}"#)?
+        let p: Prepared = t.prepare("run_command", a)?
+        assert p.detail == "ls\n-l"
+        assert p.how.starts_with("Runs with sh, stops after 5s, in /")
+        assert p.note == "Lists it. Runs with sh, safe"
+    }
+    assert command_how("/home/a  (safe)", 5).ends_with("in \"/home/a  (safe)\"")
 }

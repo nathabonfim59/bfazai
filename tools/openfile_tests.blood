@@ -1,0 +1,145 @@
+namespace bfazai.tools
+
+fn dir() -> std.r#test.TempDir needs { std.sys.Host } fails { std.sys.IoError } { std.r#test.TempDir.with_prefix("bfazai-file")? }
+
+fn file(path: str, body: [u8]) -> str needs { std.sys.Host } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, body.to_vec())?
+    path.clone()
+}
+
+/// Why `open_file` refuses a path, or "".
+fn no(path: str) -> str needs { bfazai.sys.Sys, std.sys.Host } { try { let _ = open_target(path)?; "" } catch { bfazai.Fail { msg } => msg } }
+
+fn sh(line: str) needs { std.sys.Host } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c: std.sys.Command = std.sys.command("/bin/sh")
+    c.args = ["-c", line.clone()]
+    let _ = std.sys.Process.run(c)?
+}
+
+test "documents and folders open, whatever they are called" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let d: std.r#test.TempDir = dir()?
+        let raw: str = d.path().clone()
+        defer std.r#test.TempDir.close_quiet(move d)
+        let at: str = std.sys.Fs.resolve(raw)?
+        for name in ["notes.txt", "-rf.txt", "--help.pdf", "a b & $(id) 100%.png", "ünï 日本.md", "http;x.txt", "page.html", "empty"] {
+            let p: str = file("$at/$name", std.bytes.of_str(if name == "empty" { "" } else { "hello" }))?
+            let a: std.json.Value = std.json.Value.parse("{\"path\":${std.json.encode(p)}}")?
+            let got: Prepared = open_file(a)?
+            assert got.title == "Opening “$name”" && got.detail == "open $p" && got.mutates && !got.mandatory
+            assert got.work is .Run { kind, argv, .. } && kind == .Opener && argv == ["xdg-open", p.clone()]
+        }
+        // Folders too, also ones named like a script.
+        std.sys.Fs.make_dir_all("$at/node.js")?
+        assert open_target("$at/node.js")?.folder
+        assert no("$at/missing.txt") == "tools: open_file: there is no file or folder ${bfazai.quote("$at/missing.txt")}"
+    }
+}
+
+test "only a plain absolute path opens" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        for p in ["", " ", "a.txt", "./a.txt", "../a.txt", "-a", "--version", "~", "~root/a.txt", "file:///etc/hosts", "https://example.com/a.txt", "/tmp/a\nhttp://x", "/tmp/a\0.txt", "/tmp/a\u{2028}b", "/tmp/a\u{202e}txt.png", "/tmp/a\u{2066}b", "/${std.text.repeat("a/", 3000)}"] {
+            assert open_path(p) != ""
+        }
+        assert open_path("/tmp/a b.txt") == ""
+        assert at_home("~/a.txt", "/home/ana") == "/home/ana/a.txt"
+        assert at_home("/a/~/b", "/home/ana") == "/a/~/b"
+    }
+}
+
+test "programs, scripts, shortcuts and installers don't open" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let d: std.r#test.TempDir = dir()?
+        let raw: str = d.path().clone()
+        defer std.r#test.TempDir.close_quiet(move d)
+        let at: str = std.sys.Fs.resolve(raw)?
+        for name in ["a.sh", "a.SH", "a.desktop", "a.AppImage", "a.jar", "a.exe", "a.bat", "a.ps1", "a.lnk", "a.url", "a.command", "a.py", "a.js", "a.vbs", "a.msi", "a.pkg", "a.deb", "a.reg", "photo.png.exe", "a.settingcontent-ms", "a.sh. ."] {
+            assert no(file("$at/$name", std.bytes.of_str("plain"))?).contains("is a program, script, shortcut or installer")
+        }
+        let zip: str = "PK\x03\x04${std.text.repeat("\0", 26)}"
+        for body in ["\x7fELF\x02", "MZx", "#!/bin/sh\n", "\u{feff}#!/bin/sh\n", "\0asm", "# x\n[Desktop Entry]\nExec=id\n", "[Desktop Entry]\n", "${zip}META-INF/MANIFEST.MF"] {
+            assert no(file("$at/x.png", std.bytes.of_str(body))?).contains("is a program or a script")
+        }
+        for magic in [[0xcfu8, 0xfa, 0xed, 0xfe], [0xca, 0xfe, 0xba, 0xbe], [0xfe, 0xed, 0xfa, 0xce]] {
+            assert no(file("$at/x.png", magic)?).contains("is a program or a script")
+        }
+        for name in ["Evil.app", "x.workflow", "Setup.PKG"] {
+            std.sys.Fs.make_dir_all("$at/$name")?
+            assert no("$at/$name").contains("is an app or an installer")
+        }
+        std.sys.Fs.make_dir_all("$at/plain/Contents/MacOS")?
+        assert no("$at/plain").contains("is an app")
+        assert no(file("$at/book.epub", std.bytes.of_str("${zip}mimetype"))?) == ""
+    }
+}
+
+test "a file marked as a program opens only when it is a picture, a PDF, sound or video" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let d: std.r#test.TempDir = dir()?
+        let raw: str = d.path().clone()
+        defer std.r#test.TempDir.close_quiet(move d)
+        let at: str = std.sys.Fs.resolve(raw)?
+        let png: Vec<u8> = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x78]
+        for x in [("a.pdf", "%PDF-1.7\n", true), ("a.webp", "RIFF\0\0\0\0WEBPVP8 ", true), ("a.mp4", "\0\0\0\x18ftypmp42", true), ("plain", "hello", false), ("fake.png", "echo hello", false), ("other.webp", "RIFF\0\0\0\0XXXX", false)] {
+            let p: str = file("$at/${x.0}", std.bytes.of_str(x.1))?
+            sh("chmod 755 '$p'")?
+            assert (no(p) == "") == x.2
+        }
+        let p: str = file("$at/a.png", png)?
+        sh("chmod 755 '$p'")?
+        assert no(p) == ""
+    }
+}
+
+test "a link shows where it leads, and nothing opens that changed since" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let d: std.r#test.TempDir = dir()?
+        let raw: str = d.path().clone()
+        defer std.r#test.TempDir.close_quiet(move d)
+        let at: str = std.sys.Fs.resolve(raw)?
+        let doc: str = file("$at/doc.txt", std.bytes.of_str("hello"))?
+        std.sys.Fs.symlink(doc, "$at/link.png")?
+        assert open_target("$at/link.png")?.path == doc
+        std.sys.Fs.symlink(file("$at/x.sh", std.bytes.of_str("id"))?, "$at/nice.txt")?
+        assert no("$at/nice.txt") != ""
+        std.sys.Fs.symlink(file("$at/a\nhttp:x", std.bytes.of_str("id"))?, "$at/line.txt")?
+        assert no("$at/line.txt").contains("control characters")
+        // A pipe is refused, and nothing waits for its other end.
+        sh("mkfifo '$at/pipe.txt'")?
+        assert no("$at/pipe.txt").contains("is not a regular file")
+
+        let was: Target = open_target(doc)?
+        assert still(was) == ""
+        let _ = file(doc, std.bytes.of_str("MZx"))?
+        assert still(was).contains("is a program")
+        std.sys.Fs.remove(doc)?
+        assert still(was) != ""
+        std.sys.Fs.make_dir_all(doc)?
+        assert still(was) == "tools: open_file: $doc was replaced; nothing was opened"
+
+        // A folder on the way became a link.
+        std.sys.Fs.make_dir_all("$at/sub")?
+        let inner: Target = open_target(file("$at/sub/a.txt", std.bytes.of_str("x"))?)?
+        std.sys.Fs.rename("$at/sub", "$at/sub2")?
+        std.sys.Fs.symlink("$at/sub2", "$at/sub")?
+        assert still(inner) == "tools: open_file: $at/sub/a.txt now leads to $at/sub2/a.txt; nothing was opened"
+    }
+}
+
+test "a file that changed after the question is not handed to any app" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let d: std.r#test.TempDir = dir()?
+        let raw: str = d.path().clone()
+        defer std.r#test.TempDir.close_quiet(move d)
+        let at: str = std.sys.Fs.resolve(raw)?
+        let doc: str = file("$at/doc.txt", std.bytes.of_str("hello"))?
+        let p: Prepared = open_file(std.json.Value.parse("{\"path\":${std.json.encode(doc)}}")?)?
+        let _ = file(doc, std.bytes.of_str("#!/bin/sh\n"))?
+        let t: Tools = open()
+        let hud: bfazai.hud.Hud = bfazai.hud.none()
+        let j: Job = begin(move p, std.sys.Clock.now())
+        let .Some(r) = t.advance(mut hud, mut j, std.sys.Clock.now()) else { fail bfazai.Fail { msg: "it started something" } }
+        assert r.error && r.text.contains("is a program or a script")
+        assert j.child is .None && t.left.is_empty()
+    }
+}

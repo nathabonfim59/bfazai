@@ -1,0 +1,178 @@
+/// `open_file` hands a document to its default app. Opening a program, a script or anything that
+/// installs or redirects would run code of the file's choosing without the question `run_command`
+/// always asks, so those are refused: by name, by execute bit and by content.
+namespace bfazai.tools
+
+const PATH_MAX: u64 = 4096
+/// Bytes read to recognize a program.
+const SNIFF: u64 = 512
+
+/// File types some system runs, installs, mounts or follows instead of showing. One list for every
+/// system: a .exe opens in Wine on Linux and a .jar runs anywhere.
+const RUN_TYPES: str = " sh bash zsh fish ksh csh tcsh dash nu exp run bin elf out appimage desktop kdelnk deb rpm snap flatpak flatpakref flatpakrepo apk so o ko wasm py pyw pyc pyo pyz pyzw rb rbw pl pm php phar lua tcl tk groovy js jse mjs cjs jar jnlp class ahk au3 command tool terminal term scpt scptd applescript app pkg mpkg dmg webloc inetloc fileloc ftploc mailloc afploc vncloc mobileconfig configprofile shortcut dylib safariextz exe com scr pif bat cmd btm msi msp mst msix msixbundle appx appxbundle appinstaller application appref-ms dll ocx cpl sys drv xll lnk url scf shb shs hta htc chm hlp msc reg inf ins isp job gadget ps1 ps1xml ps2 ps2xml psc1 psc2 psd1 psm1 vb vbe vbs vbp ws wsc wsf wsh sct settingcontent-ms library-ms search-ms searchconnector-ms theme themepack deskthemepack diagcab diagcfg diagpkg xbap rdp ade adp mde mda accde accda iso img vhd vhdx "
+
+/// Folders macOS runs or installs rather than opening in Finder.
+const BUNDLE_TYPES: str = " app appex bundle plugin framework kext xpc service prefpane saver component osax scptd workflow action pkg mpkg wdgt qlgenerator mdimporter systemextension "
+
+/// The first four bytes of Mach-O programs, universal ones and Java classes.
+const PROGRAM_WORDS: [u32; 8] = [0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xcafebabf, 0xbebafeca, 0xbfbafeca]
+
+/// A file or folder that passed every check, with links resolved.
+@derive(Eq)
+struct Target {
+    path: str
+    folder: bool
+}
+
+fn no_file(why: str) -> bfazai.Fail { bfazai.Fail { msg: "tools: open_file: $why" } }
+
+fn base_name(path: str) -> str {
+    let at: u64 = path.len()
+    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
+    path[at..path.len()].clone()
+}
+
+/// The file type in lower case, between spaces as in the lists; spaces and dots after it, which some
+/// systems drop, don't hide it.
+fn file_type(path: str) -> str {
+    let name: str = base_name(path)
+    let end: u64 = name.len()
+    while end > 0 && (name.byte(end - 1) == '.' || name.byte(end - 1) == ' ') { end -= 1 }
+    let at: u64 = end
+    while at > 0 && name.byte(at - 1) != '.' { at -= 1 }
+    if at == 0 { return "" }
+    let kind: str = name[at..end].clone()
+    if kind.contains(" ") { "" } else { " ${std.text.ascii_lower_str(kind)} " }
+}
+
+fn starts(head: [u8], with: [u8]) -> bool {
+    if head.len() < with.len() { return false }
+    for i in 0..with.len() { if head[i] != with[i] { return false } }
+    true
+}
+
+fn holds(head: [u8], text: str, at: u64) -> bool { head.len() >= at && starts(head[at..head.len()], std.bytes.of_str(text)) }
+
+/// Recognizes a program by its first bytes, whatever it is called: desktops pick the app by content
+/// when the name says nothing.
+fn looks_runnable(head: [u8]) -> bool {
+    for m in ["\x7fELF", "MZ", "#!", "\u{feff}#!", "\0asm", "[Desktop Entry]"] { if holds(head, m, 0) { return true } }
+    if head.len() >= 4 {
+        let word: u32 = head[0].to_u32() << 24 | head[1].to_u32() << 16 | head[2].to_u32() << 8 | head[3].to_u32()
+        for w in PROGRAM_WORDS { if w == word { return true } }
+    }
+    // A Windows shortcut.
+    if holds(head, "L\0\0\0\x01\x14\x02\0", 0) { return true }
+    // A zip whose first entry is META-INF/ is a Java program, not a document.
+    if holds(head, "PK\x03\x04", 0) && holds(head, "META-INF/", 30) { return true }
+    for i in 0..head.len() { if head[i] == '\n' && holds(head, "[Desktop Entry]", i + 1) { return true } }
+    false
+}
+
+/// Recognizes pictures, PDFs, sound and video. Drives without Unix permissions mark every file as a
+/// program, and these are none.
+fn looks_document(head: [u8]) -> bool {
+    for m in ["GIF87a", "GIF89a", "%PDF-", "OggS", "fLaC", "ID3"] { if holds(head, m, 0) { return true } }
+    if starts(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) || starts(head, [0xff, 0xd8, 0xff]) || starts(head, [0x1a, 0x45, 0xdf, 0xa3]) { return true }
+    if holds(head, "ftyp", 4) && head.len() >= 12 { return true }
+    holds(head, "RIFF", 0) && (holds(head, "WEBP", 8) || holds(head, "WAVE", 8) || holds(head, "AVI ", 8))
+}
+
+fn at_home(raw: str, home: str) -> str { if raw.starts_with("~/") { "$home/${raw[2..raw.len()]}" } else { raw.clone() } }
+
+/// What is wrong with a path, or "". Being absolute, it can't start with a dash or an address; a line
+/// break could still make xdg-open read a later line as one, and a direction override could show
+/// another name than the one that opens.
+fn open_path(p: str) -> str {
+    if p.trim() == "" { return "\"path\" must not be empty" }
+    if p.len() > PATH_MAX { return "the path is longer than $PATH_MAX bytes" }
+    for c in p.chars() {
+        if c < 32 || (c >= 127 && c < 160) || c == 0x2028 || c == 0x2029 || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return "the path has control characters" }
+    }
+    if !p.starts_with("/") { return "${bfazai.quote(p)} is not an absolute path; start it with ~/ or give the whole path" }
+    ""
+}
+
+/// Turns the argument into the real path of something that is there and safe to open.
+fn open_target(raw: str) -> Target needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { bfazai.Fail } {
+    let p: str = if raw.starts_with("~/") { at_home(raw, home()?) } else { raw.clone() }
+    let bad: str = open_path(p)
+    if bad != "" { fail no_file(bad) }
+    let real: str = resolved(p)?
+    let there: bool = std.sys.Fs.exists(real) catch { std.sys.IoError { .. } => false }
+    if !there { fail no_file("there is no file or folder ${bfazai.quote(p)}") }
+    check_target(real)?
+}
+
+fn resolved(p: str) -> str needs { std.sys.Fs } fails { bfazai.Fail } {
+    std.sys.Fs.resolve(p) catch {
+        std.sys.IoError { kind, .. } => fail no_file(if kind == .NotFound || kind == .NotDir { "there is no file or folder ${bfazai.quote(p)}" } else { "can't read $p" })
+    }
+}
+
+/// Checks a path without links in it. It runs when the call is prepared and again right before
+/// opening, since the file may have been replaced meanwhile.
+fn check_target(p: str) -> Target needs { bfazai.sys.Sys, std.sys.Fs } fails { bfazai.Fail } {
+    // A link can lead to a name the argument couldn't have.
+    let bad: str = open_path(p)
+    if bad != "" { fail no_file(bad) }
+    let st: std.sys.Stat = std.sys.Fs.stat(p) catch { std.sys.IoError { .. } => fail no_file("can't read $p") }
+    let only: str = "only documents and folders can be opened"
+    if st.kind == .Dir {
+        let kind: str = file_type(p)
+        if kind != "" && BUNDLE_TYPES.contains(kind) { fail no_file("$p is an app or an installer; $only") }
+        let app: bool = try { std.sys.Fs.stat("$p/Contents/MacOS")?.kind == .Dir } catch { std.sys.IoError { .. } => false }
+        if app { fail no_file("$p is an app; $only") }
+        return Target { path: p.clone(), folder: true }
+    }
+    if st.kind != .File { fail no_file("$p is not a regular file; $only") }
+    let kind: str = file_type(p)
+    if kind != "" && RUN_TYPES.contains(kind) { fail no_file("$p is a program, script, shortcut or installer; $only") }
+    let head: std.bytes.Bytes = first_bytes(p)?
+    if looks_runnable(head.view_of()) { fail no_file("$p is a program or a script; $only") }
+    if st.mode & 0o111 != 0 && !looks_document(head.view_of()) { fail no_file("$p is marked as a program; $only") }
+    Target { path: p.clone(), folder: false }
+}
+
+fn first_bytes(p: str) -> std.bytes.Bytes needs { bfazai.sys.Sys, std.sys.Fs } fails { bfazai.Fail } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    // Not blocking, in case a pipe took the file's place just now.
+    let fd: i32 = bfazai.sys.open_input(p)
+    if fd < 0 { fail no_file("can't read $p") }
+    let _ = bfazai.sys.read_some(fd, mut out, SNIFF)
+    bfazai.sys.close(fd)
+    let same: bool = try { std.sys.Fs.stat(p)?.kind == .File } catch { std.sys.IoError { .. } => false }
+    if !same { fail no_file("$p is not a regular file; only documents and folders can be opened") }
+    out
+}
+
+/// Why what was checked, and maybe approved, may not open any more, or "".
+fn still(t: Target) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
+    try {
+        let real: str = resolved(t.path)?
+        if real != t.path { fail no_file("${t.path} now leads to $real; nothing was opened") }
+        if check_target(real)? != t { fail no_file("${t.path} was replaced; nothing was opened") }
+        ""
+    } catch { bfazai.Fail { msg } => msg }
+}
+
+fn open_file(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Env } fails { bfazai.Fail } {
+    let t: Target = open_target(str_arg(a, "path"))?
+    let label: str = str_arg(a, "label")
+    Prepared {
+        tool: "open_file",
+        title: "Opening “${if label != "" { label } else { base_name(t.path) }}”",
+        detail: "open ${t.path}",
+        mutates: true,
+        file: .Some(t.clone()),
+        work: .Run {
+            kind: .Opener,
+            name: "open_file",
+            argv: ["xdg-open", t.path.clone()],
+            input: "",
+            secs: OPENER_TIME,
+            hint: "; check that an app is set for this kind of file",
+            done: "Opened ${t.path} in its default app. Use windows or a screenshot to see it.",
+        },
+    }
+}

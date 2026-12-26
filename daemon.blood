@@ -34,7 +34,7 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
         "ctl.new" => b.new_conversation(),
         "ctl.approve" => if !b.decide(true) { error = "nothing is waiting for approval" },
         "ctl.deny" => if !b.decide(false) { error = "nothing is waiting for approval" },
-        "ctl.show" => if text(r.params, "What") == "hud" { b.hud.reveal(std.sys.Clock.now()) } else { error = "show: unknown window ${bfazai.quote(text(r.params, "What"))}; use hud or window" },
+        "ctl.show" => if text(r.params, "What") == "hud" { b.hud.reveal(std.sys.Clock.now()) } else { error = "show: unknown window ${bfazai.quote(text(r.params, "What"))}; use hud, window, conversations, settings or setup" },
         "ctl.yolo" => if r.from.ours && turns_on(b, text(r.params, "Mode")) {
             b.want_yolo(bfazai.brain.Caller { conn: r.conn, id: r.id }, r.from)
             return .None
@@ -57,6 +57,7 @@ fn handle(mut b: bfazai.brain.Brain, r: bfazai.ipc.Request) -> Option<Asked> nee
             .Ok(s) => result = "{\"trial\":${std.json.encode(s)}}",
             .Err(e) => error = e.msg.clone(),
         },
+        "ctl.conversation" => result = b.conversation(text(r.params, "Known")),
         "tools.list" => result = b.tool_list(),
         "tools.call" => {
             let args: std.json.Value = if r.params.get_view("arguments") is .Some(a) { a.to_owned() } else { .Null }

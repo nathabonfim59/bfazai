@@ -12,7 +12,7 @@ const SUPER: u32 = 64
 const THIRD: u32 = 128
 const MAX_KEYMAP: u64 = 4_000_000
 
-pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, BackTab, Up, Down, Left, Right, PageUp, PageDown, Home, End }
+pub enum Key { Nothing, Text(str), Enter, Escape, Backspace, EraseWord, EraseAll, Tab, BackTab, Up, Down, Left, Right, PageUp, PageDown, Home, End, Copy, All }
 
 struct Keyboard {
     /// The symbol names on each key, by evdev code: one list for each layout, one name for each level.
@@ -88,6 +88,7 @@ fn Keyboard.plain(k: Keyboard, n: str) -> str {
             for a in ACCENTS { if a.code == v { return "dead_${a.name}" } }
             if v >= 0xffb0 && v <= 0xffb9 { return "KP_${v - 0xffb0}" }
             if v >= 0xffaa && v <= 0xffaf { return ["KP_Multiply", "KP_Add", "KP_Separator", "KP_Subtract", "KP_Decimal", "KP_Divide"][(v - 0xffaa).to_u64()].clone() }
+            if v >= 0xff97 && v <= 0xff9b { return ["KP_Up", "KP_Right", "KP_Down", "KP_Prior", "KP_Next"][(v - 0xff97).to_u64()].clone() }
             // The other half of the keypad, which types nothing.
             if v >= 0xff95 && v <= 0xff9f { return "KP_Home" }
             k.numbered.lookup(v) ?? n.clone()
@@ -241,11 +242,15 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
         "Tab" => return .Tab,
         "ISO_Left_Tab" => return .BackTab,
         "Up" => return .Up,
+        "KP_Up" => return .Up,
         "Down" => return .Down,
+        "KP_Down" => return .Down,
         "Left" => return .Left,
         "Right" => return .Right,
         "Prior" => return .PageUp,
+        "KP_Prior" => return .PageUp,
         "Next" => return .PageDown,
+        "KP_Next" => return .PageDown,
         "Home" => return .Home,
         "End" => return .End,
         _ => {},
@@ -253,6 +258,8 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
     if control || k.mods & (ALT | SUPER) != 0 {
         if control && name == "w" { return .EraseWord }
         if control && name == "u" { return .EraseAll }
+        if control && std.text.ascii_lower_str(name) == "c" { return .Copy }
+        if control && name == "a" { return .All }
         return .Nothing
     }
     let waiting: Option<Accent> = accent_of(k.accent)
@@ -266,6 +273,15 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
     if c == "" { return .Nothing }
     k.accent = ""
     .Text(if waiting is .Some(a) { k.join(a, c) } else { c })
+}
+
+/// Whether no modifier is down, so that Enter is just Enter.
+pub fn Keyboard.bare(k: Keyboard) -> bool { k.mods & (SHIFT | CONTROL | ALT | SUPER | THIRD) == 0 }
+
+/// Whether a key only moves around.
+pub fn Keyboard.moves(k: Keyboard, code: u32) -> bool {
+    let name: str = k.symbol(code)
+    ["Up", "Down", "Prior", "Next", "KP_Up", "KP_Down", "KP_Prior", "KP_Next"].any { x => x == name }
 }
 
 /// Applies an editing key to a line of text; false when the key isn't one.

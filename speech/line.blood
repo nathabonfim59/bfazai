@@ -75,7 +75,10 @@ fn rule(tool: str) -> Rule {
 
 /// The questions bfazai itself asks. Any other title is left out: it could hold what the step is about
 /// to do, which stays on the screen.
-const QUESTIONS: [str; 4] = ["Allow this for good?", "Allow this action?", "Run this command?", "Allow this step?"]
+const QUESTIONS: [str; 9] = [
+    "Allow this for good?", "Allow this action?", "Run this command?", "Allow this step?", "Let a plugin use a folder?",
+    "Install this plugin?", "Take over changed settings?", "Change bfazai's settings?", "Turn on Yolo mode?",
+]
 
 /// The patterns of what is left out, made once.
 pub struct Filter {

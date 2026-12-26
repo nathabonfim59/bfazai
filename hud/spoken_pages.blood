@@ -1,0 +1,143 @@
+/// The window for a screen reader: what is on the page and what the keyboard is on.
+namespace bfazai.pages
+
+/// Words on the page that nothing can be done with.
+struct Heard {
+    kind: bfazai.spoken.Kind
+    text: str
+    more: str
+    at: bfazai.Rect
+}
+
+/// How many parts of a long conversation a reader is told of, from its end.
+const TOLD_PARTS: u64 = 600
+
+/// A number for each thing that can be reached, the same every time.
+fn id_of(d: Do) -> u64 {
+    match d {
+        .Tab(i) => 100 + i,
+        .Back => 200,
+        .Delete => 201,
+        .Sure => 202,
+        .Keep => 203,
+        .Shut => 204,
+        .Edit => 205,
+        .Language => 206,
+        .Check => 207,
+        .Still => 208,
+        .Full => 209,
+        .Copy => 210,
+        .New => 211,
+        .Binds => 212,
+        .Group => 213,
+        .Voice(a) => match a {
+            .Look => 220,
+            .UseSystem => 221,
+            .Download => 222,
+            .Cancel => 223,
+            .Remove => 224,
+            .Quiet => 225,
+            .Try(k) => 230 + k,
+        },
+        .Open(f) => 500 + f,
+        .Pick(i) => 1000 + i,
+        .Set(f, i) => 100_000 + f * 10_000 + i,
+        .More(i) => 1_000_000 + i,
+    }
+}
+
+/// What something is called and what it is.
+fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
+    let t: bfazai.spoken.Thing = bfazai.spoken.Thing { id: id_of(d), kind: .Button, name: "" }
+    match d {
+        .Tab(i) => {
+            t.kind = .Tab
+            t.name = TABS[i].clone()
+            t.on = p.tab == i
+        },
+        .Pick(i) => {
+            t.kind = .Item
+            t.name = titled(p.olds[i])
+            t.more = if p.olds[i].id == p.current { "Current conversation" } else { gist(p.olds[i]) }
+            t.on = i == p.picked
+        },
+        .Set(f, i) => {
+            t.name = if all[f].flag { all[f].title.clone() } else { "${all[f].title}: ${all[f].options[i]}" }
+            t.kind = if all[f].flag { .Check } else { .Radio }
+            t.on = if all[f].flag { all[f].at == 0 } else { all[f].at == i }
+            t.more = all[f].hint.clone()
+        },
+        .Open(f) => {
+            t.kind = .Choice
+            t.name = "${all[f].title}: ${value(all[f])}"
+            t.more = all[f].hint.clone()
+        },
+        .Language => {
+            t.name = "${all[LANGUAGE].title}: ${typed_value(all[LANGUAGE])}"
+            t.more = all[LANGUAGE].hint.clone()
+        },
+        .Still => {
+            t.kind = .Entry
+            t.name = all[p.edit_of].title.clone()
+            t.more = p.edit.clone() ?? ""
+            t.focus = p.edit is .Some(_)
+        },
+        .More(i) => {
+            t.kind = .Link
+            t.name = if p.opened.has(i) { "Show less" } else { "Show more" }
+            if p.picked < p.olds.len() && i < p.olds[p.picked].lines.len() { t.name = "${t.name}: ${p.olds[p.picked].lines[i].text}" }
+        },
+        .Full => {
+            t.kind = .Link
+            t.name = if p.opened.all { "Show less of the steps" } else { "Show every step in full" }
+        },
+        .Back => t.name = "Back to the list",
+        .Delete => t.name = "Delete this conversation",
+        .Sure => t.name = "Delete it, which can't be undone",
+        .Keep => t.name = "Keep this conversation",
+        .Check => t.name = "Check again",
+        .Copy => t.name = if p.copied == .Some(.Copy) { "Copied" } else { "Copy this conversation" },
+        .New => t.name = "New conversation",
+        .Binds => t.name = if p.copied == .Some(.Binds) { "Copied" } else { "Copy the shortcuts" },
+        .Group => t.name = "Add me to the input group",
+        .Voice(a) => t.name = p.voice_name(a),
+        .Edit => t.name = "Type a name",
+        .Shut => t.name = "Close",
+    }
+    t
+}
+
+fn column_of(group: u64) -> u64 { if group == NAV { 0 } else if group == HEAD { 1 } else if group == ITEMS { 2 } else { 3 } }
+
+/// Everything on the page, in the order it is read.
+pub fn Pages.spoken(p: Pages, front: bool) -> bfazai.spoken.Scene {
+    let all: Vec<Field> = fields(p)
+    let found: Vec<(u64, bfazai.spoken.Thing)> = []
+    for s in p.stops {
+        let t: bfazai.spoken.Thing = p.named(s.what, all)
+        t.at = s.at
+        t.focus = t.focus || p.ring && p.menu is .None && p.edit is .None && p.focus == .Some(s.what)
+        found.push((column_of(s.group), t))
+    }
+    for i in 0..p.heard.len() { found.push((if p.heard[i].kind == .Heading && i == 0 { 1 } else { 3 }, bfazai.spoken.Thing { id: 3_000_000 + i, kind: p.heard[i].kind, name: p.heard[i].text.clone(), more: p.heard[i].more.clone(), at: p.heard[i].at })) }
+    if p.tab == 0 && p.picked < p.olds.len() && (!p.narrow || p.reading) {
+        let n: u64 = p.paper.parts.len()
+        for i in n - std.num.min(n, TOLD_PARTS)..n {
+            let q: view bfazai.paper.Part = p.paper.parts[i]
+            if q.opens is .None { found.push((3, bfazai.spoken.Thing { id: 2_000_000 + i, kind: .Text, name: q.text.src.clone(), at: box(p.paper_x + q.x, p.paper_y + q.y, p.body_view.w, q.height()) })) }
+        }
+    }
+    found.sort_by { a, b => if a.0 != b.0 { a.0.cmp(b.0) } else { a.1.at.y.floor().to_i64().cmp(b.1.at.y.floor().to_i64()) } }
+    let scene: bfazai.spoken.Scene = bfazai.spoken.Scene { title: "bfazai", all: found.map { f => f.1.clone() }, front }
+    let rows: Vec<Do> = p.menu_list()
+    for i in 0..rows.len() {
+        let t: bfazai.spoken.Thing = p.named(rows[i], all)
+        t.id += 10_000_000
+        t.kind = .Option
+        if rows[i] is .Set(f, k) { t.name = all[f].options[k].clone() } else if p.find != "" { t.name = "Use ${p.find}" }
+        t.at = p.menu_box
+        t.focus = i == p.menu_on
+        scene.all.push(t)
+    }
+    scene
+}

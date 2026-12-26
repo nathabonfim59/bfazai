@@ -1,0 +1,462 @@
+/// Tells screen readers on Linux what `spoken.blood` lists: AT-SPI, on a bus of its own. It joins only
+/// while the desktop says that something listens, and never waits for an answer.
+namespace bfazai.atspi
+
+const REACH: str = "/org/a11y/atspi/accessible"
+const NOWHERE: str = "/org/a11y/atspi/null"
+const SPI: str = "org.a11y.atspi"
+const PROPS: str = "org.freedesktop.DBus.Properties"
+const DBUS: str = "org.freedesktop.DBus"
+
+pub struct Reader {
+    /// The session's bus, which knows whether something listens and where.
+    session: Option<bfazai.bus.Conn> = .None
+    /// The readers' own.
+    bus: Option<bfazai.bus.Conn> = .None
+    /// The calls whose answers are to come.
+    enabled: u32 = 0
+    address: u32 = 0
+    hello: u32 = 0
+    embed: u32 = 0
+    me: str = ""
+    above: (str, str)
+    scene: bfazai.spoken.Scene = bfazai.spoken.Scene {}
+    /// What the window is, for the time it isn't there.
+    shown: bool = false
+}
+
+pub fn none() -> Reader { Reader { above: ("", "") } }
+
+fn text(s: str) -> bfazai.bus.Value { .Text(s.clone()) }
+
+fn int(n: u64) -> bfazai.bus.Value { .Int(n.to_i64()) }
+
+fn whole(x: f64) -> bfazai.bus.Value { .Int(x.floor().to_i64()) }
+
+fn listed(all: Vec<str>) -> bfazai.bus.Value { .List(all.map { s => text(s) }) }
+
+fn call(mut c: bfazai.bus.Conn, dest: str, path: str, iface: str, member: str, sig: str, move body: Vec<bfazai.bus.Value>) -> u32 {
+    c.send(bfazai.bus.Msg { dest: dest.clone(), path: path.clone(), iface: iface.clone(), member: member.clone(), sig: sig.clone(), body }) catch { bfazai.Fail { .. } => 0 }
+}
+
+/// Asks the session whether something listens.
+pub fn open() -> Reader needs { bfazai.sys.Sys, std.sys.Env } {
+    let r: Reader = none()
+    let addr: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
+    if addr == "" { return r }
+    let c: bfazai.bus.Conn = bfazai.bus.start(addr) catch { bfazai.Fail { .. } => return r }
+    let _ = call(mut c, DBUS, "/org/freedesktop/DBus", DBUS, "AddMatch", "s", [text("type='signal',interface='$PROPS',member='PropertiesChanged',path='/org/a11y/bus'")])
+    r.enabled = call(mut c, "org.a11y.Bus", "/org/a11y/bus", PROPS, "Get", "ss", [text("org.a11y.Status"), text("IsEnabled")])
+    r.session = .Some(move c)
+    r
+}
+
+/// Whether anybody is told anything.
+pub fn Reader.on(r: Reader) -> bool { r.above.1 != "" }
+
+pub fn Reader.watch(r: Reader, mut fds: Vec<bfazai.sys.PollFd>) {
+    if r.session is .Some(c) { look_at(c, mut fds) }
+    if r.bus is .Some(c) { look_at(c, mut fds) }
+}
+
+fn look_at(c: bfazai.bus.Conn, mut fds: Vec<bfazai.sys.PollFd>) { if c.dead == "" { fds.push(bfazai.sys.PollFd { fd: c.fd, events: if c.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) } }
+
+pub fn Reader.close(mut r: Reader) needs { bfazai.sys.Sys } {
+    r.leave()
+    if std.mem.replace(mut r.session, .None) is .Some(c) {
+        let gone: bfazai.bus.Conn = c.clone()
+        gone.close()
+    }
+}
+
+fn Reader.leave(mut r: Reader) needs { bfazai.sys.Sys } {
+    if std.mem.replace(mut r.bus, .None) is .Some(c) {
+        let gone: bfazai.bus.Conn = c.clone()
+        gone.close()
+    }
+    r.above = ("", "")
+    r.me = ""
+    r.address = 0
+    r.scene = bfazai.spoken.Scene {}
+    r.shown = false
+}
+
+/// Answers what came in, joins and leaves.
+pub fn Reader.pump(mut r: Reader) needs { bfazai.sys.Sys } {
+    let heard: Vec<bfazai.bus.Msg> = []
+    let lost: bool = false
+    if std.mem.replace(mut r.session, .None) is .Some(had) {
+        let c: bfazai.bus.Conn = had.clone()
+        c.fill()
+        while c.next() is .Some(m) { heard.push(m.clone()) }
+        if c.dead == "" { r.session = .Some(move c) } else {
+            c.close()
+            lost = true
+        }
+    }
+    for m in heard { r.told(m) }
+    if lost { r.leave() }
+    heard = []
+    if std.mem.replace(mut r.bus, .None) is .Some(had) {
+        let c: bfazai.bus.Conn = had.clone()
+        c.fill()
+        while c.next() is .Some(m) { heard.push(m.clone()) }
+        lost = c.dead != ""
+        r.bus = .Some(move c)
+        if lost { r.leave() }
+    }
+    for m in heard { r.asked(m) }
+    r.flush()
+}
+
+fn Reader.flush(mut r: Reader) needs { bfazai.sys.Sys } {
+    if std.mem.replace(mut r.session, .None) is .Some(had) {
+        let c: bfazai.bus.Conn = had.clone()
+        if c.pending() { c.fill() }
+        r.session = .Some(move c)
+    }
+    if std.mem.replace(mut r.bus, .None) is .Some(had) {
+        let c: bfazai.bus.Conn = had.clone()
+        if c.pending() { c.fill() }
+        r.bus = .Some(move c)
+    }
+}
+
+/// What the session's bus says.
+fn Reader.told(mut r: Reader, m: bfazai.bus.Msg) needs { bfazai.sys.Sys } {
+    if m.kind == 4 && m.member == "PropertiesChanged" && m.body.len() > 1 && m.body[1].as_list() is .Some(all) {
+        for pair in all { if pair.as_list() is .Some(kv) && kv.len() == 2 && kv[0].as_text() == .Some("IsEnabled") { r.listens(kv[1].as_flag() ?? false) } }
+        return
+    }
+    if m.kind != 2 || m.reply_to == 0 || m.body.is_empty() { return }
+    if m.reply_to == r.enabled { r.listens(m.body[0].as_flag() ?? false) }
+    if m.reply_to == r.address && r.bus is .None {
+        let c: bfazai.bus.Conn = bfazai.bus.start(m.body[0].as_text() ?? "") catch { bfazai.Fail { .. } => return }
+        r.hello = c.greeted
+        r.bus = .Some(move c)
+    }
+}
+
+fn Reader.listens(mut r: Reader, yes: bool) needs { bfazai.sys.Sys } {
+    if !yes {
+        r.leave()
+        return
+    }
+    if r.bus is .Some(_) || r.address != 0 { return }
+    let .Some(had) = std.mem.replace(mut r.session, .None) else { return }
+    let c: bfazai.bus.Conn = had.clone()
+    r.address = call(mut c, "org.a11y.Bus", "/org/a11y/bus", "org.a11y.Bus", "GetAddress", "", [])
+    r.session = .Some(move c)
+}
+
+fn Reader.send(mut r: Reader, move m: bfazai.bus.Msg) -> u32 {
+    let .Some(had) = std.mem.replace(mut r.bus, .None) else { return 0 }
+    let c: bfazai.bus.Conn = had.clone()
+    let serial: u32 = c.send(move m) catch { bfazai.Fail { .. } => 0 }
+    r.bus = .Some(move c)
+    serial
+}
+
+// ---- what it looks like to a reader ----
+
+fn role(k: bfazai.spoken.Kind) -> (u64, str) {
+    match k {
+        .Heading => (83, "heading"),
+        .Text => (116, "static"),
+        .Button => (43, "push button"),
+        .Tab => (37, "page tab"),
+        .Item => (32, "list item"),
+        .Radio => (44, "radio button"),
+        .Check => (7, "check box"),
+        .Choice => (11, "combo box"),
+        .Option => (35, "menu item"),
+        .Entry => (79, "entry"),
+        .Link => (88, "link"),
+    }
+}
+
+fn states(t: bfazai.spoken.Thing) -> u64 {
+    let n: u64 = 1u64 << 25 | 1u64 << 30
+    if !t.off { n = n | 1u64 << 8 | 1u64 << 24 }
+    let plain: bool = t.kind == .Heading || t.kind == .Text
+    if !plain { n = n | 1u64 << 11 }
+    if t.focus { n = n | 1u64 << 12 }
+    match t.kind {
+        .Check => n = n | 1u64 << 41 | if t.on { 1u64 << 4 } else { 0 },
+        .Radio => n = n | 1u64 << 41 | if t.on { 1u64 << 4 } else { 0 },
+        .Tab => n = n | 1u64 << 22 | if t.on { 1u64 << 23 } else { 0 },
+        .Item => n = n | 1u64 << 22 | if t.on { 1u64 << 23 } else { 0 },
+        .Option => n = n | 1u64 << 22 | if t.on { 1u64 << 23 } else { 0 },
+        .Entry => n = n | 1u64 << 7 | 1u64 << 26,
+        _ => {},
+    }
+    n
+}
+
+/// Whether its words can be read by the character: all of what only says something, and an entry.
+fn wordy(t: bfazai.spoken.Thing) -> bool { t.kind == .Text || t.kind == .Heading || t.kind == .Entry }
+
+fn words(t: bfazai.spoken.Thing) -> str { if t.kind == .Entry { t.more.clone() } else { t.name.clone() } }
+
+fn Reader.point(r: Reader, end: str) -> bfazai.bus.Value { .List([text(r.me), text("$REACH/$end")]) }
+
+fn nobody() -> bfazai.bus.Value { .List([text(""), text(NOWHERE)]) }
+
+fn Reader.thing(r: Reader, end: str) -> Option<bfazai.spoken.Thing> {
+    for t in r.scene.all { if "${t.id}" == end { return .Some(t.clone()) } }
+    .None
+}
+
+fn Reader.within(r: Reader, end: str) -> Vec<str> {
+    if end == "root" { return if r.shown { ["window"] } else { [] } }
+    if end == "window" { r.scene.all.map { t => "${t.id}" } } else { [] }
+}
+
+struct Answer {
+    sig: str
+    body: Vec<bfazai.bus.Value>
+}
+
+fn answer(sig: str, move body: Vec<bfazai.bus.Value>) -> Option<Answer> { .Some(Answer { sig: sig.clone(), body }) }
+
+fn Reader.property(r: Reader, end: str, t: Option<bfazai.spoken.Thing>, name: str) -> Option<bfazai.bus.Value> {
+    match name {
+        "Name" => .Some(bfazai.bus.any("s", text(if t is .Some(x) { x.name.clone() } else if end == "root" { "bfazai" } else { r.scene.title.clone() }))),
+        "Description" => .Some(bfazai.bus.any("s", text(if t is .Some(x) && x.kind != .Entry { x.more.clone() } else { "" }))),
+        "Locale" => .Some(bfazai.bus.any("s", text(""))),
+        "HelpText" => .Some(bfazai.bus.any("s", text(""))),
+        "AccessibleId" => .Some(bfazai.bus.any("s", text(end))),
+        "ToolkitName" => .Some(bfazai.bus.any("s", text("bfazai"))),
+        "Version" => .Some(bfazai.bus.any("s", text(bfazai.VERSION))),
+        "AtspiVersion" => .Some(bfazai.bus.any("s", text("2.1"))),
+        "Id" => .Some(bfazai.bus.any("i", int(0))),
+        "ChildCount" => .Some(bfazai.bus.any("i", int(r.within(end).len()))),
+        "CharacterCount" => .Some(bfazai.bus.any("i", int(if t is .Some(x) { std.text.char_count(words(x)) } else { 0 }))),
+        "CaretOffset" => .Some(bfazai.bus.any("i", int(if t is .Some(x) && x.kind == .Entry { std.text.char_count(x.more) } else { 0 }))),
+        "Parent" => .Some(bfazai.bus.any("(so)", if end == "root" { .List([text(r.above.0), text(r.above.1)]) } else { r.point(if end == "window" { "root" } else { "window" }) })),
+        _ => .None,
+    }
+}
+
+fn part(s: str, from: i64, to: i64) -> str {
+    let out: str = ""
+    let i: i64 = 0
+    for c in s.chars() {
+        if i >= from && (to < 0 || i < to) { out.push(std.text.from_scalar(c)) }
+        i += 1
+    }
+    out
+}
+
+/// The line a character is in, in characters.
+fn line_around(s: str, at: i64) -> (i64, i64) {
+    let i: i64 = 0
+    let from: i64 = 0
+    for c in s.chars() {
+        i += 1
+        if c == 10 {
+            if at < i { return (from, i) }
+            from = i
+        }
+    }
+    (from, i)
+}
+
+fn arg(m: bfazai.bus.Msg, i: u64) -> i64 { if i < m.body.len() { m.body[i].as_int() ?? 0 } else { 0 } }
+
+fn word(m: bfazai.bus.Msg, i: u64) -> str { if i < m.body.len() { m.body[i].as_text() ?? "" } else { "" } }
+
+/// Where something is, from the window's corner.
+fn Reader.area(r: Reader, t: Option<bfazai.spoken.Thing>) -> bfazai.Rect {
+    if t is .Some(x) { return x.at }
+    let w: f64 = 0.0
+    let h: f64 = 0.0
+    for x in r.scene.all {
+        w = w.max(x.at.x + x.at.w)
+        h = h.max(x.at.y + x.at.h)
+    }
+    bfazai.Rect { x: 0.0, y: 0.0, w, h }
+}
+
+/// The answer to one question about one thing; `.None` for what bfazai doesn't know or offer.
+fn Reader.reply(r: Reader, end: str, t: Option<bfazai.spoken.Thing>, m: bfazai.bus.Msg) -> Option<Answer> {
+    match m.member {
+        "Get" => {
+            let .Some(v) = r.property(end, t, word(m, 1)) else { return .None }
+            answer("v", [v.clone()])
+        },
+        "GetAll" => {
+            let names: Vec<str> = match word(m, 0) {
+                "org.a11y.atspi.Accessible" => ["Name", "Description", "Parent", "ChildCount", "Locale", "AccessibleId", "HelpText"],
+                "org.a11y.atspi.Application" => ["ToolkitName", "Version", "AtspiVersion", "Id"],
+                "org.a11y.atspi.Text" => ["CharacterCount", "CaretOffset"],
+                _ => [],
+            }
+            let all: Vec<bfazai.bus.Value> = []
+            for n in names { if r.property(end, t, n) is .Some(v) { all.push(.List([text(n), v.clone()])) } }
+            answer("a{sv}", [.List(all)])
+        },
+        "GetChildAtIndex" => {
+            let kids: Vec<str> = r.within(end)
+            let i: i64 = arg(m, 0)
+            answer("(so)", [if i >= 0 && i.to_u64() < kids.len() { r.point(kids[i.to_u64()]) } else { nobody() }])
+        },
+        "GetChildren" => answer("a(so)", [.List(r.within(end).map { k => r.point(k) })]),
+        "GetIndexInParent" => {
+            let kids: Vec<str> = if end == "root" { [] } else { r.within(if end == "window" { "root" } else { "window" }) }
+            answer("i", [if kids.find_index({ k => k == end }) is .Some(i) { int(i) } else { .Int(-1) }])
+        },
+        "GetRelationSet" => answer("a(ua(so))", [.List([])]),
+        "GetRole" => answer("u", [int(if t is .Some(x) { role(x.kind).0 } else if end == "root" { 75 } else { 23 })]),
+        "GetRoleName" => answer("s", [text(if t is .Some(x) { role(x.kind).1.clone() } else if end == "root" { "application" } else { "frame" })]),
+        "GetLocalizedRoleName" => answer("s", [text(if t is .Some(x) { role(x.kind).1.clone() } else if end == "root" { "application" } else { "frame" })]),
+        "GetState" => {
+            let n: u64 = if t is .Some(x) { states(x) } else { 1u64 << 8 | 1u64 << 24 | 1u64 << 25 | 1u64 << 30 | if end == "window" && r.scene.front { 2 } else { 0 } }
+            answer("au", [.List([int(n & 0xffff_ffff), int(n >> 32)])])
+        },
+        "GetAttributes" => answer("a{ss}", [.List([])]),
+        "GetApplication" => answer("(so)", [r.point("root")]),
+        "GetInterfaces" => {
+            let all: Vec<str> = ["$SPI.Accessible", if end == "root" { "$SPI.Application" } else { "$SPI.Component" }]
+            if t is .Some(x) && wordy(x) { all.push("$SPI.Text") }
+            answer("as", [listed(all)])
+        },
+        "GetLocale" => answer("s", [text("")]),
+        "GetExtents" => {
+            let a: bfazai.Rect = r.area(t)
+            answer("(iiii)", [.List([whole(a.x), whole(a.y), whole(a.w), whole(a.h)])])
+        },
+        "GetPosition" => {
+            let a: bfazai.Rect = r.area(t)
+            answer("ii", [whole(a.x), whole(a.y)])
+        },
+        "GetSize" => {
+            let a: bfazai.Rect = r.area(t)
+            answer("ii", [whole(a.w), whole(a.h)])
+        },
+        "Contains" => answer("b", [.Flag(r.area(t).contains(bfazai.Point { x: arg(m, 0).to_f64(), y: arg(m, 1).to_f64() }))]),
+        "GetAccessibleAtPoint" => {
+            let found: str = end.clone()
+            for x in r.scene.all { if end == "window" && x.at.contains(bfazai.Point { x: arg(m, 0).to_f64(), y: arg(m, 1).to_f64() }) { found = "${x.id}" } }
+            answer("(so)", [r.point(found)])
+        },
+        "GetLayer" => answer("u", [int(if end == "window" { 7 } else { 3 })]),
+        // The keyboard moves by itself only.
+        "GrabFocus" => answer("b", [.Flag(false)]),
+        "GetText" => answer("s", [text(if t is .Some(x) { part(words(x), arg(m, 0), arg(m, 1)) } else { "" })]),
+        "GetStringAtOffset" => r.line(t, m),
+        "GetTextAtOffset" => r.line(t, m),
+        "GetNSelections" => answer("i", [int(0)]),
+        _ => .None,
+    }
+}
+
+fn Reader.line(r: Reader, t: Option<bfazai.spoken.Thing>, m: bfazai.bus.Msg) -> Option<Answer> {
+    let s: str = if t is .Some(x) { words(x) } else { "" }
+    let (from, to) = line_around(s, arg(m, 0))
+    answer("sii", [text(part(s, from, to)), .Int(from), .Int(to)])
+}
+
+/// What the readers' bus says.
+fn Reader.asked(mut r: Reader, m: bfazai.bus.Msg) {
+    if m.kind == 2 && m.reply_to != 0 && !m.body.is_empty() {
+        if m.reply_to == r.hello {
+            r.me = m.body[0].as_text() ?? ""
+            let at: bfazai.bus.Value = r.point("root")
+            r.embed = r.send(bfazai.bus.Msg { dest: "$SPI.Registry", path: "$REACH/root", iface: "$SPI.Socket", member: "Embed", sig: "(so)", body: [at] })
+        }
+        if m.reply_to == r.embed && m.body[0].as_list() is .Some(l) && l.len() == 2 { r.above = (l[0].as_text() ?? "", l[1].as_text() ?? "") }
+        return
+    }
+    if m.kind != 1 { return }
+    let back: bfazai.bus.Msg = bfazai.bus.Msg { kind: 2, dest: m.sender.clone(), reply_to: m.serial }
+    if m.iface == "org.freedesktop.DBus.Peer" {
+        let _ = r.send(back)
+        return
+    }
+    // Readers ask for a list to keep; from an empty one they go and ask each thing itself.
+    if m.path == "/org/a11y/atspi/cache" && m.member == "GetItems" {
+        back.sig = "a((so)(so)(so)iiassusau)"
+        back.body = [.List([])]
+        let _ = r.send(back)
+        return
+    }
+    let end: str = if m.path.starts_with("$REACH/") { m.path[REACH.len() + 1..m.path.len()].clone() } else { "" }
+    let t: Option<bfazai.spoken.Thing> = r.thing(end)
+    if end != "root" && !(end == "window" && r.shown) && t is .None { back.error = "$DBUS.Error.UnknownObject" } else if r.reply(end, t, m) is .Some(a) {
+        back.sig = a.sig.clone()
+        back.body = a.body.clone()
+    } else { back.error = "$DBUS.Error.UnknownMethod" }
+    if back.error != "" { back.kind = 3 }
+    if m.flags & 1 == 0 { let _ = r.send(back) }
+}
+
+// ---- what happens ----
+
+fn Reader.event(mut r: Reader, end: str, kind: str, member: str, detail: str, a: i64, b: i64, move v: bfazai.bus.Value) { let _ = r.send(bfazai.bus.Msg { kind: 4, path: "$REACH/$end", iface: "$SPI.Event.$kind", member: member.clone(), sig: "siiva{sv}", body: [text(detail), .Int(a), .Int(b), v, .List([])] }) }
+
+fn Reader.state(mut r: Reader, end: str, what: str, on: bool) { r.event(end, "Object", "StateChanged", what, if on { 1 } else { 0 }, 0, bfazai.bus.any("s", text(""))) }
+
+/// Takes in what is there now, `.None` for no window, and tells what is different.
+pub fn Reader.tell(mut r: Reader, now: Option<bfazai.spoken.Scene>) needs { bfazai.sys.Sys } {
+    if !r.on() { return }
+    let shown: bool = now is .Some(_)
+    let scene: bfazai.spoken.Scene = now.clone() ?? bfazai.spoken.Scene {}
+    if shown == r.shown && scene == r.scene { return }
+    let window: bfazai.bus.Value = bfazai.bus.any("(so)", r.point("window"))
+    if r.shown && !shown {
+        if r.scene.front { r.active(false) }
+        r.event("root", "Object", "ChildrenChanged", "remove", 0, 0, window.clone())
+    }
+    let was: bfazai.spoken.Scene = std.mem.replace(mut r.scene, scene.clone())
+    let before: bool = r.shown
+    r.shown = shown
+    if shown && !before { r.event("root", "Object", "ChildrenChanged", "add", 0, 0, window) }
+    if shown && was.front != scene.front { r.active(scene.front) }
+    if !shown { return r.flush() }
+    for t in was.all { if !scene.all.any({ x => x.id == t.id }) { r.event("window", "Object", "ChildrenChanged", "remove", 0, 0, bfazai.bus.any("(so)", r.point("${t.id}"))) } }
+    for i in 0..scene.all.len() {
+        let t: bfazai.spoken.Thing = scene.all[i].clone()
+        let end: str = "${t.id}"
+        let .Some(o) = was.all.find({ x => x.id == t.id }) else {
+            r.event("window", "Object", "ChildrenChanged", "add", i.to_i64(), 0, bfazai.bus.any("(so)", r.point(end)))
+            if t.focus { r.state(end, "focused", true) }
+            continue
+        }
+        let old: bfazai.spoken.Thing = o.clone()
+        if old.name != t.name { r.event(end, "Object", "PropertyChange", "accessible-name", 0, 0, bfazai.bus.any("s", text(t.name))) }
+        if t.kind == .Entry && old.more != t.more { r.typed(end, old.more, t.more) }
+        if old.on != t.on { r.state(end, if t.kind == .Check || t.kind == .Radio { "checked" } else { "selected" }, t.on) }
+        if old.off != t.off {
+            r.state(end, "enabled", !t.off)
+            r.state(end, "sensitive", !t.off)
+        }
+        if old.focus != t.focus { r.state(end, "focused", t.focus) }
+    }
+    r.flush()
+}
+
+fn Reader.active(mut r: Reader, on: bool) {
+    r.event("window", "Window", if on { "Activate" } else { "Deactivate" }, "", 0, 0, bfazai.bus.any("s", text("")))
+    r.state("window", "active", on)
+}
+
+/// Tells what was typed or erased at the end of an entry.
+fn Reader.typed(mut r: Reader, end: str, was: str, now: str) {
+    let at: u64 = 0
+    while at < was.len() && at < now.len() && was.byte(at) == now.byte(at) { at += 1 }
+    let at: u64 = now.floor_char_boundary(was.floor_char_boundary(at))
+    let from: i64 = std.text.char_count(now[0..at].clone()).to_i64()
+    let gone: str = was[at..was.len()].clone()
+    let come: str = now[at..now.len()].clone()
+    if gone != "" { r.event(end, "Object", "TextChanged", "delete", from, std.text.char_count(gone).to_i64(), bfazai.bus.any("s", text(gone))) }
+    if come != "" { r.event(end, "Object", "TextChanged", "insert", from, std.text.char_count(come).to_i64(), bfazai.bus.any("s", text(come))) }
+    r.event(end, "Object", "TextCaretMoved", "", std.text.char_count(now).to_i64(), 0, bfazai.bus.any("s", text("")))
+}
+
+/// Has it said now, wherever the reader is.
+pub fn Reader.say(mut r: Reader, s: bfazai.spoken.Say) needs { bfazai.sys.Sys } {
+    if !r.on() || s.text == "" { return }
+    r.event("root", "Object", "Announcement", "", if s.now { 2 } else { 1 }, 0, bfazai.bus.any("s", text(s.text)))
+    r.flush()
+}

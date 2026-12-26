@@ -1,0 +1,103 @@
+namespace bfazai.atspi
+
+/// A reader that has joined, and the bus's end of its line.
+fn joined() -> (Reader, bfazai.bus.Conn) needs { bfazai.sys.Sys } fails { bfazai.sys.SysError } {
+    let (ours, theirs) = bfazai.sys.socket_pair()?
+    let r: Reader = none()
+    r.bus = .Some(bfazai.bus.over(ours))
+    r.me = ":1.7"
+    r.above = (":1.0", "/org/a11y/atspi/accessible/root")
+    (r, bfazai.bus.over(theirs))
+}
+
+fn heard(mut c: bfazai.bus.Conn) -> Vec<bfazai.bus.Msg> needs { bfazai.sys.Sys } {
+    c.fill()
+    let out: Vec<bfazai.bus.Msg> = []
+    while c.next() is .Some(m) { out.push(m.clone()) }
+    out
+}
+
+fn ask(mut r: Reader, mut c: bfazai.bus.Conn, end: str, member: str, sig: str, body: Vec<bfazai.bus.Value>) -> bfazai.bus.Msg needs { bfazai.sys.Sys } {
+    let _ = c.send(bfazai.bus.Msg { path: "$REACH/$end", iface: "$SPI.Accessible", member: member.clone(), sig: sig.clone(), body: body.clone() }) catch { bfazai.Fail { .. } => 0 }
+    c.fill()
+    r.pump()
+    let all: Vec<bfazai.bus.Msg> = heard(mut c)
+    assert all.len() == 1
+    all[0].clone()
+}
+
+fn thing(id: u64, kind: bfazai.spoken.Kind, name: str) -> bfazai.spoken.Thing { bfazai.spoken.Thing { id, kind, name: name.clone(), at: bfazai.Rect { x: 10.0 * id.to_f64(), y: 0.0, w: 10.0, h: 10.0 } } }
+
+fn scene() -> bfazai.spoken.Scene {
+    let typed: bfazai.spoken.Thing = thing(3, .Entry, "Model")
+    typed.more = "olá"
+    bfazai.spoken.Scene { title: "bfazai", all: [thing(1, .Text, "one\ntwo"), thing(2, .Button, "Allow"), typed], front: true }
+}
+
+fn name_of(m: bfazai.bus.Msg) -> str { "${m.member}:${m.body[0].as_text() ?? ""}:${m.body[1].as_int() ?? 0}:${m.path[REACH.len() + 1..m.path.len()]}" }
+
+test "a reader can walk to everything, and press nothing" {
+    provide { bfazai.sys.Sys } {
+        let (r, c) = joined()?
+        r.tell(.Some(scene()))
+        let _ = heard(mut c)
+        let kids: Vec<bfazai.bus.Value> = ask(mut r, mut c, "window", "GetChildren", "", []).body[0].as_list() ?? []
+        assert kids.len() == 3
+        assert ask(mut r, mut c, "2", "GetRoleName", "", []).body[0].as_text() == .Some("push button")
+        assert ask(mut r, mut c, "2", "GetIndexInParent", "", []).body[0].as_int() == .Some(1)
+        let name: bfazai.bus.Msg = ask(mut r, mut c, "2", "Get", "ss", [text("$SPI.Accessible"), text("Name")])
+        assert name.sig == "v" && name.body[0].as_text() == .Some("Allow")
+        assert ask(mut r, mut c, "1", "GetText", "ii", [.Int(4), .Int(-1)]).body[0].as_text() == .Some("two")
+        assert ask(mut r, mut c, "1", "GetStringAtOffset", "iu", [.Int(5), .Int(3)]).body[0].as_text() == .Some("two")
+        for member in ["DoAction", "SetTextContents", "GetActions"] {
+            let no: bfazai.bus.Msg = ask(mut r, mut c, "2", member, "", [])
+            assert no.kind == 3 && no.error == "$DBUS.Error.UnknownMethod"
+        }
+        assert ask(mut r, mut c, "2", "GrabFocus", "", []).body[0].as_flag() == .Some(false)
+        assert ask(mut r, mut c, "99", "GetRole", "", []).error == "$DBUS.Error.UnknownObject"
+        let _ = c.send(bfazai.bus.Msg { path: "/org/a11y/atspi/cache", iface: "$SPI.Cache", member: "GetItems" }) catch { bfazai.Fail { .. } => 0 }
+        c.fill()
+        r.pump()
+        let kept: Vec<bfazai.bus.Msg> = heard(mut c)
+        assert kept.len() == 1 && kept[0].kind == 2 && (kept[0].body[0].as_list() ?? [text("x")]).is_empty()
+        r.close()
+        c.close()
+    }
+}
+
+test "only what changed is told" {
+    provide { bfazai.sys.Sys } {
+        let (r, c) = joined()?
+        r.tell(.Some(scene()))
+        assert heard(mut c).map({ m => m.member.clone() }) == ["ChildrenChanged", "Activate", "StateChanged", "ChildrenChanged", "ChildrenChanged", "ChildrenChanged"]
+        r.tell(.Some(scene()))
+        assert heard(mut c).is_empty()
+        let now: bfazai.spoken.Scene = scene()
+        now.all[1].focus = true
+        now.all[2].more = "olé!"
+        r.tell(.Some(now))
+        // The common start isn't told again, and is counted in letters.
+        assert heard(mut c).map({ m => name_of(m) }) == ["StateChanged:focused:1:2", "TextChanged:delete:2:3", "TextChanged:insert:2:3", "TextCaretMoved::4:3"]
+        r.tell(.None)
+        assert heard(mut c).map({ m => m.member.clone() }) == ["Deactivate", "StateChanged", "ChildrenChanged"]
+        r.say(bfazai.spoken.Say { text: "Run this?", now: true })
+        let said: Vec<bfazai.bus.Msg> = heard(mut c)
+        assert said.len() == 1 && said[0].member == "Announcement" && said[0].body[1].as_int() == .Some(2) && said[0].body[3].as_text() == .Some("Run this?")
+        r.close()
+        c.close()
+    }
+}
+
+test "nothing is told before anybody listens or after they stop" {
+    provide { bfazai.sys.Sys } {
+        let (r, c) = joined()?
+        r.above = ("", "")
+        r.tell(.Some(scene()))
+        r.say(bfazai.spoken.Say { text: "Hello" })
+        assert heard(mut c).is_empty() && !r.shown
+        r.above = (":1.0", "/x")
+        r.told(bfazai.bus.Msg { kind: 4, member: "PropertiesChanged", sig: "sa{sv}as", body: [text("org.a11y.Status"), .List([.List([text("IsEnabled"), bfazai.bus.any("b", .Flag(false))])]), .List([])] })
+        assert !r.on() && r.bus is .None
+        c.close()
+    }
+}

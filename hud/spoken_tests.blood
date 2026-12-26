@@ -1,0 +1,64 @@
+namespace bfazai.view
+
+fn names(s: bfazai.spoken.Scene) -> Vec<str> { s.all.map { t => t.name.clone() } }
+
+test "a question is said once when it shows, and again when all of it was seen" {
+    let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let a: bfazai.Approval = ask()
+    a.detail = lines(80)
+    a.note = "It\u{202e} looks"
+    v.news(.State { state: .Waiting, reason: "" }, 1)
+    v.news(.Asked(a), 1)
+    assert v.take_says().is_empty()
+    let _ = presses(mut v, mut t)
+    v.showed(10)
+    let first: Vec<bfazai.spoken.Say> = v.take_says()
+    assert first.len() == 1 && first[0].now && first[0].text.starts_with("Run this command?") && first[0].text.contains("Page Down goes on")
+    // What hides or turns text around is named.
+    assert !first[0].text.contains("\u{202e}")
+    v.showed(20)
+    assert v.take_says().is_empty()
+    while v.scroll(40.0) {
+        let _ = presses(mut v, mut t)
+        v.showed(30)
+    }
+    let last: Vec<bfazai.spoken.Say> = v.take_says()
+    assert last.len() == 1 && last[0].text.contains("That was all of it. Enter allows it")
+}
+
+test "no key is named that wouldn't work" {
+    let v: View = view()
+    v.news(.Health(bfazai.Health { takeover: "no input group" }), 1)
+    v.news(.State { state: .Waiting, reason: "" }, 1)
+    v.news(.Asked(ask()), 1)
+    let _ = look(mut v, mut bfazai.paint.letters(.None), 1)
+    let all: Vec<bfazai.spoken.Say> = v.take_says()
+    assert all.len() == 1 && all[0].text.contains("ctl approve") && !all[0].text.contains("Enter allows")
+}
+
+test "a reply is read when it is finished, and never beside a question" {
+    let v: View = view()
+    v.news(.State { state: .Thinking, reason: "" }, 1)
+    v.news(.Delta("There are"), 1)
+    let nowhere: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    assert !names(v.spoken([], nowhere, false, 1)).contains("There are") && v.take_says().is_empty()
+    v.news(.Asked(ask()), 2)
+    assert names(v.spoken([], nowhere, true, 2)).contains("rm -r build")
+    v.news(.Answered { id: "ap", allowed: true, expired: false }, 3)
+    v.news(.Assistant("There are 12."), 4)
+    v.news(.State { state: .Done, reason: "" }, 4)
+    assert names(v.spoken([], nowhere, false, 5)).contains("There are 12.")
+    assert v.take_says().map({ s => s.text.clone() }) == ["There are 12."]
+}
+
+test "Allow is there but off until it takes a press" {
+    let v: View = view()
+    v.news(.State { state: .Waiting, reason: "" }, 1)
+    v.news(.Asked(ask()), 1)
+    let at: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 9.0, h: 9.0 }
+    let _ = look(mut v, mut bfazai.paint.letters(.None), 1)
+    let b: Vec<Button> = [Button { at, press: .Allow }]
+    assert v.spoken(b, at, true, 2).all.any({ t => t.name == "Allow" && t.off })
+    assert v.spoken(b, at, true, 2 + ARM).all.any({ t => t.name == "Allow" && !t.off })
+}

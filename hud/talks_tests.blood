@@ -1,0 +1,181 @@
+/// What the window does with conversations that go on, and what else it gained: selecting, searching
+/// models, starting at login, the input group and the shortcuts.
+namespace bfazai.pages
+
+fn talk(id: str, updated: i64, n: u64) -> bfazai.config.Old {
+    let o: bfazai.config.Old = bfazai.config.Old { id: id.clone(), title: id.clone(), updated, lines: [] }
+    for i in 0..n { o.lines.push(said("user", "$id says $i")) }
+    o
+}
+
+test "a conversation that goes on shows at once and the one being read stays" {
+    let p: Pages = Pages { olds: [talk("b", 20, 1), talk("a", 10, 1)] }
+    let _ = p.act(.Pick(1))
+    p.live(talk("c", 30, 2), true)
+    assert p.olds.map({ o => o.id.clone() }) == ["c", "b", "a"] && p.picked == 2 && p.current == "c" && p.busy
+    p.live(talk("c", 31, 3), false)
+    assert p.olds[0].lines.len() == 3 && p.picked == 2
+    // The file is written later and may be older than what the daemon said.
+    p.saved([talk("c", 30, 2), talk("d", 40, 1)], ["d.json", "b.json", "a.json"])
+    assert p.olds.map({ o => o.id.clone() }) == ["d", "c", "b", "a"] && p.olds[1].lines.len() == 3 && p.picked == 3
+    // Deleted elsewhere.
+    p.saved([], ["d.json", "b.json"])
+    assert p.olds.map({ o => o.id.clone() }) == ["d", "c", "b"] && p.picked == 0
+    // One that nobody said anything in isn't listed.
+    p.live(talk("e", 50, 0), false)
+    assert p.olds.len() == 3 && p.current == "e"
+}
+
+test "new messages keep the end in sight only for who was there" {
+    let p: Pages = Pages { olds: [talk("a", 10, 60)], current: "a" }
+    drawn(mut p)
+    p.live(talk("a", 11, 61), true)
+    drawn(mut p)
+    assert p.body_at == 0.0
+    let _ = p.key(.End)
+    let end: f64 = p.body_end
+    p.live(talk("a", 12, 62), true)
+    drawn(mut p)
+    assert p.body_end > end && p.body_at == p.body_end
+}
+
+test "a new conversation is offered while bfazai has nothing to do" {
+    let p: Pages = two()
+    drawn(mut p)
+    assert !offers(p, .New)
+    p.up = true
+    assert press(mut p, .New) is .New
+    p.busy = true
+    drawn(mut p)
+    assert !offers(p, .New)
+}
+
+test "words are selected with the mouse and copied, or all of it" {
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let p: Pages = two()
+    p.olds[0].lines[1].detail = "one\ntwo\nthree"
+    drawn(mut p)
+    let at: bfazai.Point = bfazai.Point { x: p.paper_x + 5.0, y: p.paper_y + p.paper.parts[1].y + 5.0 }
+    assert p.on_words(at)
+    p.grab(t, at, true)
+    assert p.key(.Copy) is .Copy(s) && s == "One"
+    p.grab(t, at, false)
+    assert p.key(.Copy) is .Nothing
+    assert p.drag(t, bfazai.Point { x: at.x + 40.0, y: p.paper_y + p.paper.parts[2].y + 5.0 })
+    p.drop()
+    assert !p.drag(t, at)
+    assert p.key(.Copy) is .Copy(s) && s.contains("Clicking")
+    // Without a selection every step is copied in full.
+    assert p.key(.Escape) is .Nothing && p.chosen is .None
+    assert press(mut p, .Copy) is .Copy(s) && s == "You\nOne\n\nClicking\none\ntwo\nthree\n\nbfazai\nDone" && p.copied == .Some(.Copy)
+    let _ = p.key(.All)
+    assert p.key(.Copy) is .Copy(s) && s.starts_with("You\nOne") && !s.contains("three")
+    // Another conversation has no selection.
+    let _ = p.act(.Pick(1))
+    assert p.chosen is .None
+}
+
+test "a step opens in full, one or all" {
+    let p: Pages = two()
+    p.olds[0].lines[1].detail = "one\ntwo\nthree"
+    // Offered the first time it is drawn.
+    drawn(mut p)
+    assert offers(p, .Full)
+    let _ = press(mut p, .More(1))
+    drawn(mut p)
+    assert p.paper.parts.any({ x => x.text.src == "one\ntwo\nthree" })
+    let _ = press(mut p, .More(1))
+    let _ = press(mut p, .Full)
+    drawn(mut p)
+    assert p.paper.parts.any({ x => x.text.src == "one\ntwo\nthree" })
+}
+
+test "typing in the model menu searches it" {
+    let p: Pages = Pages { tab: 1, models_of: "opencode" }
+    p.settings.agent = "opencode"
+    for i in 0..20 { p.models.push("maker/Big-$i") }
+    p.models.push("other/small")
+    let _ = press(mut p, .Open(MODEL))
+    for c in ["b", "I", "g"] { let _ = p.key(.Text(c.clone())) }
+    assert p.menu_list().len() == 21
+    let _ = p.key(.Text("-19"))
+    drawn(mut p)
+    assert p.menu_list() == [.Set(MODEL, 20), .Edit] && p.settings.model == ""
+    // Esc leaves the search first.
+    assert p.key(.Escape) is .Nothing && p.menu is .Some(_) && p.find == ""
+    for c in ["-", "1", "9"] { let _ = p.key(.Text(c.clone())) }
+    assert p.key(.Enter) is .Save && p.settings.model == "maker/Big-19"
+    // What isn't on the list can be used as it was typed.
+    let _ = press(mut p, .Open(MODEL))
+    let _ = p.key(.Text("mine/x"))
+    drawn(mut p)
+    assert p.menu_list() == [.Edit] && p.key(.Enter) is .Save && p.settings.model == "mine/x"
+}
+
+test "the language hint is typed" {
+    let p: Pages = Pages { tab: 1 }
+    p.body_at = 9999.0
+    let _ = press(mut p, .Language)
+    assert p.key(.Text("pt-BR")) is .Nothing && p.key(.Enter) is .Save && p.settings.language == "pt-BR" && p.settings.model == ""
+}
+
+test "starting at login changes the system and not the settings" {
+    let p: Pages = Pages { tab: 1, body_at: 9999.0 }
+    drawn(mut p)
+    // Nothing to switch until the system answered.
+    assert !offers(p, .Set(STARTUP, 0)) && p.act(.Set(STARTUP, 0)) is .Nothing
+    p.startup = .Some(bfazai.autostart.State {})
+    assert press(mut p, .Set(STARTUP, 0)) is .Startup(on) && on
+    assert p.startup is .Some(s) && s.on
+    // One change at a time.
+    assert p.act(.Set(STARTUP, 1)) is .Nothing
+    p.starting = false
+    p.startup = .Some(bfazai.autostart.State { on: true, reason: .Elsewhere })
+    drawn(mut p)
+    assert !offers(p, .Set(STARTUP, 1)) && !offers(p, .Set(STARTUP, 0))
+}
+
+test "joining the input group is offered only where it helps, and not while bfazai works" {
+    let p: Pages = Pages { tab: 2, report: ["  fail  Takeover       can't read the keyboard"], group: .Outside, group_command: "pkexec x" }
+    p.busy = true
+    drawn(mut p)
+    assert !offers(p, .Group) && p.act(.Group) is .Nothing
+    p.busy = false
+    assert press(mut p, .Group) is .Group && p.act(.Group) is .Nothing
+    p.adding = false
+    p.report = ["  ok    Takeover       bfazai stops"]
+    drawn(mut p)
+    assert !offers(p, .Group)
+}
+
+test "the shortcuts to copy are the packaged ones" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let file: str = std.sys.Fs.read_text("packaging/niri-binds.kdl")?
+        let active: Vec<str> = file.lines().filter { l => l != "" && !l.starts_with("//") }
+        assert NIRI_BINDS.trim().lines() == active
+        let p: Pages = Pages { tab: 2, body_at: 9999.0 }
+        assert press(mut p, .Binds) is .Copy(s) && s.trim() == NIRI_BINDS.trim()
+        p.sway = true
+        assert p.act(.Binds) is .Copy(s) && s.contains("bindsym $$mod+Mod1+space exec bfazai ctl talk")
+    }
+}
+
+test "a screen reader is told of the page, of what is chosen and where the keyboard is" {
+    let p: Pages = Pages { olds: [talk("a", 10, 2)] }
+    drawn(mut p)
+    let s: bfazai.spoken.Scene = p.spoken(true)
+    assert s.front && s.all.any({ t => t.kind == .Tab && t.name == "Conversations" && t.on })
+    assert s.all.any({ t => t.kind == .Item && t.name == "a" && t.on }) && s.all.any({ t => t.kind == .Text && t.name == "a says 1" })
+    assert s.all.any({ t => t.name == "Delete this conversation" })
+    let _ = p.act(.Tab(1))
+    drawn(mut p)
+    let s: bfazai.spoken.Scene = p.spoken(true)
+    assert s.all.any({ t => t.kind == .Radio && t.name.starts_with("Ask before: ") && t.on })
+    assert s.all.any({ t => t.kind == .Heading && t.name == "Safety" }) && !s.all.any({ t => t.name == "" })
+    let _ = p.key(.Tab)
+    drawn(mut p)
+    assert p.spoken(true).all.filter({ t => t.focus }).len() == 1
+    // Every number is there once.
+    let ids: Set<u64> = Set.new()
+    for t in s.all { assert ids.insert(t.id) }
+}

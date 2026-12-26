@@ -61,6 +61,7 @@ fn tool_lines() -> Vec<(str, str, str)> { [
     ("click", "Clicking “a “b” c”", "Clicking “a “b” c”"),
     ("click", "Clicking “Send", "Clicking “Send”"),
     ("click", "Clicking “12:30”", "Clicking “12:30”"),
+    ("open_file", "Opening “notes.md”", "Opening “notes.md”"),
     ("focus_window", "Focusing “Windows11 H264”", "Focusing “Windows11 H264”"),
     ("press_keys", "Something else", "Pressing"),
 ] }
@@ -83,7 +84,7 @@ test "every tool has a line" {
 
 // A new tool fails here until `rule` says how it is spoken and the table shows it.
 test "every built-in tool is decided" {
-    provide { std.sys.Host } {
+    provide { bfazai.sys.Sys, std.sys.Host } {
         let names: Vec<str> = bfazai.tools.open().names()
         assert names.len() > 30
         for n in names {
@@ -136,8 +137,9 @@ test "the title of a tool that isn't built in" {
 // The questions are compared with the ones the brain asks, so a reworded one isn't lost silently.
 test "an approval is one of the fixed questions" {
     provide { std.sys.Host } {
-        let src: str = std.sys.Fs.read_text("brain.blood")?
-        for q in QUESTIONS { if q != "Allow this for good?" { assert src.contains("(\"$q\", ") } }
+        let src: str = ""
+        for f in ["brain.blood", "brain_plugins.blood", "safety/changes.blood"] { src.push(std.sys.Fs.read_text(f)?) }
+        for q in QUESTIONS { if q != "Allow this for good?" { std.test.assert_eq(q, src.contains("\"$q\""), true) } }
     }
     let known: Line = question(asked("Run this command?"))
     assert known == Line { sort: .Urgent, text: "I need your answer. Run this command?", id: "a" }

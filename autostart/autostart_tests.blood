@@ -1,0 +1,12 @@
+namespace bfazai.autostart
+
+test "a state reads back from its line" {
+    for s in [State {}, State { on: true }, State { on: true, reason: .OtherCopy, detail: "/a b/c" }, State { reason: .Unavailable }] { assert read(s.line()) == .Some(s.clone()) }
+    for l in ["", "on", "maybe plain", "on odd", "bfazai: it broke"] { assert read(l) is .None }
+}
+
+test "what still starts bfazai after it was turned off is the user's" {
+    assert State { on: true }.after_off().reason == .Elsewhere && !State { on: true }.after_off().can_change()
+    assert State {}.after_off() == State {}
+    assert State { on: true, reason: .OtherCopy }.note().contains("another copy")
+}

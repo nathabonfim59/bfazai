@@ -1,24 +1,9 @@
 /// niri's IPC socket: one JSON request per connection, one JSON line back.
 namespace bfazai.niri
 
-pub struct Window {
-    pub id: str
-    pub app: str
-    pub title: str
-    pub pid: i64 = 0
-    pub output: str = ""
-    pub workspace: str = ""
-    pub focused: bool = false
-    pub bounds: Option<bfazai.Rect> = .None
-}
-
 const UNAVAILABLE: str = "niri: IPC unavailable (NIRI_SOCKET unset or unreachable)"
 
-pub fn available() -> bool needs { std.sys.Env } { (std.sys.Env.var("NIRI_SOCKET") ?? "").trim() != "" }
-
-fn call(request: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { bfazai.Fail } {
-    let path: str = (std.sys.Env.var("NIRI_SOCKET") ?? "").trim()
-    if path == "" { fail bfazai.Fail { msg: UNAVAILABLE.clone() } }
+fn call(path: str, request: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     let fd: i32 = bfazai.sys.unix_connect(path) catch { e => fail bfazai.Fail { msg: "$UNAVAILABLE: ${e.text()}" } }
     defer bfazai.sys.close(fd)
     if bfazai.sys.write_some(fd, std.bytes.of_str("$request\n")) is .None { fail bfazai.Fail { msg: UNAVAILABLE.clone() } }
@@ -37,8 +22,8 @@ fn call(request: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Env, std
     v
 }
 
-fn ask(what: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { bfazai.Fail } {
-    let v: std.json.Value = call("\"$what\"")?
+fn ask(path: str, what: str) -> std.json.Value needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let v: std.json.Value = call(path, "\"$what\"")?
     let ok: std.json.Value = v.get("Ok") catch { NotFound { .. } => fail bfazai.Fail { msg: "niri: reply lacks $what" } }
     ok.get(what) catch { NotFound { .. } => fail bfazai.Fail { msg: "niri: reply lacks $what" } }
 }
@@ -62,18 +47,18 @@ fn pair_at(v: std.json.Value, key: str) -> Option<(f64, f64)> {
 }
 
 /// Every window. Bounds are known only where niri reports a position on an active workspace.
-pub fn windows() -> Vec<Window> needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { bfazai.Fail } {
-    let ws: std.json.Value = ask("Windows")?
-    let spaces: std.json.Value = ask("Workspaces")?
-    let outs: std.json.Value = ask("Outputs") catch { bfazai.Fail { .. } => std.json.Value.Null }
+pub fn windows(path: str) -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let ws: std.json.Value = ask(path, "Windows")?
+    let spaces: std.json.Value = ask(path, "Workspaces")?
+    let outs: std.json.Value = ask(path, "Outputs") catch { bfazai.Fail { .. } => std.json.Value.Null }
     describe(ws, spaces, outs)
 }
 
-fn describe(ws: std.json.Value, spaces: std.json.Value, outs: std.json.Value) -> Vec<Window> {
-    let out: Vec<Window> = []
+fn describe(ws: std.json.Value, spaces: std.json.Value, outs: std.json.Value) -> Vec<bfazai.windows.Window> {
+    let out: Vec<bfazai.windows.Window> = []
     for i in 0..ws.len() {
         let .Some(w) = ws.at_view(i) else { continue }
-        let win: Window = Window {
+        let win: bfazai.windows.Window = bfazai.windows.Window {
             id: "niri:${id_at(w, "id") ?? 0}",
             app: text_at(w, "app_id"),
             title: text_at(w, "title"),
@@ -105,23 +90,23 @@ fn place(w: std.json.Value, outs: std.json.Value, output: str) -> Option<bfazai.
 }
 
 /// The output with keyboard focus, or "".
-pub fn focused_output() -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
-    try { text_at(ask("FocusedOutput")?, "name") } catch { bfazai.Fail { .. } => "" }
+pub fn focused_output(path: str) -> str needs { bfazai.sys.Sys, std.sys.Clock } {
+    try { text_at(ask(path, "FocusedOutput")?, "name") } catch { bfazai.Fail { .. } => "" }
 }
 
 /// The process of the focused window, 0 when there is none to tell.
-pub fn focused_pid() -> i64 needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
-    let v: std.json.Value = ask("FocusedWindow") catch { bfazai.Fail { .. } => return 0 }
+pub fn focused_pid(path: str) -> i64 needs { bfazai.sys.Sys, std.sys.Clock } {
+    let v: std.json.Value = ask(path, "FocusedWindow") catch { bfazai.Fail { .. } => return 0 }
     if v.get_view("pid") is .Some(p) { p.as_i64() ?? 0 } else { 0 }
 }
 
 /// Asks niri to focus a window; `is_focused` tells when it happened.
-pub fn focus(id: str) needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } fails { bfazai.Fail } {
+pub fn focus(path: str, id: str) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
     if !id.starts_with("niri:") { fail bfazai.Fail { msg: "niri: not a niri window id: ${bfazai.quote(id)}" } }
     let n: u64 = std.num.parse_u64(id[5..id.len()]) catch { _ => fail bfazai.Fail { msg: "niri: not a niri window id: ${bfazai.quote(id)}" } }
-    let _ = call("{\"Action\":{\"FocusWindow\":{\"id\":$n}}}")?
+    let _ = call(path, "{\"Action\":{\"FocusWindow\":{\"id\":$n}}}")?
 }
 
-pub fn is_focused(id: str) -> bool needs { bfazai.sys.Sys, std.sys.Env, std.sys.Clock } {
-    try { "niri:${id_at(ask("FocusedWindow")?, "id") ?? 0}" == id } catch { bfazai.Fail { .. } => false }
+pub fn is_focused(path: str, id: str) -> bool needs { bfazai.sys.Sys, std.sys.Clock } {
+    try { "niri:${id_at(ask(path, "FocusedWindow")?, "id") ?? 0}" == id } catch { bfazai.Fail { .. } => false }
 }

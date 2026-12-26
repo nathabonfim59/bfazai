@@ -1,5 +1,7 @@
 namespace bfazai.pages
 
+fn said(who: str, text: str) -> bfazai.config.Said { bfazai.config.Said { who: who.clone(), text: text.clone(), status: if who == "step" { "ok" } else { "" } } }
+
 fn drawn(mut p: Pages) {
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
     let _ = p.draw(960.0, 680.0, 1.0, mut t, 0)
@@ -21,7 +23,7 @@ fn pick(mut p: Pages, field: u64, i: u64) -> Job {
 fn offers(p: Pages, what: Do) -> bool { p.hits.any({ h => h.1 == what }) }
 
 fn two() -> Pages {
-    let a: bfazai.config.Old = bfazai.config.Old { id: "a", title: "One", updated: 0, lines: [("user", "One"), ("step", "Clicking"), ("assistant", "Done")] }
+    let a: bfazai.config.Old = bfazai.config.Old { id: "a", title: "One", updated: 0, lines: [said("user", "One"), said("step", "Clicking"), said("assistant", "Done")] }
     let b: bfazai.config.Old = a.clone()
     b.id = "b"
     Pages { olds: [a, b], current: "b" }
@@ -87,7 +89,7 @@ test "setup runs its checks when it is first opened" {
 
 test "scrolling stops at the ends" {
     let p: Pages = two()
-    for _ in 0..60 { p.olds[0].lines.push(("assistant", "word")) }
+    for _ in 0..60 { p.olds[0].lines.push(said("assistant", "word")) }
     drawn(mut p)
     p.scroll(-50.0, false)
     assert p.body_at == 0.0
@@ -237,16 +239,16 @@ test "every page can be drawn" {
 
 fn sample() -> Pages {
     let h: i64 = 3_600_000_000_000
-    let mail: Vec<(str, str)> = [
-        ("user", "Open my inbox and read me the first mail"), ("step", "Looking at the screen"), ("step", "Clicking “Inbox”"), ("step", "Clicking “Ana Souza” (failed)"), ("step", "Looking at the screen"),
-        ("assistant", "The first mail is from Ana: a reunião mudou para quinta às 10. She asks you to bring the notes from last week, and wants to know whether the small room is enough."),
-        ("user", "Tell her Thursday works"), ("step", "Clicking “Reply”"), ("step", "Typing 42 characters"), ("assistant", "I wrote the reply and left it open. Say send when you want it sent."),
+    let mail: Vec<bfazai.config.Said> = [
+        said("user", "Open my inbox and read me the first mail"), said("step", "Looking at the screen"), said("step", "Clicking “Inbox”"), bfazai.config.Said { who: "step", text: "Clicking “Ana Souza”", status: "failed", error: "No element has that name" }, said("step", "Looking at the screen"),
+        said("assistant", "The first mail is from Ana: a reunião mudou para quinta às 10. She asks you to bring the notes from last week, and wants to know whether the small room is enough."),
+        said("user", "Tell her Thursday works"), said("step", "Clicking “Reply”"), bfazai.config.Said { who: "step", text: "Typing 42 characters", status: "ok", detail: "Hi Ana,\n\nThursday at 10 works.\nI'll bring the notes." }, bfazai.config.Said { who: "step", text: "Running a command", status: "denied", detail: "rm notes.txt", error: "You didn't allow it" }, said("assistant", "I wrote the reply and left it open. Say send when you want it sent."),
     ]
     let all: Vec<bfazai.config.Old> = [
         bfazai.config.Old { id: "a", title: "Open my inbox and read me the first mail", updated: 100 * h - 120_000_000_000, lines: mail.clone() },
-        bfazai.config.Old { id: "b", title: "Turn the volume down a little", updated: 98 * h, lines: [("user", "Turn the volume down a little"), ("step", "Running a command"), ("assistant", "The volume is at 40% now.")] },
+        bfazai.config.Old { id: "b", title: "Turn the volume down a little", updated: 98 * h, lines: [said("user", "Turn the volume down a little"), bfazai.config.Said { who: "step", text: "Running a command", status: "ok", detail: "wpctl set-volume @DEFAULT_AUDIO_SINK@ 40%", how: "Runs with sh, stops after 30s", note: "Turns it down" }, said("assistant", "The volume is at 40% now.")] },
         bfazai.config.Old { id: "c", title: "Find the invoice from the electricity company and put it in the folder for taxes", updated: 60 * h, lines: mail },
-        bfazai.config.Old { id: "d", title: "", updated: 20 * h, lines: [("user", "")] },
+        bfazai.config.Old { id: "d", title: "", updated: 20 * h, lines: [said("user", "")] },
     ]
     Pages { olds: all, current: "a", picked: 2 }
 }
@@ -261,11 +263,17 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         let all: Vec<(str, Pages, f64, f64)> = []
         let p: Pages = sample()
         p.light = light
+        p.up = true
         p.hover = .Some(.Pick(1))
         all.push(("conversations", p.clone(), 980.0, 760.0))
         p.sure = true
         p.hover = .Some(.Sure)
         all.push(("conversations-delete", p.clone(), 980.0, 760.0))
+        p.sure = false
+        p.hover = .Some(.Full)
+        p.opened = bfazai.paper.Open { all: true }
+        p.chosen = .Some((bfazai.paper.Spot { part: 3, at: 4 }, bfazai.paper.Spot { part: 7, at: 9 }))
+        all.push(("conversations-full", p.clone(), 980.0, 760.0))
         p = Pages { light }
         all.push(("conversations-empty", p.clone(), 980.0, 760.0))
         p.tab = 1
@@ -275,10 +283,19 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         p.body_at = 0.0
         p.menu = .Some(MODEL)
         p.hover = .Some(.Set(1, 2))
+        p.startup = .Some(bfazai.autostart.State { on: true })
         p.settings.approvals = .Yolo
         all.push(("settings-menu", p.clone(), 980.0, 760.0))
-        p.menu = .None
+        p.settings.agent = "opencode"
+        p.models_of = "opencode"
+        for i in 0..14 { p.models.push("provider/model-$i") }
         p.hover = .None
+        p.find = "del 1"
+        p.ring = true
+        all.push(("settings-search", p.clone(), 980.0, 760.0))
+        p.find = ""
+        p.menu = .None
+        p.settings.agent = ""
         p.edit = .Some("claude-x")
         p.note = "Saved"
         p.ring = true
@@ -287,6 +304,9 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         p = Pages { light, tab: 2, report: good.clone() }
         all.push(("setup", p.clone(), 980.0, 760.0))
         p.report = poor.clone()
+        p.report[6] = "  fail  Takeover       can't read your keyboard and mouse"
+        p.group = .Outside
+        p.group_command = "/usr/bin/pkexec --disable-internal-agent /usr/sbin/usermod -aG input ana"
         all.push(("setup-problems", p.clone(), 980.0, 760.0))
         p.report = []
         p.checking = true

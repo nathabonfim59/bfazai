@@ -1,0 +1,40 @@
+/// What a screen reader is told is there: a list of named things, made from what the capsule and the
+/// window hold. No system's name for anything is in here.
+///
+/// Nothing can be pressed through a reader. The agent has a tool that presses things the same way,
+/// and must not be able to answer its own questions; the keyboard does everything.
+namespace bfazai.spoken
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Heading, Text, Button, Tab, Item, Radio, Check, Choice, Option, Entry, Link }
+
+@derive(Eq)
+pub struct Thing {
+    /// The same for the same thing as long as it is there; never 0.
+    pub id: u64
+    pub kind: Kind
+    pub name: str
+    pub more: str = ""
+    /// Chosen, or switched on.
+    pub on: bool = false
+    /// It can't be used yet.
+    pub off: bool = false
+    pub focus: bool = false
+    pub at: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+/// Everything in one window.
+@derive(Eq)
+pub struct Scene {
+    pub title: str = ""
+    pub all: Vec<Thing> = []
+    /// The keyboard is here.
+    pub front: bool = false
+}
+
+/// Something to say out loud now, without anybody going there.
+pub struct Say {
+    pub text: str
+    /// It can't wait for what is being said.
+    pub now: bool = false
+}

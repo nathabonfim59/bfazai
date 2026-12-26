@@ -1,0 +1,51 @@
+namespace bfazai.feed
+
+fn talk(n: u64) -> str {
+    let c: bfazai.Conversation = bfazai.Conversation { id: "conv-1", updated: 7 }
+    for i in 0..n { c.messages.push(bfazai.Message { role: .User, text: "m$i", at: 6 }) }
+    "{\"known\":\"conv-1:$n\",\"busy\":true,\"conversation\":${bfazai.config.conversation_json(c)}}"
+}
+
+/// Pumps until something is new.
+fn next(mut f: Feed, mut s: bfazai.ipc.Server, answers: Vec<str>, mut asked: Vec<str>) -> Vec<Fresh> needs { bfazai.sys.Sys, std.sys.Host } {
+    for _ in 0..200 {
+        f.hurry()
+        let got: Vec<Fresh> = f.pump(std.sys.Clock.now())
+        if !got.is_empty() { return got }
+        let gone: Vec<u64> = []
+        for r in s.pump(bfazai.origin.Commands {}, mut gone) {
+            let i: u64 = std.num.min(asked.len(), answers.len() - 1)
+            asked.push(if r.params.get_view("Known") is .Some(k) { k.as_str() ?? "" } else { "?" })
+            s.reply(r.conn, r.id, answers[i], "")
+        }
+    }
+    []
+}
+
+test "a window hears how the conversation goes on, and when the daemon is gone" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("feed")?
+        defer dir.close_quiet()
+        let path: str = "${dir.path()}/s/sock"
+        let f: Feed = open(path)
+        assert f.pump(std.sys.Clock.now()).is_empty() && !f.up
+        // Nobody there: it doesn't try again at once.
+        assert f.due() >= std.sys.Clock.now() + EVERY
+        let s: bfazai.ipc.Server = bfazai.ipc.open(path)?
+        let asked: Vec<str> = []
+        let answers: Vec<str> = [talk(1), "", talk(2)]
+        let one: Vec<Fresh> = next(mut f, mut s, answers, mut asked)
+        assert f.up && one.len() == 1 && one[0] is .Talk { old, busy } && old.lines.len() == 1 && busy
+        let two: Vec<Fresh> = next(mut f, mut s, answers, mut asked)
+        assert two[0] is .Talk { old, .. } && old.lines.len() == 2 && old.lines[1].text == "m1"
+        assert asked == ["", "conv-1:1", "conv-1:1"]
+        s.close()
+        let last: Vec<Fresh> = []
+        for _ in 0..100 {
+            last = f.pump(std.sys.Clock.now())
+            if !last.is_empty() { break }
+        }
+        assert last.len() == 1 && last[0] is .Gone && !f.up
+        f.close()
+    }
+}

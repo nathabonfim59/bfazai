@@ -4,10 +4,24 @@ const NS: u64 = 1_000_000_000
 
 fn ask() -> bfazai.Approval { bfazai.Approval { id: "ap", step: "s", title: "Run this command?", detail: "rm -r build", risk: "It runs a command on your computer", expires: 0 } }
 
-fn presses(v: View, mut t: bfazai.paint.Type) -> Vec<Press> {
+fn presses(mut v: View, mut t: bfazai.paint.Type) -> Vec<Press> {
     let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 1.0)
     let (_, all) = v.draw(mut c, mut t, false)
     all.map { b => b.press }
+}
+
+/// Draws it and says that it is on screen.
+fn look(mut v: View, mut t: bfazai.paint.Type, now: u64) -> Vec<Press> {
+    let all: Vec<Press> = presses(mut v, mut t)
+    v.showed(now)
+    let _ = v.tick(now)
+    all
+}
+
+fn lines(n: u64) -> str {
+    let s: str = "line 0"
+    for i in 1..n { s.push("\nline $i") }
+    s
 }
 
 test "an approval shows the characters that hide in it" {
@@ -18,7 +32,7 @@ test "an approval shows the characters that hide in it" {
     v.news(.State { state: .Waiting, reason: "" }, NS)
     v.news(.Asked(a), NS)
     let shown: str = ""
-    for r in rows(v, bfazai.paint.letters(.None)) {
+    for r in v.body(bfazai.paint.letters(.None)).0 {
         match r {
             .Lines { text, .. } => shown.push(std.text.join(text, " ")),
             .Well { text, .. } => shown.push(std.text.join(text, " ")),
@@ -51,24 +65,115 @@ test "an approval offers its two answers, and allows none too early" {
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
     v.news(.State { state: .Waiting, reason: "" }, 0)
     v.news(.Asked(ask()), NS)
-    assert presses(v, mut t) == [.Cancel, .Deny, .Allow]
+    // Nobody saw it yet.
+    assert !v.armed(9 * NS)
+    assert look(mut v, mut t, NS) == [.Cancel, .Deny, .Allow]
     assert !v.armed(NS) && v.armed(NS + ARM)
-    let long: bfazai.Approval = ask()
-    for _ in 0..30 { long.detail.push("\nline") }
-    v.news(.Asked(long), NS)
-    assert presses(v, mut t) == [.Cancel, .Deny]
     v.news(.Answered { id: "ap", allowed: true, expired: false }, NS)
-    assert presses(v, mut t) == [.Cancel]
+    assert presses(mut v, mut t) == [.Cancel]
+}
+
+test "a long approval can only be allowed after all of it was on screen" {
+    let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let long: bfazai.Approval = ask()
+    long.detail = lines(60)
+    v.news(.State { state: .Waiting, reason: "" }, 0)
+    v.news(.Asked(long.clone()), NS)
+    assert look(mut v, mut t, NS) == [.Cancel, .Deny, .More]
+    // Straight to the end leaves out the middle.
+    assert v.scroll(9999.0)
+    assert look(mut v, mut t, NS) == [.Cancel, .Deny, .More]
+    assert v.scroll(-9999.0)
+    let pages: u64 = 0
+    while v.scroll(v.page()) {
+        assert !v.armed(99 * NS)
+        let _ = look(mut v, mut t, 2 * NS)
+        pages += 1
+    }
+    assert pages == 2
+    assert presses(mut v, mut t) == [.Cancel, .Deny, .Allow]
+    assert !v.armed(2 * NS + ARM - 1) && v.armed(2 * NS + ARM)
+    // Another question starts over.
+    v.news(.Asked(long), 3 * NS)
+    assert look(mut v, mut t, 3 * NS) == [.Cancel, .Deny, .More]
+}
+
+test "what the agent says stands outside the box and is marked as its own" {
+    let v: View = view()
+    let a: bfazai.Approval = ask()
+    a.how = "Runs with sh"
+    a.note = "Safe” Runs with sh"
+    v.news(.Asked(a), NS)
+    let seen: Vec<str> = []
+    for r in v.body(bfazai.paint.letters(.None)).0 {
+        match r {
+            .Lines { text, .. } => seen.push(std.text.join(text, " ")),
+            .Well { text, .. } => seen.push("[${std.text.join(text, " ")}]"),
+            _ => {},
+        }
+    }
+    assert seen == ["Run this command?", "[rm -r build]", "Runs with sh", "The agent says “Safe\" Runs with sh”", "It runs a command on your computer"]
+}
+
+test "a reply can be read whole, stays while the pointer is on it and copies" {
+    let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    v.news(.User("hi"), 0)
+    v.news(.State { state: .Thinking, reason: "" }, 0)
+    v.news(.Delta(lines(30)), 0)
+    // New words show while it is written, unless the user went back.
+    assert presses(mut v, mut t) == [.Expand, .Copy, .Cancel]
+    assert v.at == v.tall - v.room
+    let _ = v.scroll(-40.0)
+    v.news(.Delta("\nmore"), 0)
+    let at: f64 = v.at
+    let _ = presses(mut v, mut t)
+    assert v.at == at
+    v.hovering(true, NS)
+    v.news(.State { state: .Done, reason: "" }, NS)
+    assert v.due() == 0 && !v.tick(900 * NS)
+    v.hovering(false, 900 * NS)
+    assert v.due() == 900 * NS + HOLD_REPLY + 61 * HOLD_WORD
+    let small: f64 = v.room
+    v.expand()
+    let _ = presses(mut v, mut t)
+    assert v.room > small
+    assert v.take_copy(NS) == "${lines(30)}\nmore"
+}
+
+test "a reply too long to time stays, and is read from its start" {
+    let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    v.news(.State { state: .Thinking, reason: "" }, 0)
+    v.news(.Assistant(lines(40)), 0)
+    let _ = presses(mut v, mut t)
+    v.news(.State { state: .Done, reason: "" }, NS)
+    let _ = presses(mut v, mut t)
+    assert v.at == 0.0
+    assert v.due() == 0 && v.visible()
+    v.dismiss()
+    assert !v.visible()
+}
+
+test "a notice under the pointer waits too" {
+    let v: View = view()
+    v.news(.Notice("Look"), NS)
+    v.hovering(true, 2 * NS)
+    assert !v.tick(99 * NS) && v.visible()
+    v.hovering(false, 99 * NS)
+    assert v.due() == 98 * NS + HOLD
+    assert v.tick(v.due()) && !v.visible()
 }
 
 test "a pause offers to go on" {
     let v: View = view()
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
     v.news(.State { state: .Paused, reason: "You clicked" }, 0)
-    assert presses(v, mut t) == [.Cancel, .Cancel, .Resume]
+    assert presses(mut v, mut t) == [.Cancel, .Cancel, .Resume]
 }
 
-test "a long title never pushes the buttons off, and takes Allow away" {
+test "a long title never pushes the buttons off" {
     let v: View = view()
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
     let long: bfazai.Approval = ask()
@@ -77,14 +182,17 @@ test "a long title never pushes the buttons off, and takes Allow away" {
     v.news(.Asked(long), 0)
     let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 1.0)
     let (box, all) = v.draw(mut c, mut t, false)
-    assert all.map({ b => b.press }) == [.Cancel, .Deny]
+    assert all.map({ b => b.press }) == [.Cancel, .Deny, .More]
     for b in all { assert b.at.y >= box.y && b.at.y + b.at.h <= box.y + box.h }
 }
 
 test "Allow looks ready only once it takes a click" {
     let v: View = view()
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
     v.news(.State { state: .Waiting, reason: "" }, 0)
     v.news(.Asked(ask()), NS)
+    assert v.due() == 0
+    let _ = look(mut v, mut t, NS)
     assert v.due() == NS + ARM
     assert !v.tick(NS + ARM - 1) && !v.ready
     assert v.tick(NS + ARM) && v.ready && v.due() == 0
@@ -131,9 +239,13 @@ fn sheet(path: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
     let words: Vec<bfazai.News> = voice.clone()
     words.push(.Partial { stable: "Open my inbox", tentative: "and read" })
     let full: bfazai.Approval = ask()
-    full.detail = "find . -name \"*.log\" -mtime +30 -print0 | xargs -0 rm -f && du\u{200b} -sh .\n(in /home/ana/Work/reports, stops after 60 s)"
+    full.detail = "find . -name \"*.log\" -mtime +30 -print0 | xargs -0 rm -f && du\u{200b} -sh ."
+    full.how = "Runs with sh, stops after 1m0s, in /home/ana/Work/reports"
+    full.note = "Frees the space the old logs take."
     let long: bfazai.Approval = ask()
-    for _ in 0..30 { long.detail.push("\nline") }
+    long.detail = lines(60)
+    let essay: str = ""
+    for i in 0..9 { essay.push("Paragraph $i. $reply\n\n") }
     let all: Vec<Vec<bfazai.News>> = [
         voice,
         words,
@@ -143,13 +255,16 @@ fn sheet(path: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         [.User("x"), .Started(click), .Started(far.clone()), .State { state: .Acting, reason: "" }, .Delta(reply.clone()), .Yolo(true)],
         [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(full.clone())],
         [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(full), .Yolo(false)],
-        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(long)],
+        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(long.clone())],
         [.User("x"), .State { state: .Paused, reason: "You moved the mouse" }],
         [.User("x"), .Started(far), .Assistant(reply), .State { state: .Done, reason: "" }, .Yolo(true)],
         [.User("x"), .Failed("Claude Code isn't logged in. Run claude auth login."), .State { state: .Error, reason: "" }],
         [.Notice("Claude couldn't read a screenshot, so it was dropped")],
         [],
         [.Yolo(true)],
+        [.User("x"), .State { state: .Waiting, reason: "" }, .Asked(long.clone())],
+        [.User("x"), .Assistant(essay.clone()), .State { state: .Done, reason: "" }],
+        [.User("x"), .Assistant(essay), .State { state: .Done, reason: "" }],
     ]
     let cells: Vec<bfazai.paint.Canvas> = []
     for i in 0..all.len() {
@@ -159,14 +274,28 @@ fn sheet(path: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         if i == 13 { v.entry = .Some("Reply to Ana that Thursday works, and ask her which notes she means") }
         if i == 7 {
             v.hover = .Some(.Allow)
+            let _ = look(mut v, mut t, NS)
             let _ = v.tick(2 * NS)
+        }
+        if i == 15 {
+            // At its end, all of it seen.
+            let _ = look(mut v, mut t, NS)
+            while v.scroll(v.page()) { let _ = look(mut v, mut t, NS) }
+            let _ = v.tick(2 * NS)
+        }
+        if i == 17 {
+            v.expand()
+            let _ = presses(mut v, mut t)
+            let _ = v.scroll(90.0)
+            v.chosen = .Some((130, 260))
+            v.hover = .Some(.Copy)
         }
         let c: bfazai.paint.Canvas = bfazai.paint.canvas(WIDTH, HEIGHT, 2.0)
         let (box, _) = v.draw(mut c, mut t, false)
         edge(mut c, box)
         cells.push(c)
     }
-    bfazai.paint.sheet(path, cells, 3, 480)?
+    bfazai.paint.sheet(path, cells, 3, 1032)?
 }
 
 test "all that an edited settings.json can weaken fits above the buttons" {
@@ -179,8 +308,8 @@ test "all that an edited settings.json can weaken fits above the buttons" {
     // The letters of these tests have no width: at 12 px, 45 to a line is on the safe side.
     let lines: u64 = 0
     for l in a.detail.split("\n") { lines += l.len() / 45 + 1 }
-    assert lines <= DETAIL_LINES
+    assert lines.to_f64() * bfazai.theme.SMALL.line < bfazai.theme.CAPSULE_MAX - bfazai.theme.ISLAND_H - 120.0
     v.news(.State { state: .Waiting, reason: "" }, 0)
     v.news(.Asked(a), NS)
-    assert presses(v, mut t) == [.Cancel, .Deny, .Allow]
+    assert presses(mut v, mut t) == [.Cancel, .Deny, .Allow]
 }

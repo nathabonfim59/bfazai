@@ -1,0 +1,149 @@
+/// Starting at login on Linux: the systemd user unit. The package installs one; without it, as in a
+/// build from source, bfazai writes one of its own and takes it away again.
+namespace bfazai.systemd
+
+const UNIT: str = "bfazai.service"
+/// The first line of a unit bfazai wrote. It never touches one without it.
+const MARK: str = "# Written by bfazai when you turned on Start at login. Turning it off deletes this file."
+const UNIT_MAX: u64 = 65536
+const TIME: u64 = 10000
+
+pub struct Host {
+    /// The user's own units.
+    dir: str
+    /// This program.
+    exe: str
+    systemctl: Vec<str>
+}
+
+pub fn host(exe: str) -> Host needs { std.sys.Host } { Host { dir: "${bfazai.config.base("XDG_CONFIG_HOME", ".config")}/systemd/user", exe: exe.clone(), systemctl: ["systemctl", "--user"] } }
+
+fn bad(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }
+
+/// bfazai's own unit, but for its path and the mark the packaged one.
+fn unit_text(exe: str) -> str {
+    let s: str = """
+$MARK
+[Unit]
+Description=bfazai voice computer-use assistant (daemon)
+PartOf=graphical-session.target
+After=niri.service
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=${quoted(exe)} daemon
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+
+""".trim()
+    s.push("\n")
+    s
+}
+
+/// A path as ExecStart= takes it: quoted, with systemd's own expansions off.
+fn quoted(s: str) -> str { "\"${s.replace("\\", "\\\\").replace("\"", "\\\"").replace("%", "%%").replace("$$", "$$$$").replace("\n", "\\n")}\"" }
+
+fn Host.file(h: Host) -> str { "${h.dir}/$UNIT" }
+
+/// Runs systemctl; whether it ended well, and everything it said.
+fn Host.run(h: Host, args: Vec<str>) -> (bool, str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let env: Vec<str> = ["LC_ALL=C"]
+    for kv in std.sys.Env.vars() { if !kv.0.starts_with("LC_") && kv.0 != "LANG" { env.push("${kv.0}=${kv.1}") } }
+    let argv: Vec<str> = h.systemctl.clone()
+    for a in args { argv.push(a.clone()) }
+    let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "/" }) catch { e => fail bad("systemctl: ${e.text()}") }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let end: u64 = std.sys.Clock.now() + TIME * bfazai.MS
+    let code: bfazai.sys.Exit = .Running
+    while std.sys.Clock.now() < end {
+        let _ = bfazai.sys.wait_one(c.stdout, bfazai.sys.POLLIN, 20)
+        let _ = bfazai.sys.read_some(c.stdout, mut out, 65536)
+        let _ = bfazai.sys.read_some(c.stderr, mut out, 65536)
+        code = c.try_wait()
+        if code != .Running { break }
+    }
+    if code == .Running {
+        let _ = c.kill_group()
+        let _ = c.try_wait()
+    } else {
+        // What it said last.
+        while bfazai.sys.read_some(c.stdout, mut out, 65536) is .Data(_) {}
+        while bfazai.sys.read_some(c.stderr, mut out, 65536) is .Data(_) {}
+    }
+    c.close_pipes()
+    if code == .Running { fail bad("systemctl didn't answer in time") }
+    (code == .Code(0), std.text.from_utf8_lossy(out.view_of()).trim())
+}
+
+fn Host.must(h: Host, args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let (ok, said) = h.run(args)?
+    if !ok { fail bad("systemctl ${args[0]}: $said") }
+}
+
+/// The unit bfazai wrote, "" when there is none.
+fn Host.own(h: Host) -> str needs { std.sys.Host } fails { bfazai.Fail } {
+    let there: bool = std.sys.Fs.exists(h.file()) ?? true
+    if !there { return "" }
+    let kind: std.sys.FileKind = try { std.sys.Fs.lstat(h.file())?.kind } catch { std.sys.IoError { .. } => return "" }
+    // A link is the user's.
+    if kind != .File { return "" }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(h.file(), UNIT_MAX) catch { _ => fail bad("can't read ${h.file()}") }
+    let s: str = std.text.from_utf8_lossy(raw.view_of())
+    if s.starts_with("$MARK\n") { s } else { "" }
+}
+
+/// systemctl's word for the unit.
+fn Host.enabled(h: Host) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    // It ends with an error for everything but enabled.
+    let (_, word) = h.run(["is-enabled", UNIT])?
+    if word != "" && !word.contains(" ") && !word.contains("\n") { return word }
+    // An older systemctl. Without the unit's name it is the bus that is missing.
+    if word.contains(UNIT) && (word.contains("No such file or directory") || word.contains("does not exist")) { return "not-found" }
+    fail bad("systemctl: ${if word == "" { "no answer" } else { word }}")
+}
+
+pub fn Host.state(h: Host) -> bfazai.autostart.State needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let word: str = h.enabled()?
+    match word {
+        "disabled" => return bfazai.autostart.State {},
+        "not-found" => return bfazai.autostart.State {},
+        "enabled" => {},
+        "enabled-runtime" => {},
+        _ => return bfazai.autostart.State { reason: .Unavailable, detail: "systemctl --user says bfazai is $word." },
+    }
+    let own: str = h.own()?
+    if own != "" && own != unit_text(h.exe) { return bfazai.autostart.State { on: true, reason: .OtherCopy, detail: h.file() } }
+    bfazai.autostart.State { on: true }
+}
+
+/// Turns it on or off for the next login. It neither starts nor stops bfazai now.
+pub fn Host.set(h: Host, on: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let word: str = h.enabled()?
+    let own: str = h.own()?
+    if on {
+        if word == "not-found" || own != "" && own != unit_text(h.exe) {
+            h.write(own != "")?
+            h.must(["daemon-reload"])?
+        }
+        h.must(["enable", UNIT])?
+        return
+    }
+    if word == "not-found" && own == "" { return }
+    h.must(["disable", UNIT])?
+    if own == "" { return }
+    std.sys.Fs.remove(h.file()) catch { std.sys.IoError { .. } => fail bad("can't delete ${h.file()}") }
+    h.must(["daemon-reload"])?
+}
+
+/// Puts bfazai's unit in place, over an older one of its own only.
+fn Host.write(h: Host, over: bool) needs { std.sys.Host } fails { bfazai.Fail } {
+    std.sys.Fs.make_dir_all(h.dir) catch { std.sys.IoError { .. } => fail bad("can't create ${h.dir}") }
+    if !over {
+        let taken: bool = try { let _ = std.sys.Fs.lstat(h.file())?; true } catch { std.sys.IoError { .. } => false }
+        if taken { fail bad("you made ${h.file()} yourself, so bfazai leaves it alone") }
+    }
+    std.sys.Fs.write_durable(h.file(), std.bytes.of_str(unit_text(h.exe)), .Ordered) catch { std.sys.IoError { .. } => fail bad("can't write ${h.file()}") }
+}

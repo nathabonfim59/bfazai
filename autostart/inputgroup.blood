@@ -1,0 +1,101 @@
+/// Adding the user to the input group, which lets bfazai see that they touched the mouse or keyboard.
+/// It is one fixed command, run as root by polkit's pkexec, which asks for the password in the
+/// desktop's own window. Nothing in it comes from settings, the environment or the agent.
+namespace bfazai.inputgroup
+
+const NAME: str = "input"
+const FILE_MAX: u64 = 4194304
+
+/// Where the user stands with the group.
+@derive(Copy, Eq, Show)
+pub enum Standing {
+    /// It can't be read, or this system has no such group or user.
+    Unknown
+    Outside
+    /// A member, but this session began before that: a new login is needed.
+    Waiting
+    /// This process has the group.
+    Inside
+}
+
+/// What the system says about it: the files of users and groups and this process's own.
+struct System {
+    passwd: str = ""
+    group: str = ""
+    status: str = ""
+    uid: u32 = 0
+    pkexec: bool = false
+    usermod: str = ""
+}
+
+fn text(path: str) -> str needs { std.sys.Host } {
+    // /proc says nothing about its size, so it is read as it comes.
+    let raw: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "" }
+    if raw.len() > FILE_MAX { "" } else { std.text.from_utf8_lossy(raw) }
+}
+
+fn program(path: str) -> bool needs { std.sys.Host } {
+    try {
+        let s: std.sys.Stat = std.sys.Fs.lstat(path)?
+        s.kind == .File && s.mode & 0o111 != 0
+    } catch { std.sys.IoError { .. } => false }
+}
+
+fn system() -> System needs { bfazai.sys.Sys, std.sys.Host } {
+    let s: System = System { passwd: text("/etc/passwd"), group: text("/etc/group"), status: text("/proc/self/status"), uid: bfazai.sys.my_uid(), pkexec: program("/usr/bin/pkexec") }
+    for p in ["/usr/sbin/usermod", "/usr/bin/usermod"] { if s.usermod == "" && program(p) { s.usermod = p.clone() } }
+    s
+}
+
+/// A name that is safe as an argument and reads as itself.
+fn plain(name: str) -> bool {
+    if name == "" || name.len() > 64 || name.starts_with("-") || name.starts_with(".") { return false }
+    for i in 0..name.len() {
+        let b: u8 = name.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '.' || b == '-') { return false }
+    }
+    true
+}
+
+fn System.user(s: System) -> str {
+    // Root needs no group.
+    if s.uid == 0 { return "" }
+    for l in s.passwd.lines() {
+        let f: Vec<str> = l.split(":")
+        if f.len() > 3 && f[2] == "${s.uid}" { return if plain(f[0]) { f[0].clone() } else { "" } }
+    }
+    ""
+}
+
+fn System.standing(s: System) -> Standing {
+    let user: str = s.user()
+    for l in s.group.lines() {
+        let f: Vec<str> = l.split(":")
+        if f.len() < 4 || f[0] != NAME { continue }
+        for m in s.status.lines() { if m.starts_with("Groups:") && m.replace("\t", " ").split(" ").contains(f[2]) { return .Inside } }
+        if user == "" { return .Unknown }
+        return if f[3].split(",").contains(user) { .Waiting } else { .Outside }
+    }
+    .Unknown
+}
+
+/// Without the internal agent pkexec never asks on a terminal nobody looks at.
+fn System.command(s: System) -> Vec<str> {
+    let user: str = s.user()
+    if user == "" || !s.pkexec || s.usermod == "" { [] } else { ["/usr/bin/pkexec", "--disable-internal-agent", s.usermod.clone(), "-aG", NAME.clone(), user] }
+}
+
+pub fn standing() -> Standing needs { bfazai.sys.Sys, std.sys.Host } { system().standing() }
+
+/// Exactly what adding runs, to show before it does; empty when it can't.
+pub fn command() -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } { system().command() }
+
+/// Why nothing changed, from pkexec's exit code, or "".
+pub fn problem(code: i32) -> str {
+    match code {
+        0 => "",
+        126 => "Nothing was changed: the password wasn't given.",
+        127 => "Nothing was changed: the password wasn't accepted, or your system couldn't ask for it because no polkit agent runs. You can also run the command in a terminal.",
+        _ => "That didn't work. Run the command in a terminal.",
+    }
+}
