@@ -1,0 +1,19 @@
+namespace bfazai.runkey
+
+test "the Run key is read with Task Manager's switch, and others' entries are left alone" {
+    let exe: str = "C:/Users/Zé Maria/bfazai.exe"
+    let own: str = "\"C:\\Users\\Zé Maria\\bfazai.exe\" daemon"
+    assert line(exe) == own
+    assert !state_of(Found {}, exe).on
+    assert state_of(Found { cmd: own.clone() }, exe) == bfazai.autostart.State { on: true }
+    assert !state_of(Found { cmd: own.clone(), off: true }, exe).on
+    let other: bfazai.autostart.State = state_of(Found { cmd: "\"D:\\old\\bfazai.exe\" daemon" }, exe)
+    assert other.on && other.reason == .OtherCopy && other.detail == "D:\\old\\bfazai.exe"
+    for cmd in ["bfazai.exe", "\"C:\\x\\bfazai.exe\" daemon --demo", "\"C:\\x\\notbfazai.exe\" daemon", "powershell -c \"bfazai\""] {
+        let s: bfazai.autostart.State = state_of(Found { cmd: cmd.clone() }, exe)
+        assert s.on && s.reason == .Elsewhere && s.detail == cmd
+    }
+    assert state_of(Found { cmd: own, off: true, link: "x.lnk" }, exe).reason == .Elsewhere
+    // A download keeps the name it came with.
+    assert wrote("\"C:\\Downloads\\bfazai-0.2.0.exe\" daemon", "C:/Downloads/bfazai-0.2.0.exe") != ""
+}

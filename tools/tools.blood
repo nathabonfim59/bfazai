@@ -251,7 +251,7 @@ fn agent_note(a: std.json.Value) -> str {
 /// How a command runs. A folder with odd characters is quoted, so that it can't pass for more.
 fn command_how(dir: str, secs: u64) -> str {
     let odd: bool = dir.contains("  ") || dir.trim() != dir || bfazai.visible.command(dir) != dir || dir.contains("\n") || dir.contains("\t")
-    "Runs with sh, stops after ${duration(secs)}, in ${if odd { bfazai.quote(dir) } else { dir.clone() }}"
+    "Runs with ${if std.os.windows() { "cmd.exe" } else { "sh" }}, stops after ${duration(secs)}, in ${if odd { bfazai.quote(dir) } else { dir.clone() }}"
 }
 
 fn at_text(p: bfazai.Point) -> str { "(${bfazai.num(p.x)}, ${bfazai.num(p.y)})" }

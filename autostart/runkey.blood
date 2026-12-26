@@ -1,0 +1,61 @@
+/// Starting at login on Windows: a value of the user's Run key. Task Manager keeps a switch of its own for
+/// each beside it, and the user may have put a shortcut into the Startup folder instead.
+namespace bfazai.runkey
+
+const RUN: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+const SWITCHES: str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\"
+const NAME: str = "bfazai"
+
+/// What the system says about it now.
+struct Found {
+    /// The command in the Run key, "" when there is none.
+    cmd: str = ""
+    /// Task Manager turned it off.
+    off: bool = false
+    /// A shortcut to bfazai in the Startup folder that is on.
+    link: str = ""
+}
+
+fn line(exe: str) -> str { "\"${exe.replace("/", "\\")}\" daemon" }
+
+fn same(a: str, b: str) -> bool { std.text.ascii_lower_str(a) == std.text.ascii_lower_str(b) }
+
+/// The program of a command that bfazai writes, for this copy or another; "" for anything else.
+fn wrote(cmd: str, exe: str) -> str {
+    if same(cmd, line(exe)) { return exe.clone() }
+    let parts: Vec<str> = cmd.split("\"")
+    if parts.len() != 3 || parts[0] != "" || parts[2] != " daemon" { return "" }
+    let low: str = std.text.ascii_lower_str(parts[1])
+    if low.ends_with("\\bfazai.exe") || low.ends_with("\\bfazaiw.exe") { parts[1].clone() } else { "" }
+}
+
+fn state_of(f: Found, exe: str) -> bfazai.autostart.State {
+    if f.cmd != "" {
+        let from: str = wrote(f.cmd, exe)
+        if from == "" { return bfazai.autostart.State { on: !f.off, reason: .Elsewhere, detail: f.cmd.clone() } }
+        if !f.off { return if same(f.cmd, line(exe)) { bfazai.autostart.State { on: true } } else { bfazai.autostart.State { on: true, reason: .OtherCopy, detail: from } } }
+    }
+    if f.link != "" { return bfazai.autostart.State { on: true, reason: .Elsewhere, detail: f.link.clone() } }
+    bfazai.autostart.State {}
+}
+
+fn found() -> Found needs { bfazai.sys.Sys, std.sys.Host } {
+    let f: Found = Found { cmd: bfazai.sys.registry_text(true, RUN, NAME), off: bfazai.sys.registry_switch("${SWITCHES}Run", NAME) }
+    let dir: str = "${bfazai.config.base("XDG_CONFIG_HOME", ".config")}/Microsoft/Windows/Start Menu/Programs/Startup"
+    for e in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } {
+        let low: str = std.text.ascii_lower_str(e.name)
+        if low.starts_with("bfazai") && low.ends_with(".lnk") && !bfazai.sys.registry_switch("${SWITCHES}StartupFolder", e.name) { f.link = "$dir/${e.name}" }
+    }
+    f
+}
+
+pub fn state(exe: str) -> bfazai.autostart.State needs { bfazai.sys.Sys, std.sys.Host } { state_of(found(), exe) }
+
+pub fn set(exe: str, on: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let f: Found = found()
+    if f.cmd != "" && wrote(f.cmd, exe) == "" { fail bfazai.Fail { msg: "you set up ${f.cmd} yourself, so bfazai leaves it alone" } }
+    let ok: bool = if on { bfazai.sys.registry_put(RUN, NAME, line(exe)) } else { f.cmd == "" || bfazai.sys.registry_drop(RUN, NAME) }
+    if !ok { fail bfazai.Fail { msg: "can't write the Run key" } }
+    // A switch left from before would turn a new entry off.
+    if on || f.cmd != "" { let _ = bfazai.sys.registry_drop("${SWITCHES}Run", NAME) }
+}

@@ -43,6 +43,29 @@ pub fn registry_text(user: bool, key: str, name: str) -> str needs { Sys } {
     ""
 }
 
+const USER: u64 = 0xffff_ffff_8000_0001
+
+/// Writes a text into the user's part of the registry; an empty name is the key's own value.
+pub fn registry_put(key: str, name: str, text: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let data: Vec<u16> = wide(text)
+        return Sys.a_put(USER, wide(key), wide(name), 1, data, (data.len() * 2).to_u32()) == 0
+    }
+    false
+}
+
+pub fn registry_drop(key: str, name: str) -> bool needs { Sys } { if std.os.target() is .Windows { Sys.a_drop(USER, wide(key), wide(name)) == 0 } else { false } }
+
+/// Whether Task Manager's switch for something that starts at login is off: the lowest bit of its bytes.
+pub fn registry_switch(key: str, name: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u32> = std.Vec.filled(16, 0u32)
+        let n: Vec<u32> = [64]
+        return Sys.u_registry(USER, wide(key), wide(name), 8, 0, mut b.items.slice_mut(0, 16), mut n.items.slice_mut(0, 1)) == 0 && b[0] & 1 == 1
+    }
+    false
+}
+
 /// The program that Windows starts for a name: one an installer registered, else one in Windows' own
 /// folders or in `PATH`. Never one in the current folder, on a share, or by a relative path.
 pub fn installed(name: str) -> str needs { Sys, std.sys.Env, std.sys.Fs } {

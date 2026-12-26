@@ -1,0 +1,342 @@
+/// The same reading and using of an application's controls on Windows, over UI Automation. An element is
+/// found again by its way down from the window, and must still be what it was.
+namespace bfazai.a11y
+
+const UIA: str = "30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"
+const UIA_2: str = "34723aff-0c9d-49d0-9896-7ab52df8cd8a"
+/// The newer class, which has limits for how long an application may take, and the first.
+const UIA_CLASSES: [str; 2] = ["e22ad333-b25f-460c-83d0-0581107395c9", "ff48dba4-60ef-4201-aa87-54103eef594e"]
+const KIDS_MOST: u64 = 100
+
+/// What one fetch brings over: where, kind, its name in the user's language, name, focus, enabled,
+/// password, off screen; which patterns there are, and their states.
+const FETCHED: [u64; 18] = [30001, 30003, 30004, 30005, 30008, 30009, 30010, 30019, 30022, 30028, 30031, 30036, 30041, 30043, 30046, 30070, 30079, 30086]
+
+/// The names of the kinds from 50000 on, in the words that Linux has for them.
+const KINDS: [str; 41] = [
+    "push button", "calendar", "check box", "combo box", "entry", "link", "image", "list item", "list", "menu", "menu bar", "menu item",
+    "progress bar", "radio button", "scroll bar", "slider", "spin button", "status bar", "page tab list", "page tab", "label", "tool bar",
+    "tool tip", "tree", "tree item", "", "grouping", "thumb", "table", "table row", "document", "push button menu", "frame", "panel",
+    "header", "column header", "table", "title bar", "separator", "semantic zoom", "tool bar",
+]
+const K_CUSTOM: i64 = 50025
+
+/// Always shown; shown when they say something; holding text that is typed.
+const USED: [i64; 14] = [50000, 50002, 50003, 50004, 50005, 50011, 50013, 50015, 50016, 50019, 50024, 50031, 50007, 50029]
+const SAYING: [i64; 9] = [50020, 50006, 50017, 50012, 50022, 50037, 50035, 50030, 50001]
+const TYPED: [i64; 4] = [50004, 50030, 50003, 50016]
+
+struct Thing {
+    kind: i64 = 0
+    own_kind: str = ""
+    raw: str = ""
+    name: str = ""
+    value: str = ""
+    /// Windows' own number of it, which nothing else in the window has.
+    id: str = ""
+    focused: bool = false
+    focusable: bool = false
+    enabled: bool = false
+    away: bool = false
+    secret: bool = false
+    rect: Option<bfazai.Rect> = .None
+    press: bool = false
+    has_value: bool = false
+    locked: bool = false
+    toggle: bool = false
+    on: i64 = -1
+    pick: bool = false
+    picked: bool = false
+    fold: bool = false
+    open: i64 = -1
+}
+
+fn Thing.role(t: Thing) -> str {
+    let i: i64 = t.kind - 50000
+    if i >= 0 && i < KINDS.len().to_i64() && KINDS[i.to_u64()] != "" { return KINDS[i.to_u64()].clone() }
+    let own: str = std.text.ascii_lower_str(clean(t.own_kind, 40))
+    if own == "" { "unknown" } else { own }
+}
+
+/// The actions it has, the one that a click means first.
+fn Thing.acts(t: Thing) -> Vec<str> {
+    let out: Vec<str> = []
+    if t.press { out.push("click") }
+    if t.toggle { out.push("toggle") }
+    if t.pick { out.push("select") }
+    if t.fold && t.open == 0 { out.push("expand") }
+    if t.fold && (t.open == 1 || t.open == 2) { out.push("collapse") }
+    out
+}
+
+/// Whether its text can be replaced: other kinds have a value only to be read.
+fn Thing.typed(t: Thing) -> bool { t.has_value && !t.locked && (TYPED.any({ k => k == t.kind }) || t.kind == K_CUSTOM) }
+
+fn Thing.states(t: Thing) -> Vec<str> {
+    let out: Vec<str> = []
+    let text: bool = TYPED.any({ k => k == t.kind })
+    for (is, word) in [
+        (t.focused, "focused"), (t.focusable, "focusable"), (t.toggle && t.on == 1, "checked"), (t.toggle && t.on == 2, "indeterminate"),
+        (t.pick, "selectable"), (t.pick && t.picked, "selected"), (t.fold && (t.open == 1 || t.open == 2), "expanded"), (t.fold && t.open == 0, "collapsed"),
+        (t.typed() || t.has_value && text, "editable"), (t.has_value && t.locked && text, "read-only"), (!t.enabled, "disabled"),
+    ] { if is { out.push(word.clone()) } }
+    out
+}
+
+fn Thing.worth(t: Thing) -> bool {
+    if !t.acts().is_empty() || t.typed() || t.focused || t.pick || USED.any({ k => k == t.kind }) { return true }
+    SAYING.any({ k => k == t.kind }) && (t.name != "" || t.value != "")
+}
+
+struct Look {
+    top: bfazai.sys.Obj
+    walker: bfazai.sys.Obj
+    wanted: bfazai.sys.Obj
+    until: u64
+    max: u64 = 150
+    filter: str = ""
+    clip: Option<bfazai.Rect> = .None
+    visits: u64 = 0
+    cut: bool = false
+    out: Vec<str> = []
+}
+
+fn look_open(until: u64) -> Look needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    bfazai.sys.begin_objects()
+    let top: bfazai.sys.Obj = bfazai.sys.make(UIA_CLASSES[0], UIA)
+    if top.at == 0 { top = bfazai.sys.make(UIA_CLASSES[1], UIA) }
+    if top.at == 0 { fail bfazai.Fail { msg: "UI Automation is not available" } }
+    let newer: bfazai.sys.Obj = top.with(UIA_2)
+    // An application that hangs is given up on.
+    let _ = newer.call(61, [2000])
+    let _ = newer.call(63, [5000])
+    newer.done()
+    let l: Look = Look { top, walker: top.object(14, []), wanted: top.object(20, []), until }
+    if l.walker.at == 0 || l.wanted.at == 0 { fail bfazai.Fail { msg: "UI Automation did not start" } }
+    for p in FETCHED { if bfazai.sys.bad(l.wanted.call(3, [p])) { fail bfazai.Fail { msg: "UI Automation does not know property $p" } } }
+    l
+}
+
+fn gone(hr: u64) -> bool { hr == 0x8004_0201 || hr == 0x8007_06ba || hr == 0x8007_06be }
+
+fn yes(o: bfazai.sys.Obj, slot: u64) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    match o.get(slot, [], 1) {
+        .Ok(w) => w[0] & 0xffff_ffff != 0,
+        .Err(_) => fail bfazai.Fail { msg: "the element is gone" },
+    }
+}
+
+fn words_of(o: bfazai.sys.Obj, slot: u64) -> str needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    match o.get(slot, [], 1) {
+        .Ok(w) => bfazai.sys.take_text(w[0], 1024),
+        .Err(_) => fail bfazai.Fail { msg: "the element is gone" },
+    }
+}
+
+/// A fetched property; an element that hasn't got it answers `.No`, never a value that would allow more.
+fn prop(o: bfazai.sys.Obj, id: u64) -> bfazai.sys.Any needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    match o.get(13, [id, 1], 3) {
+        .Ok(w) => bfazai.sys.any_of(w),
+        .Err(_) => fail bfazai.Fail { msg: "the element is gone" },
+    }
+}
+
+fn is_set(o: bfazai.sys.Obj, id: u64, missing: bool) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } { if prop(o, id)? is .Flag(b) { b } else { missing } }
+
+fn amount(o: bfazai.sys.Obj, id: u64) -> i64 needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } { if prop(o, id)? is .Int(n) { n } else { -1 } }
+
+/// A number of four bytes with its sign.
+fn signed(w: u64) -> i64 { (w & 0xffff_ffff).to_u32().cast_signed().to_i64() }
+
+fn thing(o: bfazai.sys.Obj) -> Thing needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    let kind: Result<Vec<u64>, u64> = o.get(53, [], 1)
+    let .Ok(k) = kind else { fail bfazai.Fail { msg: "the element is gone" } }
+    let t: Thing = Thing {
+        kind: signed(k[0]),
+        own_kind: words_of(o, 54)?,
+        raw: words_of(o, 55)?,
+        focused: yes(o, 58)?,
+        focusable: yes(o, 59)?,
+        enabled: yes(o, 60)?,
+        secret: yes(o, 67)?,
+        away: yes(o, 70)?,
+        press: is_set(o, 30031, false)?,
+        has_value: is_set(o, 30043, false)?,
+        toggle: is_set(o, 30041, false)?,
+        pick: is_set(o, 30036, false)?,
+        fold: is_set(o, 30028, false)?,
+    }
+    t.name = clean(t.raw, TEXT_LIMIT)
+    if t.has_value { t.locked = is_set(o, 30046, true)? }
+    if t.toggle { t.on = amount(o, 30086)? }
+    if t.pick { t.picked = is_set(o, 30079, false)? }
+    if t.fold { t.open = amount(o, 30070)? }
+    if o.get(75, [], 2) is .Ok(r) {
+        let (x, y) = (signed(r[0]), signed(r[0] >> 32))
+        let (x2, y2) = (signed(r[1]), signed(r[1] >> 32))
+        if x2 > x && y2 > y { t.rect = .Some(bfazai.Rect { x: x.to_f64(), y: y.to_f64(), w: (x2 - x).to_f64(), h: (y2 - y).to_f64() }) }
+    }
+    if o.get(4, [], 1) is .Ok(w) { t.id = std.text.join(bfazai.sys.take_numbers(w[0]).map { n => "$n" }, ".") }
+    // Whether it is a password is asked again, right before its text is.
+    if t.has_value && !t.secret {
+        if o.get(35, [], 1) is .Ok(w) && w[0] & 0xffff_ffff == 0 {
+            if o.get(10, [30045], 3) is .Ok(v) && bfazai.sys.any_of(v) is .Text(s) { t.value = clean(s, TEXT_LIMIT) }
+        } else { t.secret = true }
+    }
+    t
+}
+
+fn cut_to(r: Option<bfazai.Rect>, clip: Option<bfazai.Rect>) -> Option<bfazai.Rect> {
+    let .Some(a) = r else { return .None }
+    let .Some(c) = clip else { return r }
+    let (x0, y0) = (std.num.max(a.x, c.x), std.num.max(a.y, c.y))
+    let (x1, y1) = (std.num.min(a.x + a.w, c.x + c.w), std.num.min(a.y + a.h, c.y + c.h))
+    if x1 <= x0 || y1 <= y0 { .None } else { .Some(bfazai.Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }) }
+}
+
+fn thing_key(t: Thing) -> str { key_of(["${t.kind}", t.raw.clone(), t.id.clone()]) }
+
+fn Look.emit(mut l: Look, t: Thing, way: str, depth: u64, parent: i64) -> i64 {
+    let at: i64 = l.out.len().to_i64()
+    let o: bfazai.Obj = bfazai.obj()
+    o.raw("ref", "$at")
+    o.raw("parent", "$parent")
+    o.raw("depth", "$depth")
+    o.text("role", t.role())
+    o.text("name", t.name)
+    o.text("value", if t.value == t.name { "" } else { t.value.clone() })
+    o.raw("states", words(t.states()))
+    o.raw("actions", words(t.acts()))
+    if cut_to(t.rect, l.clip) is .Some(r) { o.raw("bounds", rect_json(r)) }
+    o.text("path", way)
+    o.text("name_key", thing_key(t))
+    l.out.push(o.end())
+    at
+}
+
+/// Shows `o` when it is worth it, and then what is in it. What was read before the time was up stays.
+fn Look.visit(mut l: Look, o: bfazai.sys.Obj, t: Thing, way: str, depth: u64, parent: i64) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Clock } {
+    let at: i64 = parent
+    let fits: bool = l.filter == "" || [t.name.clone(), t.role(), t.value.clone()].any({ s => std.text.ascii_lower_str(s).contains(l.filter) })
+    if depth == 0 || t.worth() && fits { at = l.emit(t, way, depth, parent) }
+    if depth >= MAX_DEPTH || l.cut && l.out.len() >= l.max { return }
+    let kid: bfazai.sys.Obj = l.walker.object(10, [o.at, l.wanted.at])
+    let i: u64 = 0
+    while kid.at != 0 {
+        if i >= KIDS_MOST || l.out.len() >= l.max || l.visits >= MAX_VISITS || std.sys.Clock.now() >= l.until {
+            l.cut = true
+            kid.done()
+            return
+        }
+        l.visits += 1
+        if try { thing(kid)? } is .Ok(x) && !x.away { l.visit(kid, x, "$way/$i", depth + 1, at) }
+        let next: bfazai.sys.Obj = l.walker.object(12, [kid.at, l.wanted.at])
+        kid.done()
+        kid = next
+        i += 1
+    }
+}
+
+/// The window's own element, if it still is of that process.
+fn Look.window(l: Look, win: u64, pid: i64) -> bfazai.sys.Obj needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    let o: bfazai.sys.Obj = l.top.object(10, [win, l.wanted.at])
+    if o.at == 0 { fail bfazai.Fail { msg: "the window has no accessible elements" } }
+    if !(o.get(20, [], 1) is .Ok(w) && signed(w[0]) == pid) { fail bfazai.Fail { msg: "the window closed while it was read; try again" } }
+    o
+}
+
+fn there(q: std.json.Value) -> str needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Clock } fails { bfazai.Fail } {
+    let pid: i64 = number(q, "pid")
+    let all: Vec<bfazai.windows.Window> = bfazai.desk.win_windows()
+    let own: Vec<bfazai.windows.Window> = all.filter { x => if pid == 0 { x.focused } else { x.pid == pid } }
+    if own.is_empty() { fail bfazai.Fail { msg: if pid == 0 { "no window has focus; focus one or pass a pid" } else { "process $pid has no window on the desktop" } } }
+    let win: bfazai.windows.Window = own.find { x => x.focused } ?? own[0].clone()
+    let max: i64 = number(q, "max")
+    let l: Look = look_open(std.sys.Clock.now() + SNAPSHOT_TIME * bfazai.MS)?
+    l.max = if max <= 0 { DEFAULT_NODES } else { std.num.min(max.to_u64(), MAX_NODES) }
+    l.filter = std.text.ascii_lower_str(arg(q, "filter").trim())
+    let handle: u64 = bfazai.desk.window_of(win.id)
+    let root: bfazai.sys.Obj = l.window(handle, win.pid)?
+    let t: Thing = thing(root)?
+    l.clip = t.rect
+    l.visit(root, t, "$handle", 0, -1)
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("bus", "${win.pid}")
+    o.text("app", win.app)
+    o.text("window", clean(win.title, TEXT_LIMIT))
+    o.raw("pid", "${win.pid}")
+    o.flag("cut", l.cut)
+    o.raw("nodes", bfazai.list(l.out))
+    o.end()
+}
+
+/// Goes the way down to an element again.
+fn Look.find(l: Look, way: str, pid: i64) -> Option<bfazai.sys.Obj> needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } fails { bfazai.Fail } {
+    let steps: Vec<str> = way.split("/")
+    let o: bfazai.sys.Obj = l.window(std.num.parse_u64(steps[0]) ?? 0, pid)?
+    for i in 1..steps.len() {
+        let kid: bfazai.sys.Obj = l.walker.object(10, [o.at, l.wanted.at])
+        for _ in 0..(std.num.parse_u64(steps[i]) ?? 0) {
+            let next: bfazai.sys.Obj = l.walker.object(12, [kid.at, l.wanted.at])
+            kid.done()
+            kid = next
+            if kid.at == 0 { return .None }
+        }
+        o.done()
+        o = kid
+        if o.at == 0 { return .None }
+    }
+    .Some(o)
+}
+
+fn act_there(q: std.json.Value) -> str needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Clock } fails { bfazai.Fail } {
+    let .Some(raw) = q.get_view("target") else { fail bfazai.Fail { msg: "no target" } }
+    let t: std.json.Value = raw.to_owned()
+    let what: str = describe(t)
+    let l: Look = look_open(std.sys.Clock.now() + SNAPSHOT_TIME * bfazai.MS)?
+    let .Some(o) = l.find(arg(t, "path"), std.num.parse_i64(arg(q, "bus")) ?? -1)? else { fail bfazai.Fail { msg: "stale snapshot: the $what is gone; call elements again" } }
+    let now: Thing = thing(o) catch { bfazai.Fail { .. } => fail bfazai.Fail { msg: "stale snapshot: the $what is gone; call elements again" } }
+    if thing_key(now) != arg(t, "name_key") { fail bfazai.Fail { msg: "stale snapshot: the $what changed; call elements again" } }
+    if !now.enabled { fail bfazai.Fail { msg: "the $what is disabled" } }
+    if now.away { fail bfazai.Fail { msg: "the $what is not visible; scroll it into view and take a new snapshot" } }
+    let want: str = if arg(q, "op") == "set" { "set" } else { std.text.ascii_lower_str(arg(q, "action").trim()) }
+    if want == "set" && !now.typed() { fail bfazai.Fail { msg: "the $what is not an editable text field" } }
+    if want == "focus" && !now.focusable { fail bfazai.Fail { msg: "the $what cannot take keyboard focus" } }
+    if want != "set" && want != "focus" && !now.acts().contains(want) { fail bfazai.Fail { msg: "the $what has no action ${bfazai.quote(want)}; its actions: ${std.text.join(now.acts(), ", ")}" } }
+    let hr: u64 = 0
+    if want == "focus" { hr = o.call(3, []) } else {
+        let how: (u64, str, u64) = match want {
+            "set" => (10002, "a94cd8b1-0844-4cd6-9d2d-640537ab39e9", 3),
+            "click" => (10000, "fb377fbe-8ea6-46d5-9c73-6499642d3059", 3),
+            "toggle" => (10015, "94cf8058-9b8d-4ab9-8bfd-4cd0a33c8c70", 3),
+            "select" => (10010, "a8efa66a-0fda-421a-9194-38021f3578ea", 3),
+            "expand" => (10005, "619be086-1f4e-4ee4-bafa-210128738730", 3),
+            _ => (10005, "619be086-1f4e-4ee4-bafa-210128738730", 4),
+        }
+        let slot: u64 = how.2
+        let p: bfazai.sys.Obj = o.part(14, how.0, how.1)
+        if p.at == 0 { fail bfazai.Fail { msg: "the $what no longer supports this" } }
+        if want == "set" {
+            let text: u64 = bfazai.sys.give_text(arg(q, "text"))
+            hr = p.call(slot, [text])
+            bfazai.sys.drop_text(text)
+        } else { hr = p.call(slot, []) }
+    }
+    if bfazai.sys.bad(hr) {
+        // Its answer never came, or the application went away doing it.
+        if gone(hr) || hr == 0x8013_1505 { fail bfazai.Fail { msg: "$UNSURE ($what)" } }
+        fail bfazai.Fail { msg: "$want on the $what failed (0x${std.text.fmt_hex_u64(hr, 0)})" }
+    }
+    "{}"
+}
+
+/// The helper on Windows: one JSON request on stdin, one JSON answer on stdout.
+pub fn serve_there() needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let q: std.json.Value = std.json.Value.parse_bytes(input.view_of()) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "malformed request" } }
+    std.sys.Stdio.write_out(if arg(q, "op") == "snapshot" { there(q)? } else { act_there(q)? })?
+}
+
+/// Whether UI Automation answers at all.
+pub fn works_there() -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } { if try { look_open(0)? } is .Ok(l) { l.top.object(5, []).at != 0 } else { false } }

@@ -1,0 +1,196 @@
+/// Windows' own objects: a pointer to a table of functions, called by their place in it. Those places and
+/// the names of the interfaces are Windows' and never change.
+namespace bfazai.sys
+
+/// One object; 0 is none. Every other one is let go of once.
+@derive(Copy, Eq)
+pub struct Obj { pub at: u64 = 0 }
+
+pub extern service Com {
+    @indirect fn m1(f: u64, o: u64) -> u64;
+    @indirect fn m2(f: u64, o: u64, a: u64) -> u64;
+    @indirect fn m3(f: u64, o: u64, a: u64, b: u64) -> u64;
+    @indirect fn m4(f: u64, o: u64, a: u64, b: u64, c: u64) -> u64;
+    @indirect fn m5(f: u64, o: u64, a: u64, b: u64, c: u64, d: u64) -> u64;
+    @indirect fn g1(f: u64, o: u64, @ptr mut out: [u64]) -> u64;
+    @indirect fn g2(f: u64, o: u64, a: u64, @ptr mut out: [u64]) -> u64;
+    @indirect fn g3(f: u64, o: u64, a: u64, b: u64, @ptr mut out: [u64]) -> u64;
+    @indirect fn g4(f: u64, o: u64, a: u64, b: u64, c: u64, @ptr mut out: [u64]) -> u64;
+    @indirect fn i2(f: u64, o: u64, @ptr iid: [u64], @ptr mut out: [u64]) -> u64;
+    @indirect fn i3(f: u64, o: u64, a: u64, @ptr iid: [u64], @ptr mut out: [u64]) -> u64;
+    @indirect fn t2(f: u64, o: u64, @ptr text: [u16]) -> u64;
+    @indirect fn t4(f: u64, o: u64, @ptr text: [u16], a: u64, b: u64) -> u64;
+}
+
+/// `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX` as it lies in memory.
+pub fn guid(s: str) -> Vec<u64> {
+    let digits: Vec<u64> = []
+    for i in 0..s.len() {
+        let c: u8 = s.byte(i)
+        if c >= '0' && c <= '9' { digits.push((c - '0').to_u64()) } else if c >= 'a' && c <= 'f' { digits.push((c - 'a').to_u64() + 10) }
+    }
+    if digits.len() != 32 { return [0, 0] }
+    // The first three numbers lie backwards, the rest as it is read.
+    let order: Vec<u64> = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15]
+    let out: Vec<u64> = [0, 0]
+    for i in 0..16 { out[i / 8] = out[i / 8] | (digits[order[i] * 2] << 4 | digits[order[i] * 2 + 1]) << (i % 8 * 8) }
+    out
+}
+
+test "a GUID lies in memory as Windows has it" { assert guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee") == [0x452a_d9d0_30cb_e57d, 0xee25_48ac_c57a_13ab] }
+
+/// Whether a call failed, by its answer.
+pub fn bad(hr: u64) -> bool { hr & 0x8000_0000 != 0 }
+
+/// Gets this process ready for objects that belong to one thread.
+pub fn begin_objects() needs { Sys } { if std.os.target() is .Windows { let _ = Sys.o_begin(0, 6) } }
+
+fn peek64(at: u64, n: u64) -> Vec<u64> needs { Sys } {
+    let out: Vec<u64> = std.Vec.filled(n, 0u64)
+    if std.os.target() is .Windows { if at != 0 { let _ = Sys.u_peek64(mut out.items.slice_mut(0, n), at, n * 8) } }
+    out
+}
+
+fn Obj.entry(o: Obj, slot: u64) -> u64 needs { Sys } { peek64(peek64(o.at, 1)[0] + slot * 8, 1)[0] }
+
+/// A new object of a class, or none.
+pub fn make(class: str, iface: str) -> Obj needs { Sys } {
+    let out: Vec<u64> = [0]
+    if std.os.target() is .Windows { if bad(Sys.o_make(guid(class), 0, 23, guid(iface), mut out.items.slice_mut(0, 1)).to_u64()) { return Obj {} } }
+    Obj { at: out[0] }
+}
+
+const NO_OBJECT: u64 = 0x8000_4003
+
+/// Calls a function with numbers and other objects.
+pub fn Obj.call(o: Obj, slot: u64, args: Vec<u64>) -> u64 needs { Sys, Com, std.Unsafe } {
+    if o.at == 0 { return NO_OBJECT }
+    let f: u64 = o.entry(slot)
+    (match args.len() {
+            0 => Com.m1(f, o.at),
+            1 => Com.m2(f, o.at, args[0]),
+            2 => Com.m3(f, o.at, args[0], args[1]),
+            3 => Com.m4(f, o.at, args[0], args[1], args[2]),
+            _ => Com.m5(f, o.at, args[0], args[1], args[2], args[3]),
+        }) & 0xffff_ffff
+}
+
+/// Calls a function whose last argument is where its result of `words` numbers goes.
+pub fn Obj.get(o: Obj, slot: u64, args: Vec<u64>, words: u64) -> Result<Vec<u64>, u64> needs { Sys, Com, std.Unsafe } {
+    if o.at == 0 { return .Err(NO_OBJECT) }
+    let out: Vec<u64> = std.Vec.filled(words, 0u64)
+    let f: u64 = o.entry(slot)
+    let hr: u64 = (match args.len() {
+            0 => Com.g1(f, o.at, mut out.items.slice_mut(0, words)),
+            1 => Com.g2(f, o.at, args[0], mut out.items.slice_mut(0, words)),
+            2 => Com.g3(f, o.at, args[0], args[1], mut out.items.slice_mut(0, words)),
+            _ => Com.g4(f, o.at, args[0], args[1], args[2], mut out.items.slice_mut(0, words)),
+        }) & 0xffff_ffff
+    if bad(hr) { .Err(hr) } else { .Ok(out) }
+}
+
+/// The object that a function answers with.
+pub fn Obj.object(o: Obj, slot: u64, args: Vec<u64>) -> Obj needs { Sys, Com, std.Unsafe } { match o.get(slot, args, 1) { .Ok(w) => Obj { at: w[0] }, .Err(_) => Obj {} } }
+
+/// The same object by another of its interfaces, or none.
+pub fn Obj.with(o: Obj, iface: str) -> Obj needs { Sys, Com, std.Unsafe } {
+    if o.at == 0 { return o }
+    let out: Vec<u64> = [0]
+    let hr: u64 = Com.i2(o.entry(0), o.at, guid(iface), mut out.items.slice_mut(0, 1))
+    if bad(hr) { Obj {} } else { Obj { at: out[0] } }
+}
+
+/// What a function answers that takes a number and the interface that is wanted.
+pub fn Obj.part(o: Obj, slot: u64, a: u64, iface: str) -> Obj needs { Sys, Com, std.Unsafe } {
+    if o.at == 0 { return o }
+    let out: Vec<u64> = [0]
+    let hr: u64 = Com.i3(o.entry(slot), o.at, a, guid(iface), mut out.items.slice_mut(0, 1))
+    if bad(hr) { Obj {} } else { Obj { at: out[0] } }
+}
+
+/// Calls a function with a text, and with two numbers more when it takes them.
+pub fn Obj.tell(o: Obj, slot: u64, text: str, more: Option<(u64, u64)>) -> u64 needs { Sys, Com, std.Unsafe } {
+    if o.at == 0 { return NO_OBJECT }
+    let f: u64 = o.entry(slot)
+    (if more is .Some(m) { Com.t4(f, o.at, wide(text), m.0, m.1) } else { Com.t2(f, o.at, wide(text)) }) & 0xffff_ffff
+}
+
+/// Lets go of it.
+pub fn Obj.done(o: Obj) needs { Sys, Com, std.Unsafe } { if o.at != 0 { let _ = o.call(2, []) } }
+
+/// Reads a text of Windows' own kind and gives it back; at most `most` units.
+pub fn take_text(at: u64, most: u64) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        if at == 0 { return "" }
+        let n: u64 = std.num.min(Sys.o_text_len(at).to_u64(), most)
+        let b: Vec<u16> = std.Vec.filled(n + 1, 0u16)
+        if n > 0 { let _ = Sys.u_peek(mut b.items.slice_mut(0, n), at, n * 2) }
+        Sys.o_text_free(at)
+        return narrow(b)
+    }
+    ""
+}
+
+/// A text of that kind, to be given back with `drop_text`.
+pub fn give_text(s: str) -> u64 needs { Sys } { if std.os.target() is .Windows { Sys.o_text(wide(s)) } else { 0 } }
+
+pub fn drop_text(at: u64) needs { Sys } { if std.os.target() is .Windows { Sys.o_text_free(at) } }
+
+/// A text that a function made for us in memory we have to free.
+pub fn take_words(at: u64) -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        if at == 0 { return "" }
+        let b: Vec<u16> = []
+        // One at a time: what lies past the end isn't ours.
+        while b.len() < 32768 {
+            let one: Vec<u16> = [0]
+            let _ = Sys.u_peek(mut one.items.slice_mut(0, 1), at + b.len() * 2, 2)
+            if one[0] == 0 { break }
+            b.push(one[0])
+        }
+        b.push(0)
+        Sys.o_free(at)
+        return narrow(b)
+    }
+    ""
+}
+
+/// A value of any kind as Windows hands it around, three numbers long.
+pub enum Any {
+    No
+    Flag(bool)
+    Int(i64)
+    Text(str)
+}
+
+/// Reads such a value and gives back what it holds.
+pub fn any_of(v: Vec<u64>) -> Any needs { Sys } {
+    match v[0] & 0xffff {
+        11 => .Flag(v[1] & 0xffff != 0),
+        3 => .Int((v[1] & 0xffff_ffff).to_u32().cast_signed().to_i64()),
+        8 => .Text(take_text(v[1], 1024)),
+        _ => {
+            if std.os.target() is .Windows {
+                let own: Vec<u64> = v.clone()
+                let _ = Sys.o_clear(mut own.items.slice_mut(0, 3))
+            }
+            .No
+        },
+    }
+}
+
+/// The numbers of a list of Windows' own kind, which this gives back.
+pub fn take_numbers(at: u64) -> Vec<u32> needs { Sys } {
+    let out: Vec<u32> = []
+    if std.os.target() is .Windows {
+        if at == 0 { return out }
+        let head: Vec<u64> = peek64(at, 4)
+        let n: u64 = std.num.min(head[3] & 0xffff_ffff, 64)
+        if head[0] & 0xffff == 1 && head[0] >> 32 == 4 && n > 0 {
+            out = std.Vec.filled(n, 0u32)
+            let _ = Sys.u_peek32(mut out.items.slice_mut(0, n), head[2], n * 4)
+        }
+        let _ = Sys.o_list_free(at)
+    }
+    out
+}

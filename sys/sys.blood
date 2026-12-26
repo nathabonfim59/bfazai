@@ -324,6 +324,16 @@ pub shareable extern service Sys {
     @target(os: "windows") fn s_open(win: u64, @ptr verb: [u16], @ptr file: [u16], args: u64, @ptr dir: [u16], show: i32) -> u64 = "ShellExecuteW";
     @target(os: "windows") fn s_dangerous(@ptr kind: [u16]) -> i32 = "AssocIsDangerous";
     @target(os: "windows") fn o_begin(none: u64, how: u32) -> i32 = "CoInitializeEx";
+    @target(os: "windows") fn o_make(@ptr class: [u64], outer: u64, where: u32, @ptr iface: [u64], @ptr mut out: [u64]) -> i32 = "CoCreateInstance";
+    @target(os: "windows") fn o_free(at: u64) = "CoTaskMemFree";
+    @target(os: "windows") fn o_text(@ptr s: [u16]) -> u64 = "SysAllocString";
+    @target(os: "windows") fn o_text_len(at: u64) -> u32 = "SysStringLen";
+    @target(os: "windows") fn o_text_free(at: u64) = "SysFreeString";
+    @target(os: "windows") fn o_clear(@ptr mut v: [u64]) -> i32 = "VariantClear";
+    @target(os: "windows") fn o_list_free(at: u64) -> i32 = "SafeArrayDestroy";
+    @target(os: "windows") fn u_peek64(@ptr mut dst: [u64], src: u64, n: u64) -> u64 = "memcpy";
+    @target(os: "windows") fn a_put(root: u64, @ptr key: [u16], @ptr name: [u16], kind: u32, @ptr data: [u16], n: u32) -> i32 = "RegSetKeyValueW";
+    @target(os: "windows") fn a_drop(root: u64, @ptr key: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW";
     @target(os: "windows") fn u_close_clip() -> i32 = "CloseClipboard";
     @target(os: "windows") fn u_empty_clip() -> i32 = "EmptyClipboard";
     @target(os: "windows") fn u_set_clip(what: u32, h: u64) -> u64 = "SetClipboardData";

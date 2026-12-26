@@ -414,7 +414,7 @@ fn put(path: str, data: str) needs { std.sys.Host } fails { bfazai.Fail } {
 }
 
 /// Tells a browser which program its extension may start. Answers the files written.
-pub fn install(which: str) -> Vec<str> needs { std.sys.Host } fails { bfazai.Fail } {
+pub fn install(which: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let some: Vec<(str, str)> = []
     for b in BROWSERS { if which == "all" || which == b.0 { some.push(b.clone()) } }
     if some.is_empty() { fail bfazai.Fail { msg: "browser install: ${bfazai.quote(which)} is not one of ${browser_names()}, all" } }
@@ -424,11 +424,27 @@ pub fn install(which: str) -> Vec<str> needs { std.sys.Host } fails { bfazai.Fai
     let o: bfazai.Obj = bfazai.obj()
     o.text("name", HOST_NAME)
     o.text("description", "bfazai browser integration")
-    o.text("path", exe)
+    o.text("path", if std.os.windows() { exe.replace("/", "\\") } else { exe.clone() })
     o.text("type", "stdio")
     o.raw("allowed_origins", "[\"chrome-extension://$EXTENSION_ID/\"]")
     let json: str = o.end()
     let out: Vec<str> = []
+    if std.os.windows() {
+        for c in ["%", "!", "\"", "^", "&", "|", "<", ">"] { if exe.contains(c) { fail bfazai.Fail { msg: "browser install: ${bfazai.quote(exe)} contains ${bfazai.quote(c)}, which browsers there can't start; move bfazai elsewhere" } } }
+        if !bfazai.sys.local_path(exe) { fail bfazai.Fail { msg: "browser install: ${bfazai.quote(exe)} is not a plain path on a drive" } }
+        // One file for all, and a key for each family that names it. Brave and Helium read Chromium's.
+        let path: str = "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai/browser/$HOST_NAME.json"
+        put(path, "$json\n")?
+        out.push(path.clone())
+        for b in some {
+            let key: str = "Software\\${match b.0 { "chrome" => "Google\\Chrome", "edge" => "Microsoft\\Edge", _ => "Chromium" }}\\NativeMessagingHosts\\$HOST_NAME"
+            if out.contains("HKCU\\$key") { continue }
+            let value: str = path.replace("/", "\\")
+            if !bfazai.sys.registry_put(key, "", value) || bfazai.sys.registry_text(true, key, "") != value { fail bfazai.Fail { msg: "browser install: can't write HKCU\\$key" } }
+            out.push("HKCU\\$key")
+        }
+        return out
+    }
     for b in some {
         let path: str = "$root/${b.1}/NativeMessagingHosts/$HOST_NAME.json"
         put(path, "$json\n")?
@@ -441,6 +457,6 @@ pub fn install(which: str) -> Vec<str> needs { std.sys.Host } fails { bfazai.Fai
 pub fn extension_dir() -> str needs { std.sys.Host } {
     let exe: str = std.sys.Process.self_path() catch { _ => "" }
     let up: str = std.path.parent(std.path.parent(exe) catch { NotFound { .. } => "/" }) catch { NotFound { .. } => "/" }
-    for d in ["$up/share/bfazai/extension", "$up/extension"] { if std.sys.Fs.exists("$d/manifest.json") ?? false { return d.clone() } }
+    for d in ["$up/share/bfazai/extension", "$up/extension", "${std.path.parent(exe) ?? up}/extension"] { if std.sys.Fs.exists("$d/manifest.json") ?? false { return d.clone() } }
     ""
 }

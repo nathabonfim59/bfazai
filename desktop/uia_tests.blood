@@ -1,0 +1,18 @@
+namespace bfazai.a11y
+
+test "what a control on Windows is called and allows" {
+    let edit: Thing = Thing { kind: 50004, enabled: true, focusable: true, has_value: true, name: "Name", value: "x" }
+    assert edit.role() == "entry" && edit.typed() && edit.states() == ["focusable", "editable"] && edit.worth()
+    edit.locked = true
+    assert !edit.typed() && edit.states() == ["focusable", "editable", "read-only"]
+    // A link has a value to be read, not to be typed into.
+    assert !Thing { kind: 50005, enabled: true, has_value: true }.typed()
+    let tree: Thing = Thing { kind: 50024, enabled: true, pick: true, fold: true, open: 0 }
+    assert tree.acts() == ["select", "expand"] && tree.states() == ["selectable", "collapsed"]
+    tree.open = 3
+    assert tree.acts() == ["select"]
+    assert Thing { kind: 50025, own_kind: "  Ribbon\n" }.role() == "ribbon"
+    assert !Thing { kind: 50033, enabled: true }.worth() && !Thing { kind: 50020, enabled: true }.worth()
+    assert Thing { kind: 50020, enabled: true, name: "Hi" }.worth()
+    assert signed(0xffff_ffff) == -1
+}

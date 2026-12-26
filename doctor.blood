@@ -124,6 +124,13 @@ fn speech(settings: bfazai.config.Settings) -> Check needs { bfazai.sys.Sys, std
 
 fn accessibility() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Check = Check { name: "Accessibility", ok: "Apps tell bfazai the names of their buttons", required: false }
+    if std.os.windows() {
+        // It is another process that asks, as for the tools.
+        let r: Option<str> = output([bfazai.sys.own_program(), "a11y-helper", "check"], bfazai.tools.clean_env())
+        c.problem = if r == .Some("ok") { "" } else { "UI Automation doesn't answer" }
+        c.fix = "Optional: restart Windows. Without it the agent works from the picture of the screen alone."
+        return c
+    }
     c.fix = "Optional: install at-spi2-core. Without it the agent works from the picture of the screen alone."
     c.problem = try {
         let s: bfazai.bus.Conn = bfazai.bus.session()?

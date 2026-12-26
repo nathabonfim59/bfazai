@@ -44,7 +44,7 @@ fn win_capture(d: Desk, at: u64) -> Image needs { bfazai.sys.Sys } fails { bfaza
     convert(raw.view_of(), o.w.to_u64(), o.h.to_u64(), o.w.to_u64() * 4, true, false, 0)
 }
 
-fn win_windows() -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys } {
+pub fn win_windows() -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys } {
     let out: Vec<bfazai.windows.Window> = []
     for w in bfazai.sys.seen_windows() {
         let bounds: Option<bfazai.Rect> = if w.at is .Some(b) { .Some(rect_of(b)) } else { .None }
