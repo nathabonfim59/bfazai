@@ -27,6 +27,16 @@ test "a question is said once when it shows, and again when all of it was seen" 
     assert last.len() == 1 && last[0].text.contains("That was all of it. Enter allows it")
 }
 
+test "no key is named that wouldn't work" {
+    let v: View = view()
+    v.news(.Health(bfazai.Health { takeover: "no input group" }), 1)
+    v.news(.State { state: .Waiting, reason: "" }, 1)
+    v.news(.Asked(ask()), 1)
+    let _ = look(mut v, mut bfazai.paint.letters(.None), 1)
+    let all: Vec<bfazai.spoken.Say> = v.take_says()
+    assert all.len() == 1 && all[0].text.contains("ctl approve") && !all[0].text.contains("Enter allows")
+}
+
 test "a reply is read when it is finished, and never beside a question" {
     let v: View = view()
     v.news(.State { state: .Thinking, reason: "" }, 1)

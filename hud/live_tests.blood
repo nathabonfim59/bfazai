@@ -53,6 +53,9 @@ test "live: a question takes the keyboard, is read to its end, is answered and g
         }
         let _ = h.live(600)
         picture("ask-end")?
+        // The virtual keyboard stands for the user's hand here.
+        h.watched = true
+        h.by_hand(std.sys.Clock.now())
         let _ = bfazai.tools.go(mut t, "press_keys", r#"{"keys":["enter"]}"#)?
         let read: Vec<Act> = h.live(300)
         h.news(.Answered { id: "ap", allowed: true, expired: false }, std.sys.Clock.now())

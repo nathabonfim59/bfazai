@@ -324,7 +324,7 @@ pub fn View.showed(mut v: View, now: u64) {
     // It is said once it is on screen, with the keys that answer it.
     let .Some(asked) = v.asked.clone() else { return }
     let a: bfazai.Approval = plain(asked)
-    let how: str = if whole { "Enter allows it, Escape doesn't." } else { "It is long: Page Down goes on, and once you were at its end Enter allows it. Escape doesn't." }
+    let how: str = if v.unwatched { "Enter can't allow it, because bfazai can't see your own keys. Use the Allow button or bfazai ctl approve. Escape doesn't allow it." } else if whole { "Enter allows it, Escape doesn't." } else { "It is long: Page Down goes on, and once you were at its end Enter allows it. Escape doesn't." }
     let all: Vec<str> = [a.title, a.detail, a.how, agent_says(a.note), a.risk, how.clone()]
     v.tells(if v.told == 1 { "That was all of it. $how" } else { std.text.join(all.filter { s => s != "" }, "\n") }, true)
     v.told = if whole { 2 } else { 1 }

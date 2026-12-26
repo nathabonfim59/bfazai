@@ -28,6 +28,7 @@ fn told(obj: u32, op: u16, a: bfazai.wl.Args) -> bfazai.wl.Msg { bfazai.wl.Msg {
 fn asking(detail: str) -> Hud needs { bfazai.sys.Sys } {
     let h: Hud = none()
     h.on = true
+    h.watched = true
     h.keys.load(MAP)
     h.keyboard = 9
     h.pointer = 8
@@ -48,8 +49,14 @@ fn Hud.shows(mut h: Hud) {
     h.view.showed(h.now)
 }
 
-/// Presses a key at `now` and lets it go; answers what was decided.
+/// The user presses a key.
 fn Hud.types(mut h: Hud, code: u32, now: u64) -> Vec<Act> needs { bfazai.sys.Sys } {
+    h.by_hand(now)
+    h.strikes(code, now)
+}
+
+/// A key goes down at `now` and up again, whoever pressed it; answers what was decided.
+fn Hud.strikes(mut h: Hud, code: u32, now: u64) -> Vec<Act> needs { bfazai.sys.Sys } {
     h.now = now
     h.event(mut told(9, 3, bfazai.wl.args().u32(1).u32(1).u32(code).u32(1)))
     h.enter()
@@ -99,28 +106,37 @@ test "a held Enter answers once" {
     }
 }
 
-test "while hands are watched, an Enter that no hand pressed allows nothing" {
+test "an Enter that no hand pressed allows nothing" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let h: Hud = asking("ls")
-        h.watched = true
-        assert h.types(ENTER, 5 * S).is_empty()
+        assert h.strikes(ENTER, 5 * S).is_empty()
         // Too late: it was for something else.
         h.now = 5 * S + HAND + 1
         h.by_hand(h.now)
         h.enter()
         assert h.clicks.is_empty()
         h.by_hand(7 * S)
-        assert h.types(ENTER, 7 * S) == [.Allow]
+        assert h.strikes(ENTER, 7 * S) == [.Allow]
         // One press by hand is one answer.
-        assert h.types(ENTER, 7 * S + 1).is_empty()
+        assert h.strikes(ENTER, 7 * S + 1).is_empty()
         // The kernel may tell of it a moment later.
         let g: Hud = asking("ls")
-        g.watched = true
-        assert g.types(ENTER, 5 * S).is_empty()
+        assert g.strikes(ENTER, 5 * S).is_empty()
         g.now = 5 * S + 2 * bfazai.MS
         g.by_hand(g.now)
         g.enter()
         assert g.clicks == [.Allow]
+    }
+}
+
+test "while nobody watches for hands no key allows anything, and Esc still says no" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let h: Hud = asking("ls")
+        h.watched = false
+        assert h.strikes(ENTER, 5 * S).is_empty()
+        h.now = 6 * S
+        h.enter()
+        assert h.clicks.is_empty() && h.strikes(ESC, 7 * S) == [.Deny]
     }
 }
 

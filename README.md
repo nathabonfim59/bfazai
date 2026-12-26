@@ -40,7 +40,9 @@ pointer and virtual keyboard (niri, sway), membership of the `input` group for t
 
 When bfazai asks before a step, the capsule takes the keyboard: Enter allows the step and Esc
 doesn't. Enter counts only when your own hand pressed it, half a second after all of the question was
-on screen; until then the arrows, Page Down and the button that stands in Allow's place scroll it.
+on screen. Without the `input` group bfazai can't see your hand, and only the button and `bfazai ctl
+approve` allow. A long question scrolls with the arrows, Page Down and the button that stands in
+Allow's place until its end was shown.
 Click another window to get the keyboard back, and answer with the mouse or `bfazai ctl approve` instead.
 
 An answer stays while the pointer is on it, and a long one until you close it. Scroll it, make it

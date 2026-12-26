@@ -361,10 +361,11 @@ fn Hud.may_enter(h: Hud) -> bool {
 pub fn Hud.by_hand(mut h: Hud, now: u64) { h.hand_at = std.num.max(now, 1) }
 
 /// Lets a waiting Enter count once the user's hand is known to be behind it. A program can press keys
-/// too, and one that the agent started must not allow the next thing the agent wants.
+/// too, and one that the agent started must not allow the next thing the agent wants. While nobody
+/// watches for hands, only the button and `ctl approve` allow.
 fn Hud.enter(mut h: Hud) {
     if h.enter_at == 0 { return }
-    let mine: bool = !h.watched || h.hand_at != 0 && h.hand_at + HAND >= h.enter_at && h.hand_at <= h.enter_at + HAND
+    let mine: bool = h.watched && h.hand_at != 0 && h.hand_at + HAND >= h.enter_at && h.hand_at <= h.enter_at + HAND
     if mine {
         if h.view.asks() && h.may_enter() { h.clicks.push(.Allow) }
         h.hand_at = 0
