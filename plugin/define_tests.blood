@@ -1,0 +1,44 @@
+namespace bfazai.plugin
+
+fn table(src: str) -> lua.Value fails { lua.Error } { lua.eval(std.bytes.of_str("return $src"))? }
+
+fn tool_says(src: str) -> str fails { lua.Error } { 
+    let t: lua.Value = table(src)?
+    try { let _ = tool_of("a-b", t)?; "" } catch { No { msg, .. } => msg }
+}
+
+fn args_say(d: Tool, raw: str) -> str { try { d.args(raw)?.encode() } catch { No { msg, .. } => msg } }
+
+test "a tool is read, named and described for the agent" {
+    let d: Tool = tool_of("video-maker", table("{ name = 'make', description = ' Makes. ', approval = 'always', detail = function() end, title = function() end, run = function() end, params = { b = { type = 'integer' }, a = { type = 'string', required = true, choices = { 'x', 'y' }, description = 'A' }, c = { type = 'object' }, d = { type = 'array' } } }")?)?
+    assert d.full == "video_maker_make" && d.title_fn && d.detail_fn && d.approval == "always" && d.description == "Makes."
+    assert d.schema() == "{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"string\",\"description\":\"A\",\"enum\":[\"x\",\"y\"]},\"b\":{\"type\":\"integer\"},\"c\":{\"type\":[\"object\",\"array\"],\"items\":{}},\"d\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"additionalProperties\":false,\"required\":[\"a\"]}"
+    assert full_name("ttb", "ttb_send") == "ttb_send"
+    std.test.assert_eq("good", args_say(d, "{\"a\":\"x\",\"b\":3.0,\"c\":[1,null],\"d\":null}"), "{\"a\":\"x\",\"b\":3.0,\"c\":[1,null]}")
+    for c in [("[]", "JSON object"), ("{\"b\":1}", "\"a\" is required"), ("{\"a\":\"z\"}", "one of x, y"), ("{\"a\":\"x\",\"b\":1.5}", "whole number"), ("{\"a\":\"x\",\"d\":[1]}", "list of texts"), ("{\"a\":\"x\",\"e\":1}", "no argument \"e\""), ("{\"a\":1}", "of type string")] { if !args_say(d, c.0).contains(c.1) { std.test.assert_eq(c.0, args_say(d, c.0), c.1) } }
+}
+
+test "a tool that is wrong says what" {
+    for c in [
+        ("{}", "name must be"), ("{ name = 'x', run = 1, description = 'd' }", "run must be a function, not a number"), ("{ name = 'x', description = 'd' }", "run is missing"),
+        ("{ name = 'x', run = function() end }", "description is missing"), ("{ name = 'x', run = function() end, description = 'd', titel = 'a' }", "no option \"titel\""),
+        ("{ name = 'x', run = function() end, description = 'd', approval = 'always' }", "detail is required"), ("{ name = 'x', run = function() end, description = 'd', params = { a = {} } }", "type is missing"),
+        ("{ name = 'x', run = function() end, description = 'd', params = { a = { type = 'number', choices = { 'a' } } } }", "only a string"), ("{ name = 'x', run = function() end, description = 'd', approval = 'maybe', detail = function() end }", "one of always, consequential, never"),
+    ] { if !tool_says(c.0)?.contains(c.1) { std.test.assert_eq(c.0, tool_says(c.0)?, c.1) } }
+}
+
+test "a phrase has good texts or a function" {
+    assert phrase_of(table("{ match = { 'next', 'go {x}' }, when = 'view', language = 'pt_BR', run = function() end }")?)?.language == "pt"
+    assert phrase_of(table("{ match = function() end, run = function() end }")?)?.match_fn
+    for bad in ["{ match = '{all}', run = function() end }", "{ match = 'a' }", "{ run = function() end }", "{ match = 'a', run = function() end, when = 'always' }", "{ match = 'a', run = function() end, language = 'x' }"] { assert (try phrase_of(table(bad)?)) is .Err(_) }
+}
+
+test "JSON crosses to Lua and back" {
+    let marks: Vec<Mark> = []
+    let v: lua.Value = to_lua(std.json.Value.parse("{\"b\":[1,2.5,\"é\"],\"a\":{\"n\":null,\"e\":[]},\"t\":true}")?, mut marks)?
+    assert marks.len() == 2
+    for m in marks { assert m.path.len() == 2 && m.path[1] == lua.Value.from_str(if m.null { "n" } else { "e" }) }
+    std.test.assert_eq("back", to_json(v, 1000)?, "{\"a\":{\"e\":{},\"n\":false},\"b\":[1,2.5,\"é\"],\"t\":true}")
+    std.test.assert_eq("marks", to_json(table("{ a = { ['\\0'] = 'null' }, b = { ['\\0'] = 'list' } }")?, 1000)?, "{\"a\":null,\"b\":[]}")
+    for bad in ["{ 1, a = 2 }", "{ [3] = 1 }", "function() end", "{ 0/0 }", "{ ['\\255'] = 1 }", "{ [true] = 1 }", "('x'):rep(2000)"] { if (try to_json(table(bad)?, 1000)) is .Ok(s) { std.test.assert_eq(bad, s, "refused") } }
+}

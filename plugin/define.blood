@@ -1,0 +1,438 @@
+/// What a plugin registers while it loads: tools for the agent and phrases for the user.
+namespace bfazai.plugin
+
+const TOOLS_MOST: u64 = 64
+const PARAMS_MOST: u64 = 32
+const TOOL_CHOICES_MOST: u64 = 200
+/// Agents add "mcp__bfazai__", and some providers stop at 64.
+const TOOL_NAME_MOST: u64 = 48
+const DESCRIPTION_MOST: u64 = 4000
+pub const PHRASES_MOST: u64 = 200
+/// Texts of all phrases together.
+pub const PHRASE_TEXTS_MOST: u64 = 2000
+/// A page of 2 MB and what goes with it.
+const ARGS_MOST: u64 = 3 * 1024 * 1024
+const JSON_DEPTH: u64 = 100
+/// "[[],[],…" costs far more memory as tables than as text.
+const JSON_VALUES: u64 = 300_000
+
+/// What a Lua value is, as an error says it.
+pub fn kind_name(v: lua.Value) -> str {
+    match v {
+        .Nil => "nil",
+        .Bool(_) => "a boolean",
+        .Num(_) => "a number",
+        .Str(_) => "text",
+        .Table(_) => "a table",
+        .Function => "a function",
+    }
+}
+
+fn whole(n: f64) -> bool { n == n.floor() && n >= -9.0e15 && n <= 9.0e15 }
+
+pub fn number_text(n: f64) -> str { if whole(n) { "${n.to_i64()}" } else { "$n" } }
+
+/// Text, or a number as text.
+pub fn text_in(v: lua.Value) -> Option<str> {
+    match v {
+        .Str(_) => .Some(v.to_str() ?? ""),
+        .Num(n) => .Some(number_text(n)),
+        _ => .None,
+    }
+}
+
+/// Reads the named fields of a table and keeps the first thing that is wrong, so a definition with a typo
+/// says so.
+struct Fields {
+    what: str
+    known: Vec<str> = []
+    wrong: str = ""
+}
+
+fn Fields.no(mut f: Fields, msg: str) { if f.wrong == "" { f.wrong = "${f.what}: $msg" } }
+
+fn Fields.get(mut f: Fields, t: lua.Value, name: str) -> lua.Value {
+    f.known.push(name.clone())
+    let out: lua.Value = .Nil
+    if t.get_view(name) is .Some(v) { out = v.to_owned() }
+    out
+}
+
+fn Fields.text(mut f: Fields, t: lua.Value, name: str) -> str {
+    let v: lua.Value = f.get(t, name)
+    if v.is_nil() { return "" }
+    if text_in(v) is .Some(s) { return s }
+    f.no("$name must be text, not ${kind_name(v)}")
+    ""
+}
+
+fn Fields.function(mut f: Fields, t: lua.Value, name: str) -> bool {
+    let v: lua.Value = f.get(t, name)
+    if v.is_nil() { return false }
+    if v is .Function { return true }
+    f.no("$name must be a function, not ${kind_name(v)}")
+    false
+}
+
+/// The table, or nil.
+fn Fields.table(mut f: Fields, t: lua.Value, name: str) -> lua.Value {
+    let v: lua.Value = f.get(t, name)
+    if !v.is_nil() && !(v is .Table(_)) {
+        f.no("$name must be a table, not ${kind_name(v)}")
+        return .Nil
+    }
+    v
+}
+
+fn Fields.flag(mut f: Fields, t: lua.Value, name: str) -> bool {
+    let v: lua.Value = f.get(t, name)
+    if v.is_nil() { return false }
+    v.as_bool() ?? {
+        f.no("$name must be true or false, not ${kind_name(v)}")
+        false
+    }
+}
+
+fn Fields.number(mut f: Fields, t: lua.Value, name: str, fallback: f64) -> f64 {
+    let v: lua.Value = f.get(t, name)
+    if v.is_nil() { return fallback }
+    if v.as_num() is .Some(n) && n == n { return n }
+    f.no("$name must be a number, not ${kind_name(v)}")
+    fallback
+}
+
+fn Fields.one_of(mut f: Fields, t: lua.Value, name: str, fallback: str, allowed: [str]) -> str {
+    let s: str = f.text(t, name)
+    if s == "" { return fallback.clone() }
+    if !has(allowed, s) {
+        let all: Vec<str> = []
+        for a in allowed { all.push(a.clone()) }
+        f.no("$name must be one of ${std.text.join(all, ", ")}, not ${bfazai.quote(cut(s, 40))}")
+    }
+    s
+}
+
+/// Fails with the first problem, or with a field that doesn't exist.
+fn Fields.done(f: Fields, t: lua.Value) fails { No } {
+    if f.wrong != "" { fail No { msg: f.wrong.clone() } }
+    if t is .Table(list) {
+        for e in list {
+            let name: str = text_in(e.key) ?? kind_name(e.key)
+            if !(e.key is .Str(_)) || !f.known.contains(name) { fail No { msg: "${f.what}: there is no option ${bfazai.quote(cut(name, 40))}; it has ${std.text.join(f.known, ", ")}" } }
+        }
+    }
+}
+
+/// The items of a list; `.None` when the table has other keys or holes.
+pub fn items_of(v: lua.Value) -> Option<Vec<lua.Value>> {
+    let .Table(list) = v else { return .None }
+    let out: Vec<lua.Value> = Vec.filled(list.len(), .Nil)
+    for e in list {
+        let n: f64 = if e.key is .Num(n) { n } else { return .None }
+        if !whole(n) || n < 1.0 || n > list.len().to_f64() { return .None }
+        out[n.to_u64() - 1] = e.value.clone()
+    }
+    .Some(out)
+}
+
+pub fn texts_in(v: lua.Value, most: u64) -> Vec<str> fails { No } {
+    let list: Vec<lua.Value> = items_of(v) ?? fail No { msg: "it must be a list of texts" }
+    if list.len() > most { fail No { msg: "a list has more than $most entries" } }
+    let out: Vec<str> = []
+    for x in list { out.push(text_in(x) ?? fail No { msg: "entry ${out.len() + 1} must be text, not ${kind_name(x)}" }) }
+    out
+}
+
+pub struct Param {
+    pub name: str
+    pub kind: str
+    pub description: str
+    pub required: bool
+    pub choices: Vec<str> = []
+}
+
+pub struct Tool {
+    /// What the agent calls.
+    pub full: str
+    pub description: str
+    pub params: Vec<Param> = []
+    pub title: str = ""
+    pub title_fn: bool = false
+    /// never, consequential or always.
+    pub approval: str
+    pub detail_fn: bool = false
+    /// Listed only while HTML pages can be shown.
+    pub needs_html: bool = false
+}
+
+fn small_name(s: str) -> bool {
+    for c in s.chars() { if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { return false } }
+    s != ""
+}
+
+/// A tool's name as the agent sees it.
+pub fn full_name(id: str, name: str) -> str {
+    let prefix: str = "${id.replace("-", "_")}_"
+    if name.starts_with(prefix) && name.len() > prefix.len() { name.clone() } else { "$prefix$name" }
+}
+
+pub fn tool_of(id: str, t: lua.Value) -> Tool fails { No } {
+    let f: Fields = Fields { what: "fazai.tool" }
+    let name: str = f.text(t, "name")
+    if !small_name(name) { f.no("name must be a-z, 0-9 and _, not ${bfazai.quote(cut(name, 40))}") }
+    f.what = "fazai.tool ${bfazai.quote(cut(name, 40))}"
+    let d: Tool = Tool { full: full_name(id, name), description: f.text(t, "description").trim().clone(), approval: "never" }
+    if d.full.len() > TOOL_NAME_MOST { f.no("its full name ${d.full} has ${d.full.len()} characters; with the plugin's id in front it can have $TOOL_NAME_MOST at most") }
+    if d.description == "" || std.text.char_count(d.description) > DESCRIPTION_MOST { f.no("description is missing or longer than $DESCRIPTION_MOST characters") }
+    let title: lua.Value = f.get(t, "title")
+    if title is .Function { d.title_fn = true } else if !title.is_nil() { d.title = text_in(title) ?? { f.no("title must be text or a function, not ${kind_name(title)}"); "" } }
+    d.approval = f.one_of(t, "approval", "never", ["always", "consequential", "never"])
+    d.needs_html = f.one_of(t, "needs", "", ["html"]) == "html"
+    d.detail_fn = f.function(t, "detail")
+    if !f.function(t, "run") { f.no("run is missing") }
+    if d.approval != "never" && !d.detail_fn { f.no("detail is required with approval = ${bfazai.quote(d.approval)}: it is what the user reads before saying yes") }
+    let params: lua.Value = f.table(t, "params")
+    if params is .Table(list) {
+        for e in list {
+            let pn: str = if e.key is .Str(_) { e.key.to_str() ?? "" } else { "" }
+            if !name_like(pn, 64) || !(e.value is .Table(_)) {
+                f.no("params must be a table of name = { type = …, description = … }")
+                break
+            }
+            d.params.push(param_of("${f.what}, parameter ${bfazai.quote(pn)}", pn, e.value)?)
+        }
+    }
+    if d.params.len() > PARAMS_MOST { f.no("more than $PARAMS_MOST parameters") }
+    f.done(t)?
+    d.params.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    d
+}
+
+fn param_of(what: str, name: str, t: lua.Value) -> Param fails { No } {
+    let f: Fields = Fields { what: what.clone() }
+    let p: Param = Param { name: name.clone(), kind: "", description: f.text(t, "description"), required: f.flag(t, "required") }
+    p.kind = f.one_of(t, "type", "", ["string", "number", "integer", "boolean", "array", "object"])
+    if p.kind == "" { f.no("type is missing") }
+    let c: lua.Value = f.table(t, "choices")
+    if !c.is_nil() {
+        if try { p.choices = texts_in(c, TOOL_CHOICES_MOST)? } is .Err(e) { f.no("choices: ${e.msg}") }
+        if p.kind != "string" { f.no("only a string has choices") } else if p.choices.is_empty() { f.no("choices is empty") }
+    }
+    if std.text.char_count(p.description) > DESCRIPTION_MOST { f.no("description is longer than $DESCRIPTION_MOST characters") }
+    f.done(t)?
+    p
+}
+
+pub fn json_text(s: str) -> str { std.json.encode(s) }
+
+fn json_list(list: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for s in list { out.push(json_text(s)) }
+    "[${std.text.join(out, ",")}]"
+}
+
+/// The JSON Schema of the arguments. A list of anything counts as an object: some agents only take a type
+/// they know.
+pub fn Tool.schema(d: Tool) -> str {
+    let props: Vec<str> = []
+    let required: Vec<str> = []
+    for p in d.params {
+        let s: str = match p.kind {
+            "array" => "\"type\":\"array\",\"items\":{\"type\":\"string\"}",
+            "object" => "\"type\":[\"object\",\"array\"],\"items\":{}",
+            _ => "\"type\":\"${p.kind}\"",
+        }
+        if p.description != "" { s.push(",\"description\":${json_text(p.description)}") }
+        if !p.choices.is_empty() { s.push(",\"enum\":${json_list(p.choices)}") }
+        props.push("${json_text(p.name)}:{$s}")
+        if p.required { required.push(p.name.clone()) }
+    }
+    let end: str = if required.is_empty() { "" } else { ",\"required\":${json_list(required)}" }
+    "{\"type\":\"object\",\"properties\":{${std.text.join(props, ",")}},\"additionalProperties\":false$end}"
+}
+
+/// The arguments the agent sent, checked against what the tool declares, without nulls.
+pub fn Tool.args(d: Tool, raw: str) -> std.json.Value fails { No } {
+    if raw.len() > ARGS_MOST { fail No { msg: "${d.full}: the arguments are larger than ${ARGS_MOST / 1048576} MB" } }
+    let text: str = if raw.trim() == "" || raw.trim() == "null" { "{}" } else { raw.clone() }
+    let v: std.json.Value = std.json.Value.parse(text) ?? .Null
+    let .Object { keys, values } = v else { fail No { msg: "${d.full}: the arguments must be a JSON object" } }
+    let names: Vec<str> = []
+    let out: Vec<str> = []
+    for i in 0..keys.len() {
+        let at: u64 = 0
+        while at < d.params.len() && d.params[at].name != keys[i] { at += 1 }
+        if at == d.params.len() { fail No { msg: "${d.full}: there is no argument ${bfazai.quote(cut(keys[i], 60))}" } }
+        if values[i].is_null() { continue }
+        let why: str = d.params[at].wrong(values[i])
+        if why != "" { fail No { msg: "${d.full}: ${bfazai.quote(keys[i])} $why" } }
+        names.push(keys[i].clone())
+        out.push("${json_text(keys[i])}:${values[i].encode()}")
+    }
+    for p in d.params { if p.required && !names.contains(p.name) { fail No { msg: "${d.full}: ${bfazai.quote(p.name)} is required" } } }
+    std.json.Value.parse("{${std.text.join(out, ",")}}") ?? .Null
+}
+
+fn Param.wrong(p: Param, v: std.json.Value) -> str {
+    match p.kind {
+        "string" => if v.as_str() is .Some(s) { if p.choices.is_empty() || p.choices.contains(s) { "" } else { "must be one of ${cut(std.text.join(p.choices, ", "), 500)}" } } else { "must be of type string" },
+        "boolean" => if v.as_bool() is .Some(_) { "" } else { "must be of type boolean" },
+        "number" => if v.as_f64() is .Some(_) { "" } else { "must be of type number" },
+        "integer" => if v.as_f64() is .Some(n) && whole(n) { "" } else { "must be a whole number" },
+        "array" => if texts(v) is .Some(_) { "" } else { "must be a list of texts" },
+        _ => "",
+    }
+}
+
+pub struct Phrase {
+    /// Empty when `match` is a function.
+    pub fixed: Vec<str> = []
+    pub match_fn: bool = false
+    /// Only while the plugin has a view open.
+    pub view: bool = false
+    /// The language it is in; "" when it doesn't say.
+    pub language: str = ""
+}
+
+/// "pt" of "pt_BR.UTF-8", or "" when that isn't a language.
+pub fn short_language(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() {
+        if c == '-' || c == '_' || c == '.' || c == '@' { break }
+        let l: u32 = lower(c)
+        if l < 'a' || l > 'z' { return "" }
+        out.push_scalar(l)
+    }
+    if out.len() < 2 || out.len() > 3 { "" } else { out }
+}
+
+/// Texts of phrases, each one good.
+pub fn matches_of(v: lua.Value) -> Vec<str> fails { No } {
+    if v.is_nil() { return [] }
+    let list: Vec<str> = if v is .Str(_) { [v.to_str() ?? ""] } else {
+        if !(v is .Table(_)) { fail No { msg: "match must be text or a list of texts, not ${kind_name(v)}" } }
+        texts_in(v, PHRASE_TEXTS_MOST) catch { No { msg, .. } => fail No { msg: "match: $msg" } }
+    }
+    for s in list { let _ = pattern(s) catch { bfazai.Fail { msg } => fail No { msg } } }
+    list
+}
+
+pub fn phrase_of(t: lua.Value) -> Phrase fails { No } {
+    let f: Fields = Fields { what: "fazai.phrase" }
+    if !f.function(t, "run") { f.no("run is missing") }
+    let p: Phrase = Phrase { view: f.one_of(t, "when", "", ["view"]) == "view" }
+    let said: str = f.text(t, "language")
+    p.language = short_language(said)
+    if said != "" && p.language == "" { f.no("language is a code such as en or pt, not ${bfazai.quote(cut(said, 20))}") }
+    let m: lua.Value = f.get(t, "match")
+    if m is .Function { p.match_fn = true } else if m.is_nil() { f.no("match is missing") } else if try { p.fixed = matches_of(m)? } is .Err(e) { f.no(e.msg) }
+    f.done(t)?
+    p
+}
+
+// ---- JSON ----
+
+/// Where in a decoded value a null or an empty list is, which Lua can't tell from nothing and an empty
+/// table: the prelude puts its own markers there.
+pub struct Mark {
+    /// Keys from the outside in; a number is a place in a list.
+    pub path: Vec<lua.Value>
+    pub null: bool
+}
+
+pub fn to_lua(v: std.json.Value, mut marks: Vec<Mark>) -> lua.Value fails { No } {
+    let left: u64 = JSON_VALUES
+    let path: Vec<lua.Value> = []
+    lua_of(v, mut path, mut left, mut marks)?
+}
+
+fn lua_of(v: std.json.Value, mut path: Vec<lua.Value>, mut left: u64, mut marks: Vec<Mark>) -> lua.Value fails { No } {
+    if left == 0 { fail No { msg: "json: it has more than $JSON_VALUES values" } }
+    if path.len() > JSON_DEPTH { fail No { msg: "json: it is nested too deeply" } }
+    left -= 1
+    match v {
+        .Null => {
+            marks.push(Mark { path: path.clone(), null: true })
+            .Bool(false)
+        },
+        .Bool { value } => .Bool(value),
+        .Number { .. } => .Num(v.as_f64() ?? fail No { msg: "json: a number is too large" }),
+        .Str { .. } => lua.Value.from_str(v.as_str() ?? ""),
+        .List { items } => {
+            if items.len() == 0 { marks.push(Mark { path: path.clone(), null: false }) }
+            let out: Vec<lua.Entry> = []
+            for i in 0..items.len() {
+                let key: lua.Value = .Num((i + 1).to_f64())
+                path.push(key.clone())
+                out.push(lua.Entry { key, value: lua_of(items[i], mut path, mut left, mut marks)? })
+                let _ = path.pop() ?? .Nil
+            }
+            .Table(out)
+        },
+        .Object { keys, values } => {
+            let out: Vec<lua.Entry> = []
+            for i in 0..keys.len() {
+                let key: lua.Value = lua.Value.from_str(keys[i])
+                path.push(key.clone())
+                out.push(lua.Entry { key, value: lua_of(values[i], mut path, mut left, mut marks)? })
+                let _ = path.pop() ?? .Nil
+            }
+            .Table(out)
+        },
+    }
+}
+
+/// JSON of a Lua value of at most `most` bytes. The prelude wraps what Lua can't say by itself: a table
+/// `{ [NUL] = "null" }` is null and `{ [NUL] = "list" }` an empty list.
+pub fn to_json(v: lua.Value, most: u64) -> str fails { No } {
+    let out: str = ""
+    put_json(mut out, v, 0, most)?
+    if out.len() > most { fail No { msg: "json: the result is larger than ${most / 1024} KB" } }
+    out
+}
+
+fn mark_of(list: Vec<lua.Entry>) -> str { if list.len() == 1 && list[0].key is .Str(k) && k.len() == 1 && k[0] == 0 { list[0].value.to_str() ?? "" } else { "" } }
+
+fn put_json(mut out: str, v: lua.Value, depth: u64, most: u64) fails { No } {
+    if out.len() > most { fail No { msg: "json: the result is larger than ${most / 1024} KB" } }
+    if depth > JSON_DEPTH { fail No { msg: "json: the table is nested too deeply, or contains itself" } }
+    match v {
+        .Nil => out.push("null"),
+        .Bool(b) => out.push(if b { "true" } else { "false" }),
+        .Num(n) => {
+            if n != n || n > 1.7e308 || n < -1.7e308 { fail No { msg: "json: a number is not finite" } }
+            out.push(number_text(n))
+        },
+        .Str(_) => out.push(json_text(v.to_str() ?? fail No { msg: "json: a string is not valid UTF-8 text" })),
+        .Function => fail No { msg: "json: a function can't be written" },
+        .Table(list) => {
+            let mark: str = mark_of(list)
+            if mark != "" {
+                out.push(if mark == "null" { "null" } else { "[]" })
+                return
+            }
+            let named: Vec<(str, u64)> = []
+            for i in 0..list.len() { if list[i].key is .Str(_) { named.push((list[i].key.to_str() ?? fail No { msg: "json: a string is not valid UTF-8 text" }, i)) } else if !(list[i].key is .Num(_)) { fail No { msg: "json: a table has a key that is neither text nor a list position" } } }
+            if !named.is_empty() && named.len() < list.len() { fail No { msg: "json: a table has both list items and named fields" } }
+            if named.is_empty() && !list.is_empty() {
+                let items: Vec<lua.Value> = items_of(v) ?? fail No { msg: "json: a list has holes; use fazai.json.null for an empty place" }
+                out.push("[")
+                for i in 0..items.len() {
+                    if i > 0 { out.push(",") }
+                    put_json(mut out, items[i], depth + 1, most)?
+                }
+                out.push("]")
+                return
+            }
+            named.sort_by { a, b => std.text.cmp(a.0, b.0) }
+            out.push("{")
+            for i in 0..named.len() {
+                if i > 0 { out.push(",") }
+                out.push(json_text(named[i].0))
+                out.push(":")
+                put_json(mut out, list[named[i].1].value, depth + 1, most)?
+            }
+            out.push("}")
+        },
+    }
+}
