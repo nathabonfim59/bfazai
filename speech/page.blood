@@ -78,6 +78,9 @@ fn voice_fields(p: Pages) -> Vec<Field> {
     ]
 }
 
+/// Where more voices come from, on Linux and on Windows.
+fn more_voices() -> str { if std.os.windows() { "Windows Settings has more, under Time & language and then Speech." } else { "espeak-ng and RHVoice have voices for it." } }
+
 fn Pages.voice_field(p: Pages, k: u64) -> Field {
     let all: Vec<bfazai.speech.Voice> = p.voice.of(k)
     let id: str = chosen_voice(p.settings, k)
@@ -87,7 +90,7 @@ fn Pages.voice_field(p: Pages, k: u64) -> Field {
         names.push("${all[i].name} (${all[i].lang})")
         if all[i].id == id { at = i + 1 }
     }
-    let hint: str = if p.voice.looked != p.settings.speak_engine { "Looking for voices…" } else if all.is_empty() { if k == 0 { "No English voice was found, so the steps aren't read. espeak-ng and RHVoice have English voices." } else { "No Portuguese voice was found, so answers in Portuguese aren't read. espeak-ng and RHVoice have Portuguese voices." } } else if at > all.len() { "The chosen voice isn't on this computer any more. Choose another." } else if k == 0 { "Reads the steps, and answers in English." } else { "Reads answers in Portuguese." }
+    let hint: str = if p.voice.looked != p.settings.speak_engine { "Looking for voices…" } else if all.is_empty() { if k == 0 { "No English voice was found, so the steps aren't read. ${more_voices()}" } else { "No Portuguese voice was found, so answers in Portuguese aren't read. ${more_voices()}" } } else if at > all.len() { "The chosen voice isn't on this computer any more. Choose another." } else if k == 0 { "Reads the steps, and answers in English." } else { "Reads answers in Portuguese." }
     Field { title: if k == 0 { "English voice" } else { "Portuguese voice" }, hint, icon: bfazai.icons.SPEAKER, options: names, at, other: bfazai.speech.name_of(id), menu: true }
 }
 
@@ -272,7 +275,7 @@ fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f6
     if wrong {
         rows.push(Line {
             icon: bfazai.icons.WARN, tone: k.warn, title: "It can't speak", hint: "${capital(v.problem)}.", hint_tone: k.warn,
-            fix: if local { "" } else { "The system voice needs speech-dispatcher and a voice such as espeak-ng or RHVoice. Install them with your package manager, then look again." },
+            fix: if local { "" } else if std.os.windows() { "Add a voice in Windows Settings, under Time & language and then Speech, and look again." } else { "The system voice needs speech-dispatcher and a voice such as espeak-ng or RHVoice. Install them with your package manager, then look again." },
             control: .Push("Look again", .Voice(.Look)),
         })
         if local { rows.push(Line { icon: bfazai.icons.SPEAKER, tone: k.icon, title: "System voice", hint: "The voices this computer already has, in English and Portuguese.", hint_tone: k.muted, control: .Push("Use the system voice", .Voice(.UseSystem)) }) }

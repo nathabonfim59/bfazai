@@ -130,7 +130,7 @@ fn system_voices(mut e: Engine, stop: i32) -> Voices needs { bfazai.sys.Sys, std
         e.pump(std.sys.Clock.now())
         rest_for(e, stop)
     }
-    Voices { problem: "speech-dispatcher isn't answering" }
+    Voices { problem: "the system doesn't answer" }
 }
 
 fn list(stop: i32) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {

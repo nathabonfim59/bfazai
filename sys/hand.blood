@@ -54,6 +54,33 @@ pub fn registry_put(key: str, name: str, text: str) -> bool needs { Sys } {
     false
 }
 
+/// The keys within a key, or none when there is no such key.
+pub fn registry_keys(user: bool, key: str, most: u64) -> Option<Vec<str>> needs { Sys } {
+    if std.os.target() is .Windows {
+        let at: Vec<u64> = [0]
+        if Sys.a_open(if user { USER } else { USER + 1 }, wide(key), 0, 0x20019, mut at.items.slice_mut(0, 1)) != 0 { return .None }
+        let out: Vec<str> = []
+        while out.len() < most {
+            let name: Vec<u16> = std.Vec.filled(256, 0u16)
+            let n: Vec<u32> = [256]
+            if Sys.a_name(at[0], out.len().to_u32(), mut name.items.slice_mut(0, 256), mut n.items.slice_mut(0, 1), 0, 0, 0, 0) != 0 { break }
+            out.push(narrow(name))
+        }
+        let _ = Sys.a_close(at[0])
+        return .Some(out)
+    }
+    .None
+}
+
+/// Windows' own folder of programs and libraries.
+pub fn system_folder() -> str needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u16> = std.Vec.filled(300, 0u16)
+        if Sys.w_system_dir(mut b.items.slice_mut(0, 300), 300) > 0 { return narrow(b) }
+    }
+    ""
+}
+
 pub fn registry_drop(key: str, name: str) -> bool needs { Sys } { if std.os.target() is .Windows { Sys.a_drop(USER, wide(key), wide(name)) == 0 } else { false } }
 
 /// Whether Task Manager's switch for something that starts at login is off: the lowest bit of its bytes.
@@ -94,17 +121,29 @@ pub fn warned_about(kind: str) -> bool needs { Sys } {
     false
 }
 
+/// What opens next may come to the front, as it would if the user had opened it.
+pub fn come_front() needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: std.bytes.Bytes = std.bytes.Bytes.new()
+        mouse_event(mut b, 0, 0, 0, 1)
+        let _ = give(b)
+        let _ = Sys.u_allow_front(0xffff_ffff)
+    }
+}
+
+/// The window in front if it is one of this program's, else 0.
+pub fn own_front() -> u64 needs { Sys } {
+    let win: u64 = front_window()
+    if win != 0 && program_name(window_pid(win)) == "bfazai" { win } else { 0 }
+}
+
 /// `hand open WHAT`, `hand paste`, `hand copy`.
 pub fn hand(args: Vec<str>) needs { Sys, std.sys.Host } fails { SysError, std.sys.IoError } {
     if std.os.target() is .Windows {
         let what: str = if args.is_empty() { "" } else { args[0].clone() }
         if what == "open" && args.len() == 2 {
             let _ = Sys.o_begin(0, 6)
-            // What opens may come to the front, as it would if the user had opened it.
-            let b: std.bytes.Bytes = std.bytes.Bytes.new()
-            mouse_event(mut b, 0, 0, 0, 1)
-            let _ = give(b)
-            let _ = Sys.u_allow_front(0xffff_ffff)
+            come_front()
             let to: str = if args[1].contains("://") { args[1].clone() } else { args[1].replace("/", "\\") }
             let r: u64 = Sys.s_open(0, wide("open"), wide(to), 0, wide((std.sys.Env.var("USERPROFILE") ?? "").replace("/", "\\")), 1)
             if r <= 32 { fail SysError { code: if r == 0 { 8 } else { r.to_i32() }, what: "open $to" } }

@@ -18,8 +18,6 @@ pub extern service Com {
     @indirect fn g4(f: u64, o: u64, a: u64, b: u64, c: u64, @ptr mut out: [u64]) -> u64;
     @indirect fn i2(f: u64, o: u64, @ptr iid: [u64], @ptr mut out: [u64]) -> u64;
     @indirect fn i3(f: u64, o: u64, a: u64, @ptr iid: [u64], @ptr mut out: [u64]) -> u64;
-    @indirect fn t2(f: u64, o: u64, @ptr text: [u16]) -> u64;
-    @indirect fn t4(f: u64, o: u64, @ptr text: [u16], a: u64, b: u64) -> u64;
 }
 
 /// `XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX` as it lies in memory.
@@ -108,13 +106,6 @@ pub fn Obj.part(o: Obj, slot: u64, a: u64, iface: str) -> Obj needs { Sys, Com, 
     if bad(hr) { Obj {} } else { Obj { at: out[0] } }
 }
 
-/// Calls a function with a text, and with two numbers more when it takes them.
-pub fn Obj.tell(o: Obj, slot: u64, text: str, more: Option<(u64, u64)>) -> u64 needs { Sys, Com, std.Unsafe } {
-    if o.at == 0 { return NO_OBJECT }
-    let f: u64 = o.entry(slot)
-    (if more is .Some(m) { Com.t4(f, o.at, wide(text), m.0, m.1) } else { Com.t2(f, o.at, wide(text)) }) & 0xffff_ffff
-}
-
 /// Lets go of it.
 pub fn Obj.done(o: Obj) needs { Sys, Com, std.Unsafe } { if o.at != 0 { let _ = o.call(2, []) } }
 
@@ -131,7 +122,7 @@ pub fn take_text(at: u64, most: u64) -> str needs { Sys } {
     ""
 }
 
-/// A text of that kind, to be given back with `drop_text`.
+/// A text of that kind, to be given back with `drop_text`. It also does where plain words are wanted.
 pub fn give_text(s: str) -> u64 needs { Sys } { if std.os.target() is .Windows { Sys.o_text(wide(s)) } else { 0 } }
 
 pub fn drop_text(at: u64) needs { Sys } { if std.os.target() is .Windows { Sys.o_text_free(at) } }

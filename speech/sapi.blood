@@ -1,0 +1,237 @@
+/// Windows: the voices of SAPI 5, which plays the sound itself. They are read from the registry, for SAPI's
+/// own list loads the code of any program that added a voice, among them ones that ask a server. Speaking is
+/// done by a process of its own, `bfazai voice-room`, with the same messages as the local model's program.
+namespace bfazai.speech
+
+const NO_SAPI: str = "Windows has no voice bfazai can use"
+const VOICES_MOST: u64 = 500
+/// Where voices are listed: whether for this user only, the key, and whether it's the newer list, which
+/// SAPI's own programs don't show.
+const VOICE_LISTS: [(bool, str, bool); 3] = [
+    (false, "SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens", false),
+    (true, "SOFTWARE\\Microsoft\\Speech\\Voices\\Tokens", false),
+    (false, "SOFTWARE\\Microsoft\\Speech_OneCore\\Voices\\Tokens", true),
+]
+
+/// One voice of the registry.
+struct Token {
+    /// Its whole path, as SAPI takes it.
+    id: str
+    name: str
+    /// Its languages as Windows' numbers: "416", or "409;9".
+    langs: str
+    /// The library that speaks it, "" when unknown.
+    engine: str
+    newer: bool = false
+}
+
+struct Tokens {
+    list: Vec<Token> = []
+    /// Windows' own folder.
+    folder: str = ""
+}
+
+/// The last part of the path, which the settings keep.
+fn Token.key(t: Token) -> str {
+    let parts: Vec<str> = t.id.split("\\")
+    parts[parts.len() - 1].clone()
+}
+
+/// Whether a library is an engine of Windows itself. Only an administrator can write to those folders; the
+/// maker that a voice names is no proof of anything.
+fn windows_engine(path: str, folder: str) -> bool {
+    let p: str = std.text.ascii_lower_str(path.trim().replace("\"", "").replace("/", "\\"))
+    let f: str = std.text.ascii_lower_str(folder)
+    if f == "" || !p.starts_with("$f\\") || !p.ends_with(".dll") { return false }
+    let rest: str = p[f.len()..p.len()].clone()
+    // "..", another stream of a file and endings that Windows drops lead elsewhere.
+    let first: bool = true
+    for part in rest.split("\\") {
+        if first {
+            first = false
+            continue
+        }
+        if part == "" || part.ends_with(".") || part.ends_with(" ") { return false }
+        for c in [":", "*", "?", "<", ">", "|", "%", "~"] { if part.contains(c) { return false } }
+    }
+    rest.starts_with("\\speech\\engines\\") || rest.starts_with("\\speech_onecore\\engines\\")
+}
+
+/// The language that a voice's numbers say, or "" for one bfazai doesn't speak.
+fn sapi_lang(langs: str) -> str {
+    let n: u64 = 0
+    let first: str = std.text.ascii_lower_str(langs.split(";")[0].trim())
+    if first == "" || first.len() > 4 { return "" }
+    for i in 0..first.len() {
+        let c: u8 = first.byte(i)
+        if c >= '0' && c <= '9' { n = n * 16 + (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { n = n * 16 + (c - 'a').to_u64() + 10 } else { return "" }
+    }
+    match n {
+        0x0409 => "en-US",
+        0x0809 => "en-GB",
+        0x0c09 => "en-AU",
+        0x1009 => "en-CA",
+        0x1409 => "en-NZ",
+        0x1809 => "en-IE",
+        0x1c09 => "en-ZA",
+        0x4009 => "en-IN",
+        0x0416 => "pt-BR",
+        0x0816 => "pt-PT",
+        _ => match n & 0x3ff {
+            0x09 => "en",
+            0x16 => "pt",
+            _ => "",
+        },
+    }
+}
+
+/// "Microsoft Maria Desktop - Portuguese(Brazil)" without what is shown beside it.
+fn sapi_name(name: str) -> str {
+    let s: str = plain_text(name)
+    s = s.split(" - ")[0].clone()
+    if s.ends_with(" Desktop") { s[0..s.len() - 8].clone() } else { s }
+}
+
+/// Which voices may be used, and how many are hidden.
+fn sapi_voices(t: Tokens) -> (Vec<Candidate>, u64) {
+    let out: Vec<Candidate> = []
+    let hidden: u64 = 0
+    for x in t.list {
+        let lang: str = sapi_lang(x.langs)
+        if lang == "" { continue }
+        if !windows_engine(x.engine, t.folder) {
+            hidden += 1
+            continue
+        }
+        // The same voice twice: the older one is made for SAPI.
+        if x.newer && t.list.any({ o => !o.newer && windows_engine(o.engine, t.folder) && sapi_name(o.name) == sapi_name(x.name) && sapi_lang(o.langs) == lang }) { continue }
+        out.push(Candidate { voice: Voice { id: x.key(), name: sapi_name(x.name), lang }, grade: if x.newer { 1 } else { 0 } })
+    }
+    (out, hidden)
+}
+
+fn sapi_problem(t: Tokens) -> str { if sapi_voices(t).0.is_empty() { "$NO_SAPI. Add one in Settings, Time & language, Speech" } else { "" } }
+
+fn sapi_listed(t: Tokens) -> Voices {
+    let v: (Vec<Candidate>, u64) = sapi_voices(t)
+    Voices { list: listed(v.0), hidden: v.1 }
+}
+
+/// The registry path of the voice for a line, or how the line ends without one.
+fn sapi_choice(t: Tokens, u: Utterance) -> Result<str, End> {
+    match choose(sapi_voices(t).0, u, NO_SAPI) {
+        .Err(e) => .Err(e.clone()),
+        .Ok(v) => {
+            for x in t.list { if x.key() == v.id && windows_engine(x.engine, t.folder) { return .Ok(x.id.clone()) } }
+            .Err(.NoVoice)
+        },
+    }
+}
+
+/// The library that Windows loads for a class: this user's classes go before the computer's.
+fn engine_of(class: str) -> str needs { bfazai.sys.Sys } {
+    if !class.starts_with("{") || class.contains("\\") { return "" }
+    for user in [true, false] {
+        let key: str = "Software\\Classes\\CLSID\\$class"
+        if bfazai.sys.registry_keys(user, key, 1) is .None { continue }
+        // Another class would answer for it.
+        if bfazai.sys.registry_keys(user, "$key\\TreatAs", 1) is .Some(_) { return "" }
+        let path: str = bfazai.sys.registry_text(user, "$key\\InprocServer32", "")
+        if path != "" { return path }
+    }
+    ""
+}
+
+/// The voices of this computer as they are now.
+fn sapi_now() -> Tokens needs { bfazai.sys.Sys } {
+    let t: Tokens = Tokens { folder: bfazai.sys.system_folder() }
+    for from in VOICE_LISTS {
+        for k in bfazai.sys.registry_keys(from.0, from.1, VOICES_MOST) ?? [] {
+            let key: str = "${from.1}\\$k"
+            t.list.push(Token {
+                id: "${if from.0 { "HKEY_CURRENT_USER" } else { "HKEY_LOCAL_MACHINE" }}\\$key",
+                name: bfazai.sys.registry_text(from.0, key, ""),
+                langs: bfazai.sys.registry_text(from.0, "$key\\Attributes", "Language"),
+                engine: engine_of(bfazai.sys.registry_text(from.0, key, "CLSID")),
+                newer: from.2,
+            })
+        }
+    }
+    t
+}
+
+fn sapi_room() -> Local needs { std.sys.Host } { Local { model: model(), own: ["/proc/self/exe", "voice-room"] } }
+
+/// SAPI's scale of speed, -10 to 10. Each end is three times slower or faster.
+fn sapi_rate(speed: u64) -> i64 { std.f64.round(10.0 * std.f64.log2(std.num.clamp(speed, 50, 200).to_f64() / 100.0) / std.f64.log2(3.0)).to_i64() }
+
+fn room_says(what: str, id: u64, code: str) needs { std.sys.Host } fails { std.sys.IoError } {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("event", what)
+    o.raw("id", "$id")
+    if code != "" { o.text("code", code) }
+    std.sys.Stdio.write_out("${o.end()}\n")?
+}
+
+/// Begins to speak; "" or which part failed.
+fn room_speaks(voice: bfazai.sys.Obj, v: std.json.Value) -> str needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } {
+    let token: bfazai.sys.Obj = bfazai.sys.make("ef411752-3736-4cb4-9c8c-8ef4ccb58efe", "14056589-e16c-11d2-bb90-00c04f8ee6c0")
+    let path: u64 = bfazai.sys.give_text(said(v, "voice"))
+    let set: bool = !bfazai.sys.bad(token.call(15, [0, path, 0])) && !bfazai.sys.bad(voice.call(18, [token.at]))
+    bfazai.sys.drop_text(path)
+    token.done()
+    if !set { return "voice" }
+    let speed: u64 = if v.get_view("speed") is .Some(n) { n.as_u64() ?? 100 } else { 100 }
+    let volume: u64 = if v.get_view("volume") is .Some(n) { n.as_u64() ?? 80 } else { 80 }
+    // A number below zero in the four bytes that are read.
+    let rate: u64 = ((sapi_rate(speed) + 0x1_0000_0000) & 0xffff_ffff).to_u64()
+    if bfazai.sys.bad(voice.call(28, [rate])) || bfazai.sys.bad(voice.call(30, [std.num.clamp(volume, 1, 100)])) { return "play" }
+    let text: u64 = bfazai.sys.give_text(said(v, "text"))
+    // At once, and as plain text rather than SAPI's markup. It keeps a copy of its own.
+    let hr: u64 = voice.call(20, [text, 0x11, 0])
+    bfazai.sys.drop_text(text)
+    if bfazai.sys.bad(hr) { "play" } else { "" }
+}
+
+/// Stops the sound, and says whether that is certain.
+fn room_hushes(voice: bfazai.sys.Obj) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } { !bfazai.sys.bad(voice.call(20, [0, 2, 0])) && voice.call(32, [3000]) == 0 }
+
+/// The process that speaks, until its input closes.
+pub fn voice_room() needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Host } fails { std.sys.IoError } {
+    bfazai.sys.begin_objects()
+    let voice: bfazai.sys.Obj = bfazai.sys.make("96749377-3391-11d2-9ee3-00c04f797396", "6c44df74-72b9-4992-a1ec-ef996e0422d4")
+    if voice.at == 0 { return room_says("error", 0, "start")? }
+    room_says("ready", 0, "")?
+    let io: bfazai.sys.Lines = bfazai.sys.lines(MAX_EVENT)
+    let speaks: u64 = 0
+    while !io.ended && !io.too_long {
+        if speaks == 0 { let _ = bfazai.sys.wait_one(0, bfazai.sys.POLLIN, 60_000) } else {
+            let hr: u64 = voice.call(32, [15])
+            if bfazai.sys.bad(hr) || hr == 0 {
+                if hr == 0 { room_says("done", speaks, "")? } else { room_says("error", speaks, "play")? }
+                speaks = 0
+            }
+        }
+        // Reading would wait when there is nothing.
+        if !bfazai.sys.wait_one(0, bfazai.sys.POLLIN, 0) { continue }
+        io.fill(0)
+        while io.next() is .Some(line) {
+            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return }
+            let id: u64 = if v.get_view("id") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+            if said(v, "op") == "stop" && id == speaks && speaks != 0 {
+                // Without certainty the process ends, and any sound with it.
+                if !room_hushes(voice) { return }
+                room_says("stopped", id, "")?
+                speaks = 0
+            }
+            if said(v, "op") == "speak" {
+                if speaks != 0 { let _ = room_hushes(voice) }
+                let why: str = room_speaks(voice, v)
+                speaks = if why == "" { id } else { 0 }
+                room_says(if why == "" { "started" } else { "error" }, id, why)?
+            }
+        }
+    }
+    if speaks != 0 { let _ = room_hushes(voice) }
+    voice.done()
+}

@@ -1,0 +1,35 @@
+namespace bfazai.speech
+
+const FOLDER: str = "C:\\Windows\\system32"
+
+test "only engines of Windows itself may speak" {
+    assert windows_engine("C:\\Windows\\System32\\Speech\\Engines\\TTS\\MSTTSEngine.dll", FOLDER)
+    assert windows_engine(" \"C:/Windows/System32/Speech_OneCore/Engines/TTS/x.dll\" ", FOLDER)
+    for p in [
+        "", "C:\\Windows\\System32\\Speech\\Engines\\..\\..\\evil.dll", "C:\\Windows\\System32\\Speech\\Engines\\. .\\evil.dll",
+        "C:\\Windows\\System32\\Speech\\Engines\\a.txt:evil.dll", "C:\\Windows\\System32\\Speech\\EnginesX\\evil.dll",
+        "C:\\Windows\\System32x\\Speech\\Engines\\evil.dll", "C:\\Windows\\System32\\evil.dll", "D:\\Windows\\System32\\Speech\\Engines\\TTS\\MSTTSEngine.dll",
+        "\\\\server\\c\\Windows\\System32\\Speech\\Engines\\x.dll", "MSTTSEngine.dll", "C:\\Windows\\System32\\Speech\\Engines\\x.exe",
+    ] { assert !windows_engine(p, FOLDER) }
+    assert !windows_engine("\\speech\\engines\\x.dll", "")
+}
+
+fn token(key: str, name: str, langs: str, engine: str, newer: bool) -> Token { Token { id: "HKEY_LOCAL_MACHINE\\SOFTWARE\\V\\$key", name: name.clone(), langs: langs.clone(), engine: engine.clone(), newer } }
+
+test "voices of Windows are sorted out" {
+    let old: str = "$FOLDER\\Speech\\Engines\\TTS\\MSTTSEngine.dll"
+    let new: str = "$FOLDER\\Speech_OneCore\\Engines\\TTS\\MSTTSEngine_OneCore.dll"
+    let t: Tokens = Tokens { folder: FOLDER, list: [
+        token("DAVID", "Microsoft David Desktop - English (United States)", "409", old, false),
+        token("DAVID_ONE", "Microsoft David - English (United States)", "409", new, true),
+        token("MARIA", "Microsoft Maria - Portuguese (Brazil)", "416", new, true),
+        token("HANS", "Microsoft Hans", "407", old, false),
+        token("CLOUD", "Lovely Voice", "409;9", "C:\\Program Files\\Cloud\\tts.dll", false),
+    ] }
+    let v: Voices = sapi_listed(t)
+    assert v.hidden == 1 && v.list.map { x => "${x.id} ${x.name} ${x.lang}" } == ["DAVID Microsoft David en-US", "MARIA Microsoft Maria pt-BR"]
+    assert sapi_choice(t, Utterance { text: "oi", lang: "pt" }) == .Ok("HKEY_LOCAL_MACHINE\\SOFTWARE\\V\\MARIA")
+    assert sapi_choice(t, Utterance { text: "hi", voice: "CLOUD" }) is .Err(.Failed(_))
+    assert sapi_problem(t) == "" && sapi_problem(Tokens { folder: FOLDER }) != ""
+    assert sapi_rate(100) == 0 && sapi_rate(50) == -6 && sapi_rate(200) == 6
+}

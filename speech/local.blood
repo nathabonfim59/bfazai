@@ -52,6 +52,8 @@ pub struct Local {
     /// The program; "" looks for it.
     helper: str = ""
     model: Model
+    /// The whole command, for a program that speaks the same way and isn't the model's.
+    own: Vec<str> = []
     /// Writes each line to this file instead of playing it.
     wav: str = ""
     /// None or one that takes lines, and those that were told to leave.
@@ -110,6 +112,9 @@ fn failure_text(code: str) -> str {
         "model" => "the voice model can't be loaded; removing it and downloading it again may help",
         "output" => "there is no working sound output",
         "speech" => "the voice model couldn't say this",
+        "start" => "the Windows voice didn't start",
+        "voice" => "Windows couldn't load the voice",
+        "play" => "Windows couldn't play the voice",
         "file" => "the sound file couldn't be written",
         _ => "the voice program had a problem",
     }
@@ -137,6 +142,10 @@ pub fn Local.speak(mut l: Local, u: Utterance, now: u64) needs { bfazai.sys.Sys,
         l.ends.push(.Done)
         return
     }
+    l.begin(u, now)
+}
+
+fn Local.begin(mut l: Local, u: Utterance, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     if l.run.is_empty() {
         let why: str = l.start()
         if why != "" {
@@ -150,14 +159,17 @@ pub fn Local.speak(mut l: Local, u: Utterance, now: u64) needs { bfazai.sys.Sys,
 }
 
 fn Local.start(mut l: Local) -> str needs { bfazai.sys.Sys, std.sys.Host } {
-    let why: str = l.problem()
-    if why != "" { return why }
-    let argv: Vec<str> = [if l.helper == "" { find_helper() } else { l.helper.clone() }]
-    if l.wav != "" {
-        argv.push("--wav")
-        argv.push(l.wav.clone())
+    let argv: Vec<str> = l.own.clone()
+    if argv.is_empty() {
+        let why: str = l.problem()
+        if why != "" { return why }
+        argv.push(if l.helper == "" { find_helper() } else { l.helper.clone() })
+        if l.wav != "" {
+            argv.push("--wav")
+            argv.push(l.wav.clone())
+        }
+        argv.push(l.model.dir.clone())
     }
-    argv.push(l.model.dir.clone())
     let env: Vec<str> = []
     for v in bfazai.sys.needed_env() { env.push(v.clone()) }
     for k in LOCAL_ENV { if !bfazai.sys.made_up(k) && std.sys.Env.var(k) is .Some(v) { env.push("$k=$v") } }
@@ -175,6 +187,7 @@ fn Local.give(mut l: Local, now: u64) needs { bfazai.sys.Sys } {
     o.text("op", "speak")
     o.raw("id", "${s.id}")
     o.text("text", s.text.text)
+    if !l.own.is_empty() { o.text("voice", s.text.voice) }
     o.raw("speed", "${std.num.clamp(s.text.speed, 50, 200)}")
     o.raw("volume", "${std.num.clamp(s.text.volume, 1, 100)}")
     let next: Spoken = s.clone()

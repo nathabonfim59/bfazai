@@ -59,6 +59,7 @@ fn path_of(uri: str) -> Option<str> {
 
 /// Asks with the desktop's own chooser; nothing when the user closes it.
 fn choose_files(files: bool, title: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if std.os.windows() { return chosen_there(files, title)? }
     let c: bfazai.bus.Conn = bfazai.bus.session()?
     let got: Result<Vec<str>, bfazai.Fail> = try chosen(mut c, files, title)
     c.close()
@@ -89,6 +90,81 @@ fn chosen(mut c: bfazai.bus.Conn, files: bool, title: str) -> Vec<str> needs { b
         let _ = bfazai.sys.wait(mut fds, 5000)
         c.fill()
     }
+}
+
+/// How many requests there were and whether one runs now. Choosing is the user's yes, so what is chosen
+/// while the agent can click doesn't count.
+fn at_work() -> Option<u64> needs { bfazai.sys.Sys, std.sys.Host } {
+    let v: std.json.Value = bfazai.ipc.call("ctl.status", "null", 3000) catch { bfazai.Fail { .. } => return .None }
+    let state: str = text_of(v, "state")
+    if !["idle", "done", "error"].any({ s => s == state }) { return .None }
+    .Some(if v.get_view("turns") is .Some(n) { n.as_u64() ?? 0 } else { 0 })
+}
+
+const BUSY: str = "bfazai is working on a request. Choose the files when it is done"
+
+/// Windows' own chooser, in a process of its own that ends as soon as a request begins.
+fn chosen_there(files: bool, title: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let .Some(turns) = at_work() else { fail bfazai.Fail { msg: BUSY.clone() } }
+    let argv: Vec<str> = [bfazai.sys.own_program(), "choose-room", if files { "files" } else { "folders" }, title.clone()]
+    let c: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env: bfazai.tools.clean_env(), cwd: "/" }) catch { bfazai.sys.SysError { .. } => fail bfazai.Fail { msg: "the file chooser didn't open" } }
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    let end: u64 = std.sys.Clock.now() + CHOOSING * bfazai.MS
+    let busy: bool = false
+    while !busy && std.sys.Clock.now() < end && bfazai.sys.read_some(c.stdout, mut out, 1_000_000) != .Closed {
+        if !bfazai.sys.wait_one(c.stdout, bfazai.sys.POLLIN, 250) { busy = at_work() != .Some(turns) }
+    }
+    if at_work() != .Some(turns) { busy = true }
+    let _ = c.kill_group()
+    c.close_pipes()
+    if busy { fail bfazai.Fail { msg: BUSY.clone() } }
+    let v: std.json.Value = std.json.Value.parse_bytes(out.view_of()) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "the file chooser gave no answer" } }
+    if text_of(v, "error") != "" { fail bfazai.Fail { msg: text_of(v, "error") } }
+    let paths: Vec<str> = []
+    if v.get_view("paths") is .Some(l) { for i in 0..l.len() { if l.at_view(i) is .Some(p) && paths.len() < PATHS_MOST { paths.push(bfazai.sys.slashes(p.as_str() ?? "")) } } }
+    paths
+}
+
+/// The process that shows Windows' chooser and prints what was chosen.
+pub fn choose_room(files: bool, title: str) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Host } fails { std.sys.IoError } {
+    let out: str = match room_chooses(files, title) {
+        .Ok(l) => "{\"paths\":${json_list(l)}}",
+        .Err(why) => "{\"error\":${json_text(why)}}",
+    }
+    std.sys.Stdio.write_out(out)?
+}
+
+fn room_chooses(files: bool, title: str) -> Result<Vec<str>, str> needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } {
+    bfazai.sys.begin_objects()
+    let d: bfazai.sys.Obj = bfazai.sys.make("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7", "d57c7288-d4ad-4768-be02-9d969532d960")
+    let .Ok(now) = d.get(10, [], 1) else { return .Err("Windows' file chooser isn't available") }
+    // Several of them, that exist, as real files, and nothing remembered or changed by it.
+    let how: u64 = now[0] & 0xffff_ffff | 0x200_0a48 | (if files { 0x1000 } else { 0x20 })
+    if bfazai.sys.bad(d.call(9, [how])) { return .Err("Windows' file chooser can't be set up") }
+    for slot in 17..19 {
+        let text: u64 = bfazai.sys.give_text(if slot == 17 { title.clone() } else { "Add" })
+        let hr: u64 = d.call(slot, [text])
+        bfazai.sys.drop_text(text)
+        // The title says what choosing allows: without it nothing is asked.
+        if bfazai.sys.bad(hr) { return .Err("Windows' file chooser can't be set up") }
+    }
+    let owner: u64 = bfazai.sys.own_front()
+    bfazai.sys.come_front()
+    let hr: u64 = d.call(3, [owner])
+    if hr == 0x8007_04c7 { return .Ok([]) }
+    if bfazai.sys.bad(hr) { return .Err("Windows' file chooser didn't open") }
+    let items: bfazai.sys.Obj = d.object(27, [])
+    let .Ok(n) = items.get(7, [], 1) else { return .Err("Windows' file chooser gave no answer") }
+    let out: Vec<str> = []
+    for i in 0..std.num.min(n[0] & 0xffff_ffff, PATHS_MOST) {
+        let item: bfazai.sys.Obj = items.object(8, [i])
+        match item.get(5, [0x8005_8000], 1) {
+            .Ok(w) => out.push(bfazai.sys.take_words(w[0])),
+            .Err(_) => return .Err("something that was chosen has no path"),
+        }
+        item.done()
+    }
+    .Ok(out)
 }
 
 /// The paths in the chooser's answer.

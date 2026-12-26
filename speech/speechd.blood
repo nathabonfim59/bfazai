@@ -130,6 +130,8 @@ fn speechd_socket(address: str, runtime: str) -> str {
 enum Asked { Nothing, Status, Voices }
 
 pub struct System {
+    /// On Windows the voices are SAPI's instead (sapi.blood), and nothing else here is used.
+    there: Vec<Local> = []
     socket: str
     /// The program that starts it, or "" when it isn't installed.
     program: str
@@ -151,6 +153,7 @@ pub struct System {
 }
 
 pub fn system() -> System needs { std.sys.Host } {
+    if std.os.windows() { return System { there: [sapi_room()], socket: "", program: "" } }
     // What GLib, and so speech-dispatcher, uses for sockets.
     let runtime: str = bfazai.config.base("XDG_RUNTIME_DIR", ".cache")
     // What speech-dispatcher's own library starts.
@@ -180,6 +183,10 @@ fn System.dial(s: System, now: u64) -> Option<Talk> needs { bfazai.sys.Sys } {
 /// Finds out whether it can speak, starting nothing; `checked` has the answer. A computer with
 /// speech-dispatcher but no voice shows that at the first line.
 pub fn System.check(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if !s.there.is_empty() {
+        s.status = .Some(sapi_problem(sapi_now()))
+        return
+    }
     s.status = .None
     if (s.runs || runs_behind(s.socket)) && s.dial(now) is .Some(t) {
         s.drop_look()
@@ -196,6 +203,10 @@ pub fn System.checked(mut s: System) -> Option<str> { std.mem.replace(mut s.stat
 
 /// Lists the voices, starting speech-dispatcher when it doesn't run; `listed` has the answer.
 pub fn System.list(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if !s.there.is_empty() {
+        s.found = .Some(sapi_listed(sapi_now()))
+        return
+    }
     s.found = .None
     s.drop_look()
     s.asked = .Voices
@@ -254,6 +265,14 @@ pub fn System.speak(mut s: System, u: Utterance, now: u64) needs { bfazai.sys.Sy
         s.ends.push(.Done)
         return
     }
+    if !s.there.is_empty() {
+        // Read again for every line, since what a voice's engine is can change.
+        match sapi_choice(sapi_now(), u) {
+            .Ok(id) => s.there[0].begin(Utterance { text: plain_text(u.text), lang: u.lang.clone(), voice: id.clone(), speed: u.speed, volume: u.volume }, now),
+            .Err(e) => s.ends.push(e.clone()),
+        }
+        return
+    }
     s.line = .Some(u.clone())
     if s.talk.is_empty() { s.connect(now) }
 }
@@ -282,6 +301,7 @@ fn System.hang_up(mut s: System, now: u64) needs { bfazai.sys.Sys } {
 
 /// Asks for silence; `take` tells when it is there.
 pub fn System.stop(mut s: System, now: u64) needs { bfazai.sys.Sys } {
+    if !s.there.is_empty() { return s.there[0].stop() }
     if s.line is .None { return }
     if !s.talk.is_empty() && s.talk[0].message is .Some(_) {
         s.talk[0].cancel(now)
@@ -295,21 +315,26 @@ pub fn System.stop(mut s: System, now: u64) needs { bfazai.sys.Sys } {
 
 /// Doesn't wait for silence any longer. speech-dispatcher still gets the cancel.
 pub fn System.kill(mut s: System, now: u64) needs { bfazai.sys.Sys } {
+    if !s.there.is_empty() { return s.there[0].kill(now) }
     s.hang_up(now)
     if s.line is .Some(_) { s.over(.Stopped) }
 }
 
 /// Closes the connection. A speech-dispatcher that bfazai started then ends by itself.
-pub fn System.rest(mut s: System, now: u64) needs { bfazai.sys.Sys } { s.kill(now) }
+pub fn System.rest(mut s: System, now: u64) needs { bfazai.sys.Sys } {
+    if !s.there.is_empty() { return s.there[0].rest(now) }
+    s.kill(now)
+}
 
 /// How the last line ended, once.
 pub fn System.take(mut s: System) -> Option<End> {
-    if s.ends.is_empty() { return .None }
+    if s.ends.is_empty() { return if s.there.is_empty() { .None } else { s.there[0].take() } }
     let e: End = s.ends.remove(0) catch { NotFound { .. } => return .None }
     .Some(e)
 }
 
 pub fn System.watch(s: System, mut fds: Vec<bfazai.sys.PollFd>) {
+    if !s.there.is_empty() { return s.there[0].watch(mut fds) }
     for t in s.talk { t.watch(mut fds) }
     for t in s.look { t.watch(mut fds) }
     for t in s.leaving { t.watch(mut fds) }
@@ -318,6 +343,7 @@ pub fn System.watch(s: System, mut fds: Vec<bfazai.sys.PollFd>) {
 /// When `pump` has something to do without input, or 0.
 pub fn System.due(s: System, now: u64) -> u64 {
     if !s.ends.is_empty() || s.status is .Some(_) || s.found is .Some(_) { return 1 }
+    if !s.there.is_empty() { return s.there[0].due(now) }
     if !s.starter.is_empty() { return now + 20 * MS }
     let at: u64 = 0
     // A line that waits for a free connection starts at once.
@@ -332,9 +358,13 @@ pub fn System.due(s: System, now: u64) -> u64 {
 fn sooner(a: u64, b: u64) -> u64 { if a == 0 { b } else if b == 0 { a } else { std.num.min(a, b) } }
 
 /// Whether nothing is left to look after.
-pub fn System.idle(s: System) -> bool { s.talk.is_empty() && s.look.is_empty() && s.leaving.is_empty() && s.starter.is_empty() }
+pub fn System.idle(s: System) -> bool {
+    if !s.there.is_empty() { return s.there[0].idle() }
+    s.talk.is_empty() && s.look.is_empty() && s.leaving.is_empty() && s.starter.is_empty()
+}
 
 pub fn System.pump(mut s: System, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if !s.there.is_empty() { return s.there[0].pump(now) }
     s.await_start(now)
     let still: Vec<Talk> = []
     for gone in std.mem.take(mut s.leaving) {
