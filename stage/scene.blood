@@ -1,0 +1,849 @@
+/// One open view: what is laid out for it, what of it is on the screen, and what the user does in it.
+/// The bar and the foot stay; the body scrolls between them. It knows nothing of windows.
+namespace bfazai.stage
+
+const GLIDE: u64 = 180 * bfazai.MS
+const FRAME: u64 = 16 * bfazai.MS
+/// A meter without an amount moves slowly, and a whole screen may have to be sent for it.
+const METER_FRAME: u64 = 33 * bfazai.MS
+/// From one end to the other and back.
+const METER_TURN: u64 = 2_400 * bfazai.MS
+/// How long the picture before stays while the next one is read. After that a word about it takes its
+/// place, so an old picture never passes for the new one.
+const SLOW: u64 = 150 * bfazai.MS
+/// The pixels kept for pictures on the screen and their neighbours: five full screens at 4K.
+const KEPT: u64 = 160 * 1048576
+const LOADING: str = "Opening the image…"
+const EMPTY: str = "Nothing to show"
+
+/// What the place of a picture shows and waits for; both are keys of `Scene.pictures`.
+struct Held {
+    want: str = ""
+    shown: str = ""
+    since: u64 = 0
+    /// Long enough to say so.
+    slow: bool = false
+}
+
+@derive(Copy)
+struct Glide {
+    from: f64
+    to: f64
+    start: u64
+}
+
+/// The place under the pointer: in the bar, or in the body; `i` is its number plus 1, 0 for none.
+@derive(Copy, Eq)
+struct Under {
+    bar: bool = false
+    i: u64 = 0
+}
+
+struct Wanted {
+    key: str
+    path: str
+    w: u64
+    h: u64
+}
+
+pub struct Scene {
+    pub view: bfazai.plugin.View
+    pub w: f64 = 0.0
+    pub h: f64 = 0.0
+    pub scale: f64 = 1.0
+    pub light: bool = false
+    /// The capsule is at the bottom.
+    pub low: bool = false
+    /// Nothing moves by itself: the user asked the system for less motion.
+    pub still: bool = false
+    /// The most a panel's content takes before it scrolls.
+    pub tallest: f64 = 600.0
+    m: Metrics
+    c: Shades
+    foot: f64 = 0.0
+    chrome: Sheet = Sheet {}
+    body: Sheet = Sheet {}
+    spans: Vec<(f64, f64)> = []
+    cols: u64 = 1
+    /// The slide it was scrolled for, from 1.
+    page_at: u64 = 0
+    shapes: Map<str, Shape>
+    held: Map<str, Held>
+    pictures: Map<str, Picture>
+    wanted: Vec<Wanted> = []
+    /// Pictures whose files may have changed.
+    doubted: Vec<str> = []
+    off: f64 = 0.0
+    /// The item to keep in view, from 1; 0 for none.
+    focus: u64 = 0
+    jump: bool = true
+    glide: Option<Glide> = .None
+    at: Option<bfazai.Point> = .None
+    under: Under = Under {}
+    pressed: Option<Under> = .None
+    /// The path of the button the user went to with Tab, or "".
+    tabbed: str = ""
+    stale: bool = true
+    /// What has to be drawn again.
+    spots: Vec<bfazai.Rect> = []
+    all: bool = true
+    /// What the user did, as the fields of an event.
+    pub events: Vec<str> = []
+    pub closed: bool = false
+}
+
+pub fn scene(v: bfazai.plugin.View) -> Scene {
+    let t: bfazai.plugin.View = tidied(v)
+    let mode: str = t.mode.clone()
+    let focus: u64 = std.num.max(t.index, 1)
+    Scene { view: t, m: metrics(mode), c: shades(mode, false), shapes: Map.new(), held: Map.new(), pictures: Map.new(), focus }
+}
+
+/// Shows `v`, which has the same mode, where the one before was.
+pub fn Scene.update(mut s: Scene, v: bfazai.plugin.View) {
+    let t: bfazai.plugin.View = tidied(v)
+    // The files may have been written anew.
+    s.doubted = s.pictures.keys_view().to_vec()
+    if t.json() == s.view.json() { return }
+    if t.id != s.view.id || t.layout != s.view.layout {
+        s.jump = true
+        s.off = 0.0
+        s.glide = .None
+        s.page_at = 0
+        s.focus = std.num.max(t.index, 1)
+    } else if t.index != s.view.index { s.focus = t.index }
+    s.view = t
+    s.stale = true
+}
+
+pub fn Scene.resize(mut s: Scene, w: f64, h: f64, scale: f64) {
+    if s.w == w && s.h == h && s.scale == scale { return }
+    s.w = w
+    if s.view.mode != "panel" { s.h = h }
+    s.scale = scale
+    s.stale = true
+}
+
+pub fn Scene.set_light(mut s: Scene, light: bool) {
+    // Full screens and panels are dark like the capsule above them: pictures read best on dark ground.
+    let on: bool = light && s.view.mode == "window"
+    if on == s.light { return }
+    s.light = on
+    s.stale = true
+}
+
+pub fn Scene.set_low(mut s: Scene, low: bool) {
+    if s.low == low { return }
+    s.low = low
+    s.stale = true
+}
+
+// ---- layout ----
+
+fn Scene.port(s: Scene) -> bfazai.Rect { boxed(0.0, s.m.bar, s.w, (s.h - s.m.bar - s.foot).max(1.0)) }
+
+/// The room of one slide.
+fn Scene.slide_room(s: Scene) -> (f64, f64) {
+    let w: f64 = (s.w - 2.0 * s.m.pad).max(1.0)
+    (w, if s.view.mode == "panel" { (w * 0.625).floor() } else { s.port().h })
+}
+
+/// Lays everything out anew when something changed.
+pub fn Scene.arrange(mut s: Scene, t: bfazai.paint.Type, now: u64) {
+    // A picture that arrives can change the height of its place, once.
+    for _ in 0..3 {
+        if !s.stale { break }
+        s.stale = false
+        s.lay(t)
+        s.hold(now)
+    }
+    s.stale = false
+    s.reveal(now)
+}
+
+fn Scene.lay(mut s: Scene, t: bfazai.paint.Type) {
+    let mode: str = s.view.mode.clone()
+    s.c = shades(mode, s.light)
+    s.foot = s.m.foot_of(s.view)
+    s.lay_body(t)
+    if mode == "panel" {
+        let picture: bool = s.view.layout == "slides" && !s.view.items.is_empty() && s.view.items[current(s.view)].kind == "image"
+        let h: f64 = if picture { s.body.h } else { s.body.h.min((s.tallest - s.m.bar - s.foot).max(96.0)) }
+        s.h = (s.m.bar + h + s.foot).ceil()
+    }
+    s.lay_chrome(t)
+    s.off = s.off.min(s.most())
+    let gone: Vec<str> = []
+    for k in s.held.keys_view() { if !s.body.slots.any({ x => x.key == k }) { gone.push(k.clone()) } }
+    for k in gone { let _ = s.held.remove(k) }
+    s.under = s.find()
+    if s.tabbed != "" && !s.body.hits.any({ x => x.path == s.tabbed && x.act is .Press(_) }) { s.tabbed = "" }
+    s.all = true
+}
+
+fn Scene.lay_body(mut s: Scene, t: bfazai.paint.Type) {
+    let v: bfazai.plugin.View = s.view.clone()
+    let full: bool = v.mode == "fullscreen"
+    let b: Setter = Setter { c: shades(v.mode, s.light), shapes: std.mem.replace(mut s.shapes, Map.new()) }
+    s.spans = []
+    s.cols = 1
+    let pad: f64 = s.m.pad
+    if v.items.is_empty() {
+        let h: f64 = if v.mode == "panel" { 96.0 } else { s.port().h }
+        let f: bfazai.theme.Style = Voice { full }.caption()
+        let w: f64 = t.width(EMPTY, f).ceil()
+        let muted: u32 = b.c.muted
+        let _ = b.lines(t, EMPTY, f, muted, ((s.w - w) / 2.0).floor(), (h - f.line) / 2.0, w + 1.0)
+        b.out.h = h
+    } else if v.layout != "slides" {
+        let l: Listed = if v.layout == "grid" { b.grid(t, v.items, s.w, pad, s.m.card_min, v.index, full) } else { b.stack(t, v.items, s.w, pad, full) }
+        s.spans = l.spans.clone()
+        s.cols = l.cols
+    } else {
+        let i: u64 = current(v)
+        let (w, h): (f64, f64) = s.slide_room()
+        if s.page_at != i + 1 {
+            s.page_at = i + 1
+            s.off = 0.0
+            s.glide = .None
+        }
+        b.fixed = true
+        if v.items[i].kind == "image" {
+            b.picture(v.items[i], "slide", boxed(pad, 0.0, w, h), h, false)
+            b.out.h = h
+        } else {
+            // Prose stays narrow; what a plugin arranged itself gets the room there is.
+            let side: f64 = if has_row(v.items[i]) || elastic(v.items[i]) { pad } else { (pad + (w - COLUMN_MAX - 120.0).max(0.0) / 2.0).floor() }
+            let from: Spot = b.out.spot()
+            let got: f64 = b.item(t, v.items[i], Place { x: side, y: 0.0, w: (s.w - 2.0 * side).max(1.0), tall: h, voice: Voice { full }, path: "page" })
+            let room: f64 = s.port().h
+            if v.mode != "panel" && got < room {
+                let to: Spot = b.out.spot()
+                b.out.lower(from, to, ((room - got) / 2.0).floor())
+                got = room
+            }
+            b.out.h = got
+        }
+    }
+    s.shapes = std.mem.replace(mut b.shapes, Map.new())
+    s.body = std.mem.replace(mut b.out, Sheet {})
+}
+
+/// Lays the bar and the foot out. In a full screen the middle of the capsule's edge stays free of words.
+fn Scene.lay_chrome(mut s: Scene, t: bfazai.paint.Type) {
+    let v: bfazai.plugin.View = s.view.clone()
+    let c: Shades = shades(v.mode, s.light)
+    let (text, muted): (u32, u32) = (c.text, c.muted)
+    let pad: f64 = s.m.pad
+    let full: bool = v.mode == "fullscreen"
+    let voice: Voice = Voice { full }
+    let b: Setter = Setter { c, shapes: Map.new() }
+    let mid: f64 = s.m.bar / 2.0
+    let quiet: bfazai.theme.Style = voice.quiet()
+
+    // The tools, from the right. The cross lines up with the content's edge, not the button's.
+    let x: f64 = s.w - pad + (CLOSE - ICON) / 2.0
+    x = b.tool(bfazai.icons.CROSS, .Close, true, x, mid)
+    let pos: str = position(v)
+    if pos != "" {
+        x = b.tool(bfazai.icons.NEXT, .Next, current(v) + 1 < v.items.len(), x, mid)
+        let w: f64 = t.width(pos, quiet).ceil()
+        x -= w
+        let _ = b.lines(t, pos, quiet, muted, x, mid - quiet.line / 2.0, w + 1.0, 1)
+        x = b.tool(bfazai.icons.BACK, .Previous, current(v) > 0, x - 4.0, mid)
+    }
+
+    let room: f64 = x - pad - 12.0
+    if full && !s.low { room = room.min((s.w - 2.0 * pad - CAPSULE_ROOM) / 2.0) }
+    let tf: bfazai.theme.Style = voice.name()
+    let sub: str = subtitle(v)
+    let y: f64 = mid - (if v.title != "" { tf.line } else { 0.0 } + if sub != "" { quiet.line } else { 0.0 }) / 2.0
+    if room > 40.0 {
+        if v.title != "" { y += b.lines(t, t.fit(v.title, tf, room), tf, text, pad, y, room + 1.0, 1) }
+        if sub != "" { let _ = b.lines(t, t.fit(sub, quiet, room), quiet, muted, pad, y, room + 1.0, 1) }
+    }
+
+    let it: bfazai.plugin.Item = if v.layout == "slides" && !v.items.is_empty() && v.items[current(v)].kind == "image" { v.items[current(v)].clone() } else { bfazai.plugin.Item { kind: "" } }
+    let inner: f64 = (s.w - 2.0 * pad).max(1.0)
+    let hint_w: f64 = inner
+    let words_w: f64 = inner
+    if full && s.low {
+        // Equal, so the room between them is in the middle.
+        hint_w = ((inner - CAPSULE_ROOM) / 2.0 - 24.0).max(1.0)
+        words_w = hint_w
+    } else if it.title != "" || it.caption != "" {
+        hint_w = t.width(v.hint, quiet).ceil().min(inner / 2.0)
+        if hint_w > 0.0 { words_w = (inner - hint_w - 24.0).max(1.0) }
+    }
+    mid = s.h - s.foot / 2.0
+    if v.hint != "" && hint_w > 30.0 {
+        let hint: str = t.fit(v.hint, quiet, hint_w + 1.0)
+        let w: f64 = t.width(hint, quiet).ceil()
+        let _ = b.lines(t, hint, quiet, muted, s.w - pad - w, mid - quiet.line / 2.0, w + 1.0, 1)
+    }
+    if (it.title != "" || it.caption != "") && words_w > 30.0 {
+        let head: bfazai.theme.Style = voice.title()
+        let cap: bfazai.theme.Style = voice.caption()
+        let n: f64 = lines_of(t, it.caption, cap, words_w, 2).len().to_f64()
+        let tall: f64 = (if it.title != "" { head.line } else { 0.0 }) + n * cap.line
+        let top: f64 = mid - tall / 2.0
+        if it.title != "" { top += b.lines(t, t.fit(one_line(it.title), head, words_w), head, text, pad, top, words_w + 1.0, 1) }
+        let _ = b.lines(t, it.caption, cap, muted, pad, top, words_w, 2)
+    }
+    s.chrome = std.mem.replace(mut b.out, Sheet {})
+}
+
+/// A button of the bar that ends at `x`; answers where the next one ends.
+fn Setter.tool(mut b: Setter, path: str, act: Act, on: bool, x: f64, mid: f64) -> f64 {
+    let at: bfazai.Rect = boxed((x - CLOSE).floor(), mid - CLOSE / 2.0, CLOSE, CLOSE)
+    let (hover, text): (u32, u32) = (b.c.hover, b.c.text)
+    let color: u32 = if on { b.c.muted } else { mixed(b.c.base, b.c.muted, 0.4) }
+    let over: u64 = 0
+    if on {
+        b.out.hits.push(Hit { act: act.clone(), box: at })
+        over = b.out.hits.len()
+        b.out.marks.push(Mark { ink: .Plate { fill: .None, edge: .None, thick: 0.0, hot_fill: hover, hot_edge: hover }, box: at, radius: bfazai.theme.BUTTON_R, over })
+    }
+    b.out.marks.push(Mark { ink: .Icon { path: path.clone(), color, hot: text }, box: grown(at, (ICON - CLOSE) / 2.0), over })
+    at.x - 4.0
+}
+
+// ---- pictures ----
+
+fn Scene.key_for(s: Scene, path: str, w: f64, h: f64) -> Wanted {
+    let pw: u64 = (w * s.scale).round().max(1.0).to_u64()
+    let ph: u64 = (h * s.scale).round().max(1.0).to_u64()
+    Wanted { key: "$pw $ph $path", path: path.clone(), w: pw, h: ph }
+}
+
+/// Lists the pictures to have, the most urgent first, and gives the places on the screen those there are.
+fn Scene.hold(mut s: Scene, now: u64) {
+    let list: Vec<Wanted> = []
+    let near: Vec<Slot> = []
+    if s.view.layout == "slides" && !s.view.items.is_empty() {
+        for x in s.body.slots { near.push(x.clone()) }
+        let (rw, rh): (f64, f64) = s.slide_room()
+        let next: Vec<(str, f64, f64)> = []
+        for i in around(current(s.view), s.view.items.len()) { slots(s.view.items[i], rw, rh, mut next) }
+        // Where the next picture is likely to be.
+        let (pw, ph): (f64, f64) = if near.is_empty() { (rw, rh) } else { (near[0].box.w, near[0].tall) }
+        for p in s.view.preload { next.push((p.clone(), pw, ph)) }
+        for x in near { list.push(s.key_for(x.path, x.box.w, x.tall)) }
+        for n in next { list.push(s.key_for(n.0, n.1, n.2)) }
+    } else {
+        // Those on the screen, then those within a screen below, then above.
+        let page: f64 = s.port().h
+        let below: Vec<Slot> = []
+        let above: Vec<Slot> = []
+        for x in s.body.slots {
+            let from: f64 = x.box.y - s.off
+            let to: f64 = from + x.box.h
+            if to < -page || from > 2.0 * page { continue }
+            if to < 0.0 { above.push(x.clone()) } else if from > page { below.push(x.clone()) } else { near.push(x.clone()) }
+        }
+        for x in below { near.push(x.clone()) }
+        for x in above { near.push(x.clone()) }
+        for x in near { list.push(s.key_for(x.path, x.box.w, x.tall)) }
+    }
+    s.wanted = []
+    let bytes: u64 = 0
+    for l in list {
+        if s.wanted.any({ x => x.key == l.key }) { continue }
+        bytes += l.w * l.h * 4
+        if bytes > KEPT && !s.wanted.is_empty() { break }
+        s.wanted.push(l.clone())
+    }
+    for x in near { s.show_in(x, now) }
+    // What nobody wants or shows any more goes.
+    let gone: Vec<str> = []
+    for k in s.pictures.keys_view() {
+        let used: bool = s.wanted.any({ x => x.key == k })
+        for h in s.held.keys_view() { if s.held.get_view(h) is .Some(o) && o.shown == k { used = true } }
+        if !used { gone.push(k.clone()) }
+    }
+    for k in gone { let _ = s.pictures.remove(k) }
+}
+
+/// Gives a place the picture it wants when there is one.
+fn Scene.show_in(mut s: Scene, x: Slot, now: u64) {
+    let want: str = s.key_for(x.path, x.box.w, x.tall).key
+    let o: Held = s.held.lookup(x.key) ?? Held { since: now }
+    if o.want != want {
+        o.want = want.clone()
+        o.since = now
+        o.slow = false
+    }
+    let shape: Option<Shape> = .None
+    if o.shown != want && s.pictures.get_view(want) is .Some(p) {
+        o.shown = want.clone()
+        if !x.cell && x.key != "slide" {
+            shape = .Some(if p.error != "" { Shape { tall: 160.0 } } else { Shape { ratio: p.ratio, tall: if p.small { (p.h.to_f64() / s.scale).ceil() } else { 0.0 } } })
+        }
+        s.touch(x.box)
+    }
+    s.held.insert(x.key.clone(), o)
+    if shape is .Some(n) && s.shapes.lookup(x.path) != .Some(n) {
+        s.shapes.insert(x.path.clone(), n)
+        s.stale = true
+    }
+}
+
+/// Whether a picture is still to be read.
+pub fn Scene.hungry(s: Scene) -> bool { !s.doubted.is_empty() || s.wanted.any({ x => !s.pictures.contains(x.key) }) }
+
+/// Reads one picture, the most urgent.
+pub fn Scene.feed(mut s: Scene, now: u64) needs { bfazai.sys.Sys } {
+    for x in s.wanted.clone() {
+        if s.pictures.contains(x.key) { continue }
+        s.pictures.insert(x.key.clone(), load(x.path, x.w, x.h))
+        s.hold(now)
+        return
+    }
+    let k: str = s.doubted.pop() ?? return
+    for x in s.wanted.clone() {
+        if x.key != k || s.pictures.get_view(k) is .Some(p) && p.stamp == stamp_of(x.path) { continue }
+        s.pictures.insert(k.clone(), load(x.path, x.w, x.h))
+        for h in s.held.keys_view().to_vec() {
+            let o: Held = s.held.lookup(h) ?? continue
+            if o.shown == k {
+                o.shown = ""
+                s.held.insert(h.clone(), o)
+            }
+        }
+        s.hold(now)
+    }
+}
+
+// ---- scrolling ----
+
+fn Scene.most(s: Scene) -> f64 { (s.body.h - s.port().h).max(0.0) }
+
+fn Scene.scroll_to(mut s: Scene, to: f64, now: u64) {
+    // Whole pixels, or letters would swim.
+    let off: f64 = (to.max(0.0).min(s.most()) * s.scale).round() / s.scale
+    if off == s.off { return }
+    s.off = off
+    s.hold(now)
+    let port: bfazai.Rect = s.port()
+    s.spots.push(port)
+    s.under = s.find()
+}
+
+/// Brings the item in focus on the screen with as little movement as it takes.
+fn Scene.reveal(mut s: Scene, now: u64) {
+    let jump: bool = s.jump
+    s.jump = false
+    if s.focus == 0 || s.focus > s.spans.len() { return }
+    let span: (f64, f64) = s.spans[s.focus - 1]
+    s.bring(span, !jump, now)
+}
+
+fn Scene.bring(mut s: Scene, span: (f64, f64), slowly: bool, now: u64) {
+    let page: f64 = s.port().h
+    let to: f64 = s.off
+    if span.1 + 24.0 > to + page { to = span.1 + 24.0 - page }
+    // The top wins for an item taller than the screen.
+    if span.0 - 24.0 < to { to = span.0 - 24.0 }
+    to = to.max(0.0).min(s.most())
+    if s.glide is .Some(g) && g.to == to { return }
+    s.glide = .None
+    if (to - s.off).abs() < 0.5 { return }
+    if slowly && !s.still { s.glide = .Some(Glide { from: s.off, to, start: now }) } else { s.scroll_to(to, now) }
+}
+
+/// Scrolls by hand: lines, and screens less a little.
+fn Scene.turn(mut s: Scene, lines: f64, pages: f64, now: u64) {
+    s.focus = 0
+    s.glide = .None
+    let to: f64 = s.off + lines * 48.0 + pages * (s.port().h - 48.0)
+    s.scroll_to(to, now)
+}
+
+/// Moves along what moves by itself.
+pub fn Scene.tick(mut s: Scene, now: u64) {
+    if s.glide is .Some(g) {
+        let part: f64 = (now - std.num.min(g.start, now)).to_f64() / GLIDE.to_f64()
+        if part >= 1.0 {
+            s.glide = .None
+            s.scroll_to(g.to, now)
+        } else {
+            let left: f64 = 1.0 - part
+            s.scroll_to(g.from + (g.to - g.from) * (1.0 - left * left * left), now)
+        }
+    }
+    let late: Vec<str> = []
+    for k in s.held.keys_view() { if s.held.get_view(k) is .Some(o) && o.shown != o.want && !o.slow && now >= o.since + SLOW { late.push(k.clone()) } }
+    for k in late {
+        let o: Held = s.held.lookup(k) ?? continue
+        o.slow = true
+        o.shown = ""
+        s.held.insert(k.clone(), o)
+        for x in s.body.slots.clone() { if x.key == k { s.touch(x.box) } }
+    }
+    if s.still { return }
+    for i in 0..s.body.marks.len() {
+        if s.body.marks[i].ink is .Meter { value, .. } && value < 0.0 && s.in_port(s.body.marks[i].box) {
+            let box: bfazai.Rect = s.body.marks[i].box
+            s.touch(box)
+        }
+    }
+}
+
+/// When `tick` has something to do, 0 for never.
+pub fn Scene.due(s: Scene, now: u64) -> u64 {
+    if s.glide is .Some(_) { return now + FRAME }
+    let at: u64 = 0
+    for m in s.body.marks { if m.ink is .Meter { value, .. } && value < 0.0 && !s.still && s.in_port(m.box) { at = now + METER_FRAME } }
+    for k in s.held.keys_view() { if s.held.get_view(k) is .Some(o) && o.shown != o.want && !o.slow && (at == 0 || o.since + SLOW < at) { at = o.since + SLOW } }
+    at
+}
+
+fn Scene.in_port(s: Scene, r: bfazai.Rect) -> bool { r.y + r.h >= s.off && r.y <= s.off + s.port().h }
+
+/// Draws a place of the body again. Rings and edges lie a little outside it.
+fn Scene.touch(mut s: Scene, r: bfazai.Rect) {
+    let port: bfazai.Rect = s.port()
+    let y0: f64 = (r.y - 6.0 - s.off + port.y).max(port.y)
+    let y1: f64 = (r.y + r.h + 6.0 - s.off + port.y).min(port.y + port.h)
+    if y1 > y0 { s.spots.push(boxed(r.x - 6.0, y0, r.w + 12.0, y1 - y0)) }
+}
+
+// ---- the pointer ----
+
+/// The innermost place under the pointer.
+fn Scene.find(s: Scene) -> Under {
+    let .Some(at) = s.at else { return Under {} }
+    let i: u64 = s.chrome.hits.len()
+    while i > 0 {
+        if s.chrome.hits[i - 1].box.contains(at) { return Under { bar: true, i } }
+        i -= 1
+    }
+    let port: bfazai.Rect = s.port()
+    if !port.contains(at) { return Under {} }
+    let p: bfazai.Point = bfazai.Point { x: at.x, y: at.y - port.y + s.off }
+    i = s.body.hits.len()
+    while i > 0 {
+        if s.body.hits[i - 1].box.contains(p) { return Under { i } }
+        i -= 1
+    }
+    Under {}
+}
+
+pub fn Scene.point(mut s: Scene, at: Option<bfazai.Point>) {
+    s.at = at
+    let was: Under = s.under
+    s.under = s.find()
+    if was == s.under { return }
+    for u in [was, s.under] {
+        if u.i == 0 { continue }
+        if u.bar {
+            if u.i <= s.chrome.hits.len() { s.spots.push(grown(s.chrome.hits[u.i - 1].box, 2.0)) }
+            continue
+        }
+        // All of what is around it may look different under the pointer.
+        let i: u64 = u.i
+        while i > 0 && i <= s.body.hits.len() && s.body.hits[i - 1].up > 0 { i = s.body.hits[i - 1].up }
+        if i > 0 && i <= s.body.hits.len() {
+            let box: bfazai.Rect = s.body.hits[i - 1].box
+            s.touch(box)
+        }
+    }
+}
+
+/// Whether a press here does something, or could move the window.
+pub fn Scene.over_bar(s: Scene) -> bool { s.at is .Some(p) && p.y < s.m.bar && s.under.i == 0 }
+
+pub fn Scene.press(mut s: Scene) {
+    s.set_tabbed("")
+    s.pressed = if s.under.i == 0 { .None } else { .Some(s.under) }
+}
+
+pub fn Scene.release(mut s: Scene) {
+    let was: Option<Under> = std.mem.replace(mut s.pressed, .None)
+    if was is .Some(u) && u == s.under {
+        let act: Act = if u.bar { s.chrome.hits[u.i - 1].act.clone() } else { s.body.hits[u.i - 1].act.clone() }
+        s.act(act)
+    }
+}
+
+/// The user let go of the place, or the window of the pointer.
+pub fn Scene.let_go(mut s: Scene) { s.pressed = .None }
+
+/// `by` in logical pixels.
+pub fn Scene.wheel(mut s: Scene, by: f64, now: u64) { s.turn(by / 48.0, 0.0, now) }
+
+fn Scene.act(mut s: Scene, a: Act) {
+    match a {
+        .Close => s.close(),
+        .Previous => s.pick(current(s.view)),
+        .Next => s.pick(current(s.view) + 2),
+        .Pick(i) => s.pick(i),
+        .Press(id) => s.emit("press", ",\"item\":${bfazai.plugin.json_text(id)}"),
+    }
+}
+
+fn Scene.pick(mut s: Scene, i: u64) { if i >= 1 && i <= s.view.items.len() { s.emit("select", ",\"index\":$i") } }
+
+fn Scene.emit(mut s: Scene, kind: str, more: str) {
+    let cols: u64 = if s.view.layout == "grid" { s.cols } else { 1 }
+    s.events.push("{\"view\":${bfazai.plugin.json_text(s.view.id)},\"kind\":\"$kind\",\"columns\":$cols$more}")
+}
+
+pub fn Scene.close(mut s: Scene) {
+    if s.closed { return }
+    s.closed = true
+    s.emit("closed", "")
+}
+
+// ---- keys ----
+
+/// The name plugins know a key by, or "" for one they don't get.
+fn key_name(k: bfazai.typing.Key) -> str {
+    match k {
+        .Left => "left",
+        .Right => "right",
+        .Up => "up",
+        .Down => "down",
+        .Enter => "enter",
+        .Text(t) => if t == " " { "space" } else {
+            let n: u64 = 0
+            for c in t.chars() { n += if c < 32 || c == 127 { 2 } else { 1 } }
+            if n == 1 { t.clone() } else { "" }
+        },
+        _ => "",
+    }
+}
+
+/// Takes one key; `again` when it is held.
+pub fn Scene.key(mut s: Scene, k: bfazai.typing.Key, again: bool, now: u64) {
+    if k is .Escape {
+        if !again { s.close() }
+        return
+    }
+    let slides: bool = s.view.layout == "slides" && !s.view.items.is_empty()
+    match k {
+        .Tab | .BackTab => {
+            s.tab(k is .BackTab, now)
+            return
+        },
+        .PageUp => {
+            s.turn(0.0, -1.0, now)
+            return
+        },
+        .PageDown => {
+            s.turn(0.0, 1.0, now)
+            return
+        },
+        .Home | .End => {
+            s.focus = 0
+            s.glide = .None
+            let to: f64 = if k is .End { s.most() } else { 0.0 }
+            s.scroll_to(to, now)
+            return
+        },
+        _ => {},
+    }
+    let name: str = key_name(k)
+    let arrow: bool = k is .Left || k is .Right || k is .Up || k is .Down
+    // Holding a key goes on sending the arrows alone: a held letter is one command.
+    if name == "" || again && !arrow { return }
+    if (name == "space" || name == "enter") && s.tabbed != "" {
+        let act: Option<Act> = .None
+        for h in s.body.hits { if h.path == s.tabbed && h.act is .Press(_) { act = .Some(h.act.clone()) } }
+        if act is .Some(a) {
+            s.act(a)
+            return
+        }
+    }
+    // A column with nothing in focus moves by itself; its plugin has nothing to move.
+    if !slides && s.view.index == 0 {
+        if k is .Up { s.turn(-1.0, 0.0, now) }
+        if k is .Down { s.turn(1.0, 0.0, now) }
+    }
+    s.emit("key", ",\"key\":${bfazai.plugin.json_text(name)}")
+}
+
+/// Moves the keyboard's focus through what can be pressed.
+fn Scene.tab(mut s: Scene, back: bool, now: u64) {
+    let all: Vec<(str, bfazai.Rect)> = []
+    let at: Option<u64> = .None
+    for h in s.body.hits {
+        if !(h.act is .Press(_)) { continue }
+        if h.path == s.tabbed { at = .Some(all.len()) }
+        all.push((h.path.clone(), h.box))
+    }
+    if all.is_empty() { return }
+    let n: u64 = all.len()
+    let i: u64 = match at {
+        .Some(was) => if back { (was + n - 1) % n } else { (was + 1) % n },
+        .None => if back { n - 1 } else { 0 },
+    }
+    s.set_tabbed(all[i].0)
+    s.focus = 0
+    s.bring((all[i].1.y, all[i].1.y + all[i].1.h), true, now)
+}
+
+fn Scene.set_tabbed(mut s: Scene, path: str) {
+    if s.tabbed == path { return }
+    let boxes: Vec<bfazai.Rect> = []
+    for h in s.body.hits { if h.path != "" && (h.path == s.tabbed || h.path == path) { boxes.push(h.box) } }
+    s.tabbed = path.clone()
+    for r in boxes { s.touch(r) }
+}
+
+// ---- drawing ----
+
+/// Whether something changed on the screen.
+pub fn Scene.dirty(s: Scene) -> bool { s.all || !s.spots.is_empty() }
+
+/// Draws what changed over the picture before, and answers which pixels.
+pub fn Scene.paint(mut s: Scene, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, now: u64) -> bfazai.paint.Area {
+    let changed: bfazai.paint.Area = c.whole()
+    // The corners of a panel can't be drawn over.
+    if !s.all && s.view.mode != "panel" {
+        changed = bfazai.paint.Area { x0: 0, y0: 0, x1: 0, y1: 0 }
+        for r in s.spots { changed = changed.join(c.pixels(r)) }
+    }
+    s.all = false
+    s.spots.clear()
+    if changed.is_empty() { return changed }
+    c.only(changed)
+    let whole: bfazai.Rect = boxed(0.0, 0.0, s.w, s.h)
+    c.fill(whole, 0.0, bfazai.paint.rgb(s.c.base))
+    let port: bfazai.Rect = s.port()
+    let before: bfazai.paint.Area = c.cut_to(port)
+    s.paint_sheet(mut c, mut t, false, port.y - s.off, now)
+    let most: f64 = s.most()
+    if most > 0.0 {
+        // How far down a long body is.
+        let h: f64 = (port.h * port.h / (port.h + most)).max(32.0)
+        c.fill(boxed(s.w - 8.0, port.y + (port.h - h) * s.off / most, 4.0, h), 2.0, bfazai.paint.rgb(s.c.edge))
+    }
+    c.uncut(before)
+    s.paint_sheet(mut c, mut t, true, 0.0, now)
+    if s.view.mode == "panel" {
+        c.outline(whole, bfazai.theme.CAPSULE_R, 1.0, bfazai.paint.rgb(bfazai.theme.RIM))
+        c.within(whole, bfazai.theme.CAPSULE_R, bfazai.paint.rgb(s.c.base))
+    }
+    c.only(c.whole())
+    changed
+}
+
+fn Scene.paint_sheet(s: Scene, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, bar: bool, dy: f64, now: u64) {
+    let sheet: view Sheet = if bar { s.chrome } else { s.body }
+    // The place under the pointer and every one around it.
+    let hot: Vec<u64> = []
+    if s.under.bar == bar {
+        let i: u64 = s.under.i
+        while i > 0 && i <= sheet.hits.len() {
+            hot.push(i)
+            i = sheet.hits[i - 1].up
+        }
+    }
+    for m in sheet.marks {
+        let at: bfazai.Rect = boxed(m.box.x, m.box.y + dy, m.box.w, m.box.h)
+        if !c.shows(grown(at, 1.0)) { continue }
+        s.paint_mark(mut c, mut t, m, at, m.over > 0 && hot.any({ h => h == m.over }), now)
+    }
+    if !bar && s.tabbed != "" {
+        for h in sheet.hits { if h.path == s.tabbed && h.act is .Press(_) { c.outline(grown(boxed(h.box.x, h.box.y + dy, h.box.w, h.box.h), 4.0), bfazai.theme.CARD_R + 4.0, 2.0, bfazai.paint.rgb(s.c.text)) } }
+    }
+}
+
+fn Scene.paint_mark(s: Scene, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, m: Mark, at: bfazai.Rect, hot: bool, now: u64) {
+    match m.ink {
+        .Plate { fill, edge, thick, hot_fill, hot_edge } => {
+            // Lower corners that aren't round lie outside what is shown.
+            let r: bfazai.Rect = if m.top { boxed(at.x, at.y, at.w, at.h + m.radius + 1.0) } else { at }
+            let before: bfazai.paint.Area = c.cut_to(grown(at, if m.top { 0.0 } else { 1.0 }))
+            if hot { c.fill(r, m.radius, bfazai.paint.rgb(hot_fill)) } else if fill is .Some(f) { c.fill(r, m.radius, bfazai.paint.rgb(f)) }
+            if edge is .Some(e) { c.outline(r, m.radius, thick, bfazai.paint.rgb(if hot { hot_edge } else { e })) }
+            c.uncut(before)
+        },
+        .Line { text, style, color, hot: h } => c.write(mut t, text, at.x, at.y + at.h / 2.0, style, bfazai.paint.rgb(if hot { h } else { color })),
+        .Icon { path, color, hot: h } => c.icon(mut t, path, at.x, at.y, at.w, bfazai.paint.rgb(if hot { h } else { color })),
+        .Meter { value, back, front } => {
+            c.fill(at, m.radius, bfazai.paint.rgb(back))
+            let bar: bfazai.Rect = at
+            if value >= 0.0 { bar.w = if value == 0.0 { 0.0 } else { (at.w * value.min(1.0)).max(at.h) } } else {
+                let turn: f64 = if s.still { 0.25 } else { (now % METER_TURN).to_f64() / METER_TURN.to_f64() }
+                bar.w = at.w * 0.3
+                bar.x += (at.w - bar.w) * (1.0 - std.f64.cos(2.0 * std.f64.PI * turn)) / 2.0
+            }
+            c.fill(bar, m.radius, bfazai.paint.rgb(front))
+        },
+        .Picture(key) => s.paint_picture(mut c, mut t, key, m, at),
+    }
+}
+
+fn Scene.paint_picture(s: Scene, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, key: str, m: Mark, at: bfazai.Rect) {
+    let .Some(o) = s.held.get_view(key) else { return }
+    if o.shown == "" {
+        if o.slow { s.paint_word(mut c, mut t, LOADING, m.top, at) }
+        return
+    }
+    let .Some(p) = s.pictures.get_view(o.shown) else { return }
+    if p.error != "" {
+        s.paint_word(mut c, mut t, p.error, m.top, at)
+        return
+    }
+    let round: Option<(bfazai.Rect, f64)> = if m.top { .Some((boxed(at.x, at.y, at.w, at.h + m.radius + 1.0), m.radius)) } else { .None }
+    c.picture(p.px, p.w, p.h, at, round)
+}
+
+/// Says in place of a picture why it isn't there.
+fn Scene.paint_word(s: Scene, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, why: str, cell: bool, at: bfazai.Rect) {
+    let f: bfazai.theme.Style = Voice { full: s.view.mode == "fullscreen", cell }.caption()
+    let lines: Vec<str> = lines_of(t, why, f, at.w - 32.0, 0)
+    let before: bfazai.paint.Area = c.cut_to(at)
+    let color: bfazai.paint.Color = bfazai.paint.rgb(s.c.muted)
+    let y: f64 = at.y + (at.h - 32.0 - lines.len().to_f64() * f.line) / 2.0
+    c.icon(mut t, bfazai.icons.PICTURE, at.x + at.w / 2.0 - 12.0, y, 24.0, color)
+    y += 32.0
+    for l in lines {
+        c.write(mut t, l, at.x + (at.w - t.width(l, f)) / 2.0, y + f.line / 2.0, f, color)
+        y += f.line
+    }
+    c.uncut(before)
+}
+
+// ---- for a screen reader ----
+
+/// What is there, in words. `front` when the keyboard is here.
+pub fn Scene.spoken(s: Scene, front: bool) -> bfazai.spoken.Scene {
+    let all: Vec<bfazai.spoken.Thing> = []
+    let v: view bfazai.plugin.View = s.view
+    if v.title != "" { tell_of(mut all, .Heading, v.title, v.subtitle) }
+    let slides: bool = v.layout == "slides" && !v.items.is_empty()
+    for i in 0..v.items.len() {
+        if slides && i != current(v) { continue }
+        s.tell_item(mut all, v.items[i], if slides { position(v) } else { "" }, if slides { "page" } else { "$i" })
+    }
+    if v.items.is_empty() { tell_of(mut all, .Text, EMPTY, "") }
+    if v.hint != "" { tell_of(mut all, .Text, v.hint, "") }
+    tell_of(mut all, .Button, "Close", "Esc")
+    bfazai.spoken.Scene { title: if v.title == "" { "bfazai" } else { v.title.clone() }, all, front }
+}
+
+fn tell_of(mut all: Vec<bfazai.spoken.Thing>, kind: bfazai.spoken.Kind, name: str, more: str) { all.push(bfazai.spoken.Thing { id: all.len() + 1, kind, name: name.clone(), more: more.clone() }) }
+
+fn Scene.tell_item(s: Scene, mut all: Vec<bfazai.spoken.Thing>, it: bfazai.plugin.Item, more: str, path: str) {
+    let words: Vec<str> = []
+    for w in [more.clone(), if it.kind == "heading" || it.kind == "button" { "" } else { it.title.clone() }, it.caption.clone()] { if w != "" { words.push(w.clone()) } }
+    let extra: str = std.text.join(words, ". ")
+    match it.kind {
+        "divider" => return,
+        "heading" => tell_of(mut all, .Heading, prose(it), extra),
+        "image" => tell_of(mut all, .Text, "Image: ${picture_name(it)}", if it.caption == "" { more } else { it.caption }),
+        "progress" => tell_of(mut all, .Text, if it.value < 0.0 { "Working" } else { "${(it.value * 100.0 + 0.5).to_u64()}%" }, extra),
+        "button" => tell_of(mut all, .Button, prose(it), extra),
+        "row" | "column" | "card" => if it.title != "" { tell_of(mut all, if it.id != "" { .Button } else { .Text }, it.title, it.caption) },
+        _ => tell_of(mut all, .Text, it.text, extra),
+    }
+    if !all.is_empty() && it.id != "" {
+        let last: u64 = all.len() - 1
+        all[last].focus = s.tabbed != "" && (path == s.tabbed || "$path.0" == s.tabbed)
+        for h in s.body.hits { if h.path == path { all[last].at = boxed(h.box.x, h.box.y + s.port().y - s.off, h.box.w, h.box.h) } }
+    }
+    for i in 0..it.items.len() { s.tell_item(mut all, it.items[i], "", "$path.$i") }
+}

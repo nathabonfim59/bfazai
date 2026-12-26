@@ -1101,7 +1101,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
 /// When `tick` has something to do without input.
 pub fn Brain.due(b: Brain) -> u64 needs { std.sys.Clock } {
     let at: u64 = b.next_health
-    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.question_due(), b.plugins.due(), b.clip.due, b.mic_by, b.aloud.due(std.sys.Clock.now())]
+    let sooner: Vec<u64> = [b.hud.due(), b.hud.stages.due(), b.tools.browser.due(), b.question_due(), b.plugins.due(), b.clip.due, b.mic_by, b.aloud.due(std.sys.Clock.now())]
     for s in b.session { sooner.push(s.agent.due()) }
     for d in b.voice { sooner.push(d.due()) }
     for d in b.old_voice { sooner.push(d.due()) }
@@ -1155,6 +1155,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
     hear_claude(mut b, now)
     finish_resume(mut b)
     b.tend_plugins(now)
+    b.tend_views(now)
     prompt(mut b)
     b.settle_changes()
     b.settle_orders()
@@ -1182,9 +1183,10 @@ pub fn Brain.close(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     b.aloud.close(std.sys.Clock.now())
     save(mut b)
     b.plugins.close()
+    b.hud.stages.close()
 }
 
-pub fn Brain.idle(b: Brain) -> bool { b.plugins.idle() && b.aloud.idle() && b.leaving.is_empty() && b.old_voice.is_empty() }
+pub fn Brain.idle(b: Brain) -> bool { b.plugins.idle() && b.hud.stages.idle() && b.aloud.idle() && b.leaving.is_empty() && b.old_voice.is_empty() }
 
 pub fn Brain.drop(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     b.aloud.drop(std.sys.Clock.now())

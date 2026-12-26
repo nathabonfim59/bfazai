@@ -1,0 +1,611 @@
+/// The process that shows one view: a full screen or a panel over the desktop, or a window. The daemon
+/// tells it what to show, line by line on stdin, and hears on stdout what the user does. It ends with
+/// its input.
+namespace bfazai.stage
+
+/// The hidden command that runs one.
+pub const ROOM: str = "view-room"
+const LINE_MOST: u64 = 16 * 1048576
+const HELD_FIRST: u64 = 500 * bfazai.MS
+const HELD_THEN: u64 = 40 * bfazai.MS
+const OVERLAY: u32 = 3
+const ROUND_TIME: u64 = 2_000 * bfazai.MS
+/// Between a panel and the edges.
+const PANEL_GAP: f64 = 16.0
+
+struct Room {
+    conn: bfazai.wl.Conn
+    link: bfazai.sys.Lines
+    registry: u32 = 0
+    compositor: u32 = 0
+    shm: u32 = 0
+    shell: u32 = 0
+    base: u32 = 0
+    decor: u32 = 0
+    xdg: u32 = 0
+    seat: u32 = 0
+    pointer: u32 = 0
+    keyboard: u32 = 0
+    shapes: u32 = 0
+    shape: u32 = 0
+    outputs: Vec<bfazai.desk.Output> = []
+    /// The screen it is on, to come back to it.
+    on: u32 = 0
+    surface: u32 = 0
+    layer: u32 = 0
+    frame: u32 = 0
+    top: u32 = 0
+    ready: bool = false
+    asked_w: i32 = 0
+    asked_h: i32 = 0
+    w: f64 = 0.0
+    h: f64 = 0.0
+    shelf: bfazai.hud.Shelf = bfazai.hud.Shelf {}
+    /// What is on the screen now, kept so that only what changes is drawn.
+    shown: Option<bfazai.paint.Canvas> = .None
+    keys: bfazai.typing.Keyboard
+    held: Option<u32> = .None
+    again: u64 = 0
+    front: bool = false
+    serial: u32 = 0
+    letters: bfazai.paint.Type
+    scheme: bfazai.scheme.Scheme
+    reader: bfazai.atspi.Reader
+    scene: Option<Scene> = .None
+    /// Taken away for a screenshot.
+    hidden: bool = false
+    /// Clicks go to what is under it.
+    through: bool = false
+    /// Somebody else needs the keyboard.
+    away: bool = false
+    low: bool = false
+    still: bool = false
+    /// Where a panel is, from its edge.
+    at: f64 = PANEL_GAP
+    told_h: f64 = 0.0
+    told_map: bool = false
+    /// The surface as the compositor knows it.
+    set: Placed = Placed {}
+}
+
+@derive(Copy, Eq)
+struct Placed {
+    h: f64 = -1.0
+    at: f64 = 0.0
+    low: bool = false
+}
+
+pub fn serve() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    bfazai.sys.ignore_sigpipe()
+    let faces: Vec<bfazai.font.Font> = bfazai.font.load()
+    if faces.is_empty() { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
+    let lang: str = std.sys.Env.var("LC_ALL") ?? std.sys.Env.var("LC_CTYPE") ?? std.sys.Env.var("LANG") ?? ""
+    let r: Room = Room {
+        conn: bfazai.wl.dial()?, link: bfazai.sys.lines(LINE_MOST), keys: bfazai.typing.keyboard(lang.starts_with("pt")),
+        letters: bfazai.paint.typeface(move faces), scheme: bfazai.scheme.open(), reader: bfazai.atspi.open(),
+    }
+    bfazai.sys.set_nonblocking(0)
+    bfazai.sys.set_nonblocking(1)
+    r.registry = r.conn.new_id()
+    r.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(r.registry))
+    r.round()?
+    r.round()?
+    let why: str = try { r.run()?; "" } catch { bfazai.Fail { msg } => msg }
+    r.reader.close()
+    r.shelf.close()
+    r.conn.close()
+    if why != "" { fail bfazai.Fail { msg: why } }
+}
+
+fn Room.run(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    loop {
+        r.conn.flush()?
+        let _ = r.link.flush(1)
+        let now: u64 = std.sys.Clock.now()
+        let fds: Vec<bfazai.sys.PollFd> = [
+            bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
+            bfazai.sys.PollFd { fd: r.conn.fd, events: bfazai.sys.POLLIN, revents: 0 },
+        ]
+        if r.link.pending() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
+        r.scheme.watch(mut fds)
+        r.reader.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, r.rest(now))
+        r.link.fill(0)
+        while r.link.next() is .Some(line) { r.told(std.json.Value.parse_bytes(line) catch { _ => continue })? }
+        if r.link.ended || r.link.too_long { return }
+        let _ = r.scheme.pump()
+        let _ = r.conn.fill(0)
+        while r.conn.next() is .Some(m) {
+            let e: bfazai.wl.Msg = m.clone()
+            r.event(mut e, std.sys.Clock.now())
+        }
+        r.conn.check()?
+        r.step(std.sys.Clock.now())?
+        r.reader.pump()
+        if r.reader.on() && r.scene is .Some(s) && r.shown is .Some(_) {
+            let words: bfazai.spoken.Scene = s.spoken(r.front)
+            r.reader.tell(.Some(words))
+        }
+        if r.scene is .Some(s) && s.closed {
+            // Whoever told it to is told; the daemon then closes the input.
+            r.drop_surface()
+        }
+    }
+}
+
+/// How long there is nothing to do, in milliseconds.
+fn Room.rest(r: Room, now: u64) -> i32 {
+    let .Some(s) = r.scene else { return 60000 }
+    if s.closed { return 60000 }
+    if r.shown is .Some(_) && s.hungry() { return 0 }
+    let at: u64 = if r.hidden { 0 } else { s.due(now) }
+    if r.held is .Some(_) && (at == 0 || r.again < at) { at = r.again }
+    if at == 0 { return 60000 }
+    if at <= now { return 0 }
+    std.num.min((at - now) / bfazai.MS + 1, 60000).to_i32()
+}
+
+fn Room.say(mut r: Room, line: str) needs { bfazai.sys.Sys } {
+    r.link.put(line)
+    let _ = r.link.flush(1)
+}
+
+fn flag(v: std.json.Value, key: str) -> bool { v.get_view(key) is .Some(x) && x.as_bool() == .Some(true) }
+
+/// Something the daemon says.
+fn Room.told(mut r: Room, v: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    match bfazai.plugin.text_of(v, "op") {
+        "show" => {
+            let .Some(raw) = v.get_view("view") else { return }
+            let view: bfazai.plugin.View = bfazai.plugin.view_from(raw)
+            if r.scene is .Some(_) {
+                r.with({ s => s.update(view) })
+                r.retitle()
+            } else {
+                let s: Scene = scene(view)
+                s.still = r.still
+                s.low = r.low
+                r.scene = .Some(move s)
+                r.first_size()
+                if !r.hidden { r.open_surface()? }
+            }
+        },
+        "edge" => {
+            r.low = flag(v, "low")
+            r.still = flag(v, "still")
+            let (low, still): (bool, bool) = (r.low, r.still)
+            r.with({ s =>
+                s.set_low(low)
+                s.still = still
+            })
+            r.anchor()
+        },
+        "away" => {
+            r.away = flag(v, "on")
+            r.ask_keys()
+        },
+        "at" => {
+            r.at = if v.get_view("y") is .Some(y) { y.as_f64() ?? PANEL_GAP } else { PANEL_GAP }
+            r.anchor()
+        },
+        "hide" => {
+            r.hidden = true
+            r.drop_surface()
+            r.round()?
+            r.say("{\"op\":\"done\"}")
+        },
+        "back" => if r.hidden {
+            r.hidden = false
+            r.open_surface()?
+        },
+        "through" => {
+            r.through = flag(v, "on")
+            r.take_clicks()
+            r.round()?
+            r.say("{\"op\":\"done\"}")
+        },
+        _ => {},
+    }
+}
+
+fn Room.mode(r: Room) -> str { if r.scene is .Some(s) { s.view.mode.clone() } else { "" } }
+
+// ---- surfaces ----
+
+/// The screen it is on, or the one it is likely to get.
+fn Room.screen(r: Room) -> bfazai.Rect {
+    for o in r.outputs { if o.obj == r.on && o.rect.w > 0.0 { return o.rect } }
+    for o in r.outputs { if o.rect.w > 0.0 { return o.rect } }
+    boxed(0.0, 0.0, 1280.0, 800.0)
+}
+
+fn Room.scale(r: Room) -> i32 {
+    let s: f64 = 1.0
+    for o in r.outputs { if o.obj == r.on || r.on == 0 { s = s.max(o.scale) } }
+    std.num.clamp(s.ceil().to_i32(), 1, 4)
+}
+
+fn Room.first_size(mut r: Room) {
+    let o: bfazai.Rect = r.screen()
+    match r.mode() {
+        "fullscreen" => {
+            r.w = o.w
+            r.h = o.h
+        },
+        "panel" => r.w = PANEL_W.min(o.w - 2.0 * PANEL_GAP),
+        _ => {
+            r.w = WINDOW_W.min(o.w * 0.9).floor()
+            r.h = WINDOW_H.min(o.h * 0.85).floor()
+        },
+    }
+}
+
+fn Room.open_surface(mut r: Room) fails { bfazai.Fail } {
+    if r.scene is .None || r.surface != 0 { return }
+    let mode: str = r.mode()
+    r.surface = r.conn.new_id()
+    r.conn.send(r.compositor, 0, bfazai.wl.args().u32(r.surface))
+    r.ready = false
+    if mode == "window" {
+        if r.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
+        r.frame = r.conn.new_id()
+        r.conn.send(r.base, 2, bfazai.wl.args().u32(r.frame).u32(r.surface))
+        r.top = r.conn.new_id()
+        r.conn.send(r.frame, 1, bfazai.wl.args().u32(r.top))
+        r.conn.send(r.top, 3, bfazai.wl.args().text("bfazai"))
+        r.conn.send(r.top, 8, bfazai.wl.args().i32(360).i32(240))
+        r.retitle()
+        if r.decor != 0 {
+            let d: u32 = r.conn.new_id()
+            r.conn.send(r.decor, 1, bfazai.wl.args().u32(d).u32(r.top))
+            r.conn.send(d, 1, bfazai.wl.args().u32(2))
+        }
+        r.conn.send(r.surface, 6, bfazai.wl.args())
+        return
+    }
+    if r.shell == 0 { fail bfazai.Fail { msg: "this compositor has no layer-shell" } }
+    let there: u32 = if r.outputs.any({ o => o.obj == r.on }) { r.on } else { 0 }
+    r.layer = r.conn.new_id()
+    r.conn.send(r.shell, 0, bfazai.wl.args().u32(r.layer).u32(r.surface).u32(there).u32(OVERLAY).text("bfazai-view"))
+    // Over bars too.
+    if mode == "fullscreen" { r.conn.send(r.layer, 2, bfazai.wl.args().i32(-1)) }
+    r.set = Placed {}
+    r.anchor()
+}
+
+/// Says where the surface goes and how large it is, when that changed.
+fn Room.anchor(mut r: Room) {
+    if r.layer == 0 { return }
+    let panel: bool = r.mode() == "panel"
+    let h: f64 = if !panel { 0.0 } else if r.scene is .Some(s) && s.h > 0.0 { s.h } else { 120.0 }
+    let now: Placed = Placed { h, at: r.at, low: r.low }
+    if now == r.set { return }
+    if panel {
+        // The corner across from the capsule.
+        r.conn.send(r.layer, 0, bfazai.wl.args().u32(r.w.to_u32()).u32(h.to_u32()))
+        r.conn.send(r.layer, 1, bfazai.wl.args().u32(if r.low { 1 | 8 } else { 2 | 8 }))
+        let y: i32 = r.at.to_i32()
+        r.conn.send(r.layer, 3, bfazai.wl.args().i32(y).i32(PANEL_GAP.to_i32()).i32(y).i32(0))
+    } else {
+        r.conn.send(r.layer, 0, bfazai.wl.args().u32(0).u32(0))
+        r.conn.send(r.layer, 1, bfazai.wl.args().u32(15))
+    }
+    r.set = now
+    r.take_clicks()
+    r.ask_keys()
+    r.conn.send(r.surface, 6, bfazai.wl.args())
+}
+
+/// A full screen has the keyboard unless the capsule or the agent needs it; a panel never does.
+fn Room.ask_keys(mut r: Room) {
+    if r.layer == 0 { return }
+    r.conn.send(r.layer, 4, bfazai.wl.args().u32(if r.mode() == "fullscreen" && !r.away { 1 } else { 0 }))
+    r.conn.send(r.surface, 6, bfazai.wl.args())
+}
+
+fn Room.take_clicks(mut r: Room) {
+    if r.surface == 0 { return }
+    if r.through {
+        let id: u32 = r.conn.new_id()
+        r.conn.send(r.compositor, 1, bfazai.wl.args().u32(id))
+        r.conn.send(r.surface, 5, bfazai.wl.args().u32(id))
+        r.conn.send(id, 0, bfazai.wl.args())
+    } else { r.conn.send(r.surface, 5, bfazai.wl.args().u32(0)) }
+    r.conn.send(r.surface, 6, bfazai.wl.args())
+}
+
+fn Room.retitle(mut r: Room) {
+    if r.top == 0 { return }
+    let title: str = if r.scene is .Some(s) && s.view.title != "" { s.view.title.clone() } else { "bfazai" }
+    r.conn.send(r.top, 2, bfazai.wl.args().text(title))
+}
+
+fn Room.drop_surface(mut r: Room) {
+    if r.surface == 0 { return }
+    if r.layer != 0 { r.conn.send(r.layer, 7, bfazai.wl.args()) }
+    if r.top != 0 { r.conn.send(r.top, 0, bfazai.wl.args()) }
+    if r.frame != 0 { r.conn.send(r.frame, 0, bfazai.wl.args()) }
+    r.conn.send(r.surface, 0, bfazai.wl.args())
+    r.surface = 0
+    r.layer = 0
+    r.top = 0
+    r.frame = 0
+    r.ready = false
+    r.shown = .None
+    r.held = .None
+    r.front = false
+    r.point(.None)
+}
+
+fn Room.point(mut r: Room, at: Option<bfazai.Point>) {
+    let s: Scene = std.mem.replace(mut r.scene, .None) ?? return
+    s.point(at)
+    r.scene = .Some(move s)
+}
+
+/// Lays out, reads one picture and draws, as far as there is something to do.
+fn Room.step(mut r: Room, now: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let s: Scene = std.mem.replace(mut r.scene, .None) ?? return
+    let why: str = try { r.step_in(mut s, now)?; "" } catch { bfazai.Fail { msg } => msg }
+    for e in std.mem.take(mut s.events) { r.say("{\"op\":\"event\",\"fields\":$e}") }
+    r.scene = .Some(move s)
+    if why != "" { fail bfazai.Fail { msg: why } }
+    r.anchor()
+}
+
+fn Room.step_in(mut r: Room, mut s: Scene, now: u64) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if s.closed || r.hidden { return }
+    if r.held is .Some(code) && now >= r.again {
+        r.again = now + HELD_THEN
+        let k: bfazai.typing.Key = r.keys.press(code)
+        if !r.keys.commands() { s.key(k, true, now) }
+    }
+    let scale: i32 = r.scale()
+    s.set_light(r.scheme.light)
+    s.tallest = r.screen().h * 0.45
+    s.resize(r.w, r.h, scale.to_f64())
+    s.arrange(r.letters, now)
+    s.tick(now)
+    if s.view.mode == "panel" && s.h != r.told_h {
+        r.told_h = s.h
+        r.say("{\"op\":\"size\",\"h\":${s.h}}")
+    }
+    if r.surface != 0 && r.ready && (s.dirty() || r.shown is .None) {
+        let c: bfazai.paint.Canvas = std.mem.replace(mut r.shown, .None) ?? bfazai.paint.canvas(0.0, 0.0, 1.0)
+        let size: bfazai.paint.Canvas = bfazai.paint.canvas(0.0, 0.0, 1.0)
+        let pw: u64 = (s.w * s.scale).ceil().to_u64()
+        let ph: u64 = (s.h * s.scale).ceil().to_u64()
+        if c.w != pw || c.h != ph {
+            size = bfazai.paint.canvas(s.w, s.h, s.scale)
+            s.all = true
+            c = move size
+        }
+        let changed: bfazai.paint.Area = s.paint(mut c, mut r.letters, now)
+        if !changed.is_empty() {
+            r.conn.send(r.surface, 8, bfazai.wl.args().i32(scale))
+            r.shelf.show(mut r.conn, r.shm, r.surface, c, changed)?
+        }
+        r.shown = .Some(c)
+        if !r.told_map {
+            r.told_map = true
+            r.say("{\"op\":\"mapped\"}")
+        }
+    }
+    // One picture at a time, so that keys never wait for more than one, and never before what there is
+    // already is on the screen.
+    if s.hungry() && r.shown is .Some(_) {
+        r.conn.flush()?
+        s.feed(now)
+    }
+}
+
+// ---- what the compositor says ----
+
+fn Room.round(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let id: u32 = r.conn.sync()
+    let end: u64 = std.sys.Clock.now() + ROUND_TIME
+    loop {
+        let m: bfazai.wl.Msg = r.conn.wait(end)?
+        if m.obj == id { return }
+        r.event(mut m, std.sys.Clock.now())
+    }
+}
+
+fn Room.bind(mut r: Room, name: u32, iface: str, version: u32) -> u32 {
+    let id: u32 = r.conn.new_id()
+    r.conn.send(r.registry, 0, bfazai.wl.args().u32(name).text(iface).u32(version).u32(id))
+    id
+}
+
+fn Room.global(mut r: Room, name: u32, iface: str, version: u32) {
+    match iface {
+        "wl_compositor" => r.compositor = r.bind(name, iface, std.num.min(version, 4)),
+        "wl_shm" => r.shm = r.bind(name, iface, 1),
+        "zwlr_layer_shell_v1" => r.shell = r.bind(name, iface, 1),
+        "xdg_wm_base" => r.base = r.bind(name, iface, 1),
+        "zxdg_decoration_manager_v1" => r.decor = r.bind(name, iface, 1),
+        "wp_cursor_shape_manager_v1" => r.shapes = r.bind(name, iface, 1),
+        "wl_seat" => if r.seat == 0 { r.seat = r.bind(name, iface, std.num.min(version, 4)) },
+        "zxdg_output_manager_v1" => r.xdg = r.bind(name, iface, std.num.min(version, 3)),
+        "wl_output" => {
+            let obj: u32 = r.bind(name, iface, std.num.min(version, 4))
+            r.outputs.push(bfazai.desk.Output { global: name, obj })
+        },
+        _ => {},
+    }
+    if r.xdg == 0 { return }
+    for i in 0..r.outputs.len() {
+        if r.outputs[i].xdg == 0 {
+            r.outputs[i].xdg = r.conn.new_id()
+            r.conn.send(r.xdg, 1, bfazai.wl.args().u32(r.outputs[i].xdg).u32(r.outputs[i].obj))
+        }
+    }
+}
+
+fn Room.event(mut r: Room, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sys.Sys } {
+    if r.shelf.event(m) { return }
+    if m.obj == r.registry {
+        let name: u32 = m.u32()
+        if m.op == 0 {
+            let iface: str = m.text()
+            r.global(name, iface, m.u32())
+        } else { r.outputs.retain { o => o.global != name } }
+        return
+    }
+    for i in 0..r.outputs.len() {
+        if m.obj == r.outputs[i].obj || m.obj == r.outputs[i].xdg {
+            bfazai.desk.on_output(mut r.outputs[i], mut m)
+            bfazai.desk.settle(mut r.outputs[i])
+            return
+        }
+    }
+    if m.obj == r.base {
+        if m.op == 0 { r.conn.send(r.base, 3, bfazai.wl.args().u32(m.u32())) }
+        return
+    }
+    if m.obj == r.seat {
+        if m.op == 0 { r.devices(m.u32()) }
+        return
+    }
+    if m.obj == r.surface && r.surface != 0 {
+        if m.op == 0 { r.on = m.u32() }
+        return
+    }
+    if m.obj == r.layer && r.layer != 0 {
+        if m.op == 0 {
+            let serial: u32 = m.u32()
+            let w: u32 = m.u32()
+            let h: u32 = m.u32()
+            r.conn.send(r.layer, 6, bfazai.wl.args().u32(serial))
+            if r.mode() == "fullscreen" && w > 0 && h > 0 {
+                r.w = w.to_f64()
+                r.h = h.to_f64()
+            }
+            r.ready = true
+        } else {
+            // Its screen went away; it comes back on another one.
+            r.on = 0
+            r.drop_surface()
+            if !r.hidden { r.open_surface() ?? {} }
+        }
+        return
+    }
+    if m.obj == r.frame && r.frame != 0 {
+        if m.op == 0 {
+            r.conn.send(r.frame, 4, bfazai.wl.args().u32(m.u32()))
+            if r.asked_w > 0 { r.w = std.num.clamp(r.asked_w, 200, 8000).to_f64() }
+            if r.asked_h > 0 { r.h = std.num.clamp(r.asked_h, 160, 8000).to_f64() }
+            r.ready = true
+        }
+        return
+    }
+    if m.obj == r.top && r.top != 0 {
+        if m.op == 0 {
+            r.asked_w = m.i32()
+            r.asked_h = m.i32()
+        }
+        if m.op == 1 { r.with({ s => s.close() }) }
+        return
+    }
+    if m.obj == r.pointer && r.pointer != 0 { r.pointed(mut m, now) }
+    if m.obj == r.keyboard && r.keyboard != 0 { r.typed(mut m, now) }
+}
+
+fn Room.with(mut r: Room, f: |mut Scene| -> ()) {
+    let s: Scene = std.mem.replace(mut r.scene, .None) ?? return
+    f(mut s)
+    r.scene = .Some(move s)
+}
+
+fn Room.devices(mut r: Room, caps: u32) {
+    if caps & 1 == 0 { r.pointer = 0 } else if r.pointer == 0 {
+        r.pointer = r.conn.new_id()
+        r.conn.send(r.seat, 0, bfazai.wl.args().u32(r.pointer))
+        if r.shapes != 0 {
+            r.shape = r.conn.new_id()
+            r.conn.send(r.shapes, 1, bfazai.wl.args().u32(r.shape).u32(r.pointer))
+        }
+    }
+    if caps & 2 == 0 {
+        r.keyboard = 0
+        r.held = .None
+    } else if r.keyboard == 0 {
+        r.keyboard = r.conn.new_id()
+        r.conn.send(r.seat, 1, bfazai.wl.args().u32(r.keyboard))
+    }
+}
+
+fn Room.pointed(mut r: Room, mut m: bfazai.wl.Msg, now: u64) {
+    match m.op {
+        0 => {
+            let serial: u32 = m.u32()
+            let _ = m.u32()
+            r.point(.Some(bfazai.Point { x: m.fixed(), y: m.fixed() }))
+            if r.shape != 0 { r.conn.send(r.shape, 1, bfazai.wl.args().u32(serial).u32(1)) }
+        },
+        1 => {
+            r.point(.None)
+            r.with({ s => s.let_go() })
+        },
+        2 => {
+            let _ = m.u32()
+            r.point(.Some(bfazai.Point { x: m.fixed(), y: m.fixed() }))
+        },
+        3 => {
+            let serial: u32 = m.u32()
+            let _ = m.u32()
+            let left: bool = m.u32() == bfazai.desk.LEFT
+            let down: bool = m.u32() == 1
+            if !left { return }
+            if down && r.top != 0 && r.scene is .Some(s) && s.over_bar() {
+                // The bar is the window's handle.
+                r.conn.send(r.top, 5, bfazai.wl.args().u32(r.seat).u32(serial))
+                return
+            }
+            if down { r.with({ s => s.press() }) } else { r.with({ s => s.release() }) }
+        },
+        4 => {
+            let _ = m.u32()
+            if m.u32() == 0 {
+                let by: f64 = m.fixed() * 3.0
+                r.with({ s => s.wheel(by, now) })
+            }
+        },
+        _ => {},
+    }
+}
+
+fn Room.typed(mut r: Room, mut m: bfazai.wl.Msg, now: u64) needs { bfazai.sys.Sys } {
+    match m.op {
+        0 => {
+            let _ = m.u32()
+            r.keys.read(r.conn.take_fd(), m.u32())
+        },
+        1 => r.front = true,
+        2 => {
+            r.held = .None
+            r.front = false
+        },
+        3 => {
+            let _ = m.u32()
+            let _ = m.u32()
+            let code: u32 = m.u32()
+            if m.u32() != 1 {
+                if r.held == .Some(code) { r.held = .None }
+                return
+            }
+            // Typed before the keyboard was gone.
+            if r.away && r.layer != 0 { return }
+            r.held = .Some(code)
+            r.again = now + HELD_FIRST
+            let k: bfazai.typing.Key = r.keys.press(code)
+            if !r.keys.commands() { r.with({ s => s.key(k, false, now) }) }
+        },
+        4 => {
+            let _ = m.u32()
+            let mods: u32 = m.u32() | m.u32() | m.u32()
+            r.keys.modifiers(mods, m.u32())
+        },
+        _ => {},
+    }
+}

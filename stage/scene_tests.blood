@@ -1,0 +1,227 @@
+namespace bfazai.stage
+
+/// Loads a font from the system; without one the widths are 0 and nothing is written.
+fn face() -> bfazai.paint.Type needs { bfazai.sys.Sys, std.sys.Host } { bfazai.paint.typeface(bfazai.font.load()) }
+
+fn thing(kind: str, text: str = "", title: str = "") -> bfazai.plugin.Item { bfazai.plugin.Item { kind: kind.clone(), text: text.clone(), title: title.clone() } }
+
+fn button(text: str) -> bfazai.plugin.Item { bfazai.plugin.Item { kind: "button", text: text.clone(), id: std.text.ascii_lower_str(text) } }
+
+fn pictured(path: str) -> bfazai.plugin.Item { bfazai.plugin.Item { kind: "image", path: path.clone() } }
+
+fn middle(r: bfazai.Rect) -> Option<bfazai.Point> { .Some(bfazai.Point { x: r.x + r.w / 2.0, y: r.y + r.h / 2.0 }) }
+
+fn grid_of(n: u64, index: u64) -> bfazai.plugin.View {
+    let items: Vec<bfazai.plugin.Item> = []
+    for i in 0..n { items.push(thing("text", "Card ${i + 1}", "Name ${i + 1}")) }
+    bfazai.plugin.View { layout: "grid", mode: "fullscreen", items, index }
+}
+
+fn laid_out(v: bfazai.plugin.View, w: f64, h: f64) -> Scene needs { bfazai.sys.Sys, std.sys.Host } {
+    let s: Scene = scene(v)
+    s.resize(w, h, 1.0)
+    s.arrange(face(), 1)
+    s
+}
+
+test "a row is shared by weight and folds when it gets too narrow" {
+    assert share(1000.0, 20.0, [Ask { weight: 3.0 }, Ask { weight: 1.0 }]) == .Some([735.0, 245.0])
+    assert share(1000.0, 20.0, [Ask { own: 100.0 }, Ask { weight: 1.0 }]) == .Some([100.0, 880.0])
+    assert share(250.0, 20.0, [Ask { weight: 1.0 }, Ask { weight: 1.0 }]) is .None
+    // The widest gives way.
+    assert share(620.0, 20.0, [Ask { own: 5000.0 }, Ask { own: 200.0 }]) == .Some([400.0, 200.0])
+}
+
+test "headings take a row of the grid" {
+    let c: Vec<Cell> = cells([thing("text"), thing("heading"), thing("text"), thing("text"), thing("text")], 2)
+    let at: Vec<(u64, u64)> = c.map { x => (x.col, x.row) }
+    assert at == [(0, 0), (0, 1), (0, 2), (1, 2), (0, 3)]
+    assert columns(1000.0, [thing("text"), thing("text")], 280.0) == (2, 492.0)
+}
+
+test "the arrows of a grid say how many columns there are, and picking a card says which" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let s: Scene = laid_out(grid_of(12, 1), 1280.0, 800.0)
+        assert s.cols == 4
+        s.key(.Down, false, 2)
+        assert s.events == ["{\"view\":\"main\",\"kind\":\"key\",\"columns\":4,\"key\":\"down\"}"]
+        s.events.clear()
+        let box: bfazai.Rect = s.body.hits[2].box
+        s.point(.Some(bfazai.Point { x: box.x + 5.0, y: box.y + s.m.bar + 5.0 }))
+        s.press()
+        s.release()
+        assert s.events == ["{\"view\":\"main\",\"kind\":\"select\",\"columns\":4,\"index\":3}"]
+    }
+}
+
+test "only named keys and typed characters reach a plugin" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let s: Scene = laid_out(grid_of(2, 1), 1280.0, 800.0)
+        for k in [bfazai.typing.Key.Home, .PageDown, .Backspace, .Copy, .Nothing, .Text("")] { s.key(k, false, 2) }
+        assert s.events.is_empty()
+        s.key(.Text("K"), false, 2)
+        s.key(.Text("é"), false, 2)
+        s.key(.Text(" "), false, 2)
+        s.key(.Text("k"), true, 2)
+        s.key(.Right, true, 2)
+        assert s.events.len() == 4 && s.events[2].contains("space") && s.events[3].contains("right")
+        s.key(.Escape, true, 2)
+        assert !s.closed
+        s.key(.Escape, false, 2)
+        s.close()
+        assert s.closed && s.events.len() == 5 && s.events[4].contains("closed")
+    }
+}
+
+test "the item in focus is brought into sight, and scrolling by hand lets go of it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let s: Scene = laid_out(grid_of(40, 40), 1280.0, 800.0)
+        // The first time it is there at once.
+        assert s.off == s.most() && s.most() > 0.0
+        let v: bfazai.plugin.View = grid_of(40, 1)
+        s.update(v)
+        s.arrange(face(), 10)
+        assert s.glide is .Some(_) && s.off == s.most()
+        s.tick(10 + GLIDE / 2)
+        assert s.off > 0.0 && s.off < s.most()
+        s.tick(10 + GLIDE)
+        assert s.off == 0.0 && s.glide is .None
+        s.wheel(96.0, 20)
+        assert s.off == 96.0
+        // Drawing the same again doesn't bring it back.
+        s.update(v)
+        s.arrange(face(), 30)
+        assert s.off == 96.0
+    }
+}
+
+test "a column without a focus moves with the arrows" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let v: bfazai.plugin.View = grid_of(40, 0)
+        v.layout = "stack"
+        let s: Scene = laid_out(v, 800.0, 600.0)
+        s.key(.Down, false, 2)
+        assert s.off == 48.0 && s.events.len() == 1
+        s.key(.End, false, 2)
+        assert s.off == s.most() && s.events.len() == 1
+    }
+}
+
+test "tab goes through what can be pressed, and enter presses it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let v: bfazai.plugin.View = bfazai.plugin.View { layout: "stack", mode: "window", items: [
+            bfazai.plugin.Item { kind: "row", items: [button("Yes"), button("No")] },
+            bfazai.plugin.Item { kind: "card", title: "Box", id: "box", items: [thing("text", "In it")] },
+        ] }
+        let s: Scene = laid_out(v, 800.0, 600.0)
+        s.key(.Tab, false, 2)
+        s.key(.Enter, false, 2)
+        s.key(.Tab, false, 2)
+        s.key(.Tab, false, 2)
+        s.key(.Text(" "), false, 2)
+        s.key(.Tab, false, 2)
+        s.key(.BackTab, false, 2)
+        s.key(.Enter, false, 2)
+        let said: Vec<str> = s.events.map { e => bfazai.plugin.text_of(std.json.Value.parse(e) ?? .Null, "item") }
+        assert said == ["yes", "box", "box"]
+        // The button stays in focus when the view is drawn again, until it is gone.
+        v.title = "New"
+        s.update(v)
+        s.arrange(face(), 3)
+        assert s.tabbed != ""
+        v.items.remove(1) ?? thing("text")
+        s.update(v)
+        s.arrange(face(), 3)
+        assert s.tabbed == ""
+    }
+}
+
+test "a press counts only where it began" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let v: bfazai.plugin.View = bfazai.plugin.View { layout: "slides", mode: "fullscreen", index: 2, items: [thing("text", "One"), thing("text", "Two"), thing("text", "Three")] }
+        let s: Scene = laid_out(v, 1280.0, 800.0)
+        assert s.chrome.hits.len() == 3 && position(s.view) == "2 of 3"
+        s.point(middle(s.chrome.hits[1].box))
+        s.press()
+        s.point(middle(s.chrome.hits[2].box))
+        s.release()
+        assert s.events.is_empty()
+        s.press()
+        s.release()
+        assert s.events[0].contains("\"index\":1")
+        s.point(middle(s.chrome.hits[0].box))
+        s.press()
+        s.release()
+        assert s.closed
+    }
+}
+
+test "a panel is as tall as what is in it, and scrolls when that is too much" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let v: bfazai.plugin.View = bfazai.plugin.View { layout: "stack", mode: "panel", title: "Notes", items: [thing("text", "One")] }
+        let s: Scene = laid_out(v, PANEL_W, 0.0)
+        assert s.h > 80.0 && s.h < 140.0 && s.most() == 0.0
+        for i in 0..60 { v.items.push(thing("text", "Line $i")) }
+        s.tallest = 400.0
+        s.update(v)
+        s.arrange(face(), 3)
+        assert s.h == 400.0 && s.most() > 0.0
+    }
+}
+
+test "pictures are read one by one, and one that is gone says so" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stage")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let px: Vec<u8> = []
+        for _ in 0u64..20000 { for b in [10u8, 20, 30, 255] { px.push(b) } }
+        std.sys.Fs.write("$dir/a.png", image.png_encode(image.Image { w: 200, h: 100, pixels: px })?)?
+        let v: bfazai.plugin.View = bfazai.plugin.View { layout: "stack", mode: "window", items: [pictured("$dir/a.png"), pictured("$dir/no.png")] }
+        let s: Scene = laid_out(v, 800.0, 900.0)
+        assert s.hungry() && s.spans[0].1 - s.spans[0].0 == 470.0
+        for _ in 0..8 {
+            s.feed(5)
+            s.arrange(face(), 5)
+        }
+        assert !s.hungry()
+        // Twice as wide as tall, and enlarged no more than four times.
+        assert s.spans[0].1 - s.spans[0].0 == 376.0
+        assert s.spans[1].1 - s.spans[1].0 == 160.0
+        let c: bfazai.paint.Canvas = bfazai.paint.canvas(800.0, 900.0, 1.0)
+        let letters: bfazai.paint.Type = face()
+        let _ = s.paint(mut c, mut letters, 6)
+        let i: u64 = ((s.m.bar.to_u64() + 100) * 800 + 400) * 4
+        assert c.px[i..i + 4].to_vec() == [30, 20, 10, 255]
+    }
+}
+
+test "pictures are turned as the camera was held" {
+    let p: Picture = Picture { w: 2, h: 1, px: [1, 1, 1, 255, 2, 2, 2, 255] }
+    assert upright(p, 3).px == [2, 2, 2, 255, 1, 1, 1, 255]
+    let q: Picture = upright(p, 6)
+    assert q.w == 1 && q.h == 2 && q.px == [1, 1, 1, 255, 2, 2, 2, 255]
+    assert upright(p, 8).px == [2, 2, 2, 255, 1, 1, 1, 255]
+    let head: Vec<u8> = [0xff, 0xd8, 0xff, 0xe1, 0, 34, 'E', 'x', 'i', 'f', 0, 0, 'M', 'M', 0, 42, 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0]
+    assert turned(head) == 6
+    assert turned(head[0..20]) == 1
+}
+
+test "only what changed is drawn again" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let s: Scene = laid_out(grid_of(12, 1), 1280.0, 800.0)
+        let letters: bfazai.paint.Type = face()
+        let c: bfazai.paint.Canvas = bfazai.paint.canvas(1280.0, 800.0, 1.0)
+        assert s.paint(mut c, mut letters, 2) == c.whole()
+        assert !s.dirty()
+        let box: bfazai.Rect = s.body.hits[1].box
+        s.point(.Some(bfazai.Point { x: box.x + 5.0, y: box.y + s.m.bar + 5.0 }))
+        let a: bfazai.paint.Area = s.paint(mut c, mut letters, 3)
+        assert a.x1 - a.x0 < 400
+        // The same as drawing all of it.
+        let d: bfazai.paint.Canvas = bfazai.paint.canvas(1280.0, 800.0, 1.0)
+        s.all = true
+        let _ = s.paint(mut d, mut letters, 3)
+        assert c.px == d.px
+    }
+}

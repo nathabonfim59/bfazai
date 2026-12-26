@@ -188,6 +188,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         b.trace = trace >= 0
     }
     b.check_desktop()
+    if !o.headless { b.hud.stages.exe = exe.clone() }
     b.open_plugins(bfazai.plugin.usual(exe, b.settings))
     if !judged.weaker.is_empty() { b.found_outside(found, judged.weaker) }
     let icons: Vec<bfazai.tray.Tray> = []

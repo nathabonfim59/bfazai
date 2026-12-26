@@ -1,0 +1,337 @@
+/// Measures and rules of a plugin's screen, the same on every system: the room at its edges, how a row is
+/// shared, how a grid is filled, and how large words are. Sizes are logical pixels.
+namespace bfazai.stage
+
+/// The least width a part of a row is worth having. A row that can't give it to each lays its parts
+/// below each other.
+const PART_MIN: f64 = 140.0
+/// A card's padding and edge.
+const BOX_INSET: f64 = 17.0
+/// The widest a column gets: of text and images, and with rows in it.
+const COLUMN_MAX: f64 = 760.0
+const WIDE_MAX: f64 = 1280.0
+/// An image in a column is at most this many times as tall as wide.
+const COLUMN_TALL: f64 = 3.0
+const CARD_MAX: f64 = 520.0
+const GRID_GAP: f64 = 16.0
+pub const PANEL_W: f64 = 360.0
+/// The size a view's window opens at.
+pub const WINDOW_W: f64 = 1100.0
+pub const WINDOW_H: f64 = 760.0
+/// What the capsule needs in the middle of its edge. A full screen keeps it free of words.
+const CAPSULE_ROOM: f64 = 512.0
+const CLOSE: f64 = 28.0
+const ICON: f64 = 16.0
+
+/// One place's measures.
+@derive(Copy)
+struct Metrics {
+    /// Free at the sides.
+    pad: f64
+    bar: f64
+    /// With words in it, with only the hint, and with nothing.
+    foot: f64
+    foot_low: f64
+    foot_off: f64
+    card_min: f64
+}
+
+fn metrics(mode: str) -> Metrics {
+    match mode {
+        "fullscreen" => Metrics { pad: 32.0, bar: 72.0, foot: 96.0, foot_low: 64.0, foot_off: 32.0, card_min: 280.0 },
+        "panel" => Metrics { pad: 16.0, bar: 52.0, foot: 72.0, foot_low: 40.0, foot_off: 16.0, card_min: 140.0 },
+        _ => Metrics { pad: 24.0, bar: 56.0, foot: 76.0, foot_low: 48.0, foot_off: 24.0, card_min: 220.0 },
+    }
+}
+
+/// `v` as it is drawn: what isn't known falls back, and the index is inside the list.
+pub fn tidied(v: bfazai.plugin.View) -> bfazai.plugin.View {
+    let out: bfazai.plugin.View = v.clone()
+    if v.mode != "fullscreen" && v.mode != "panel" { out.mode = "window" }
+    if v.layout != "slides" && v.layout != "grid" { out.layout = "stack" }
+    out.title = one_line(v.title)
+    out.subtitle = one_line(v.subtitle)
+    out.hint = one_line(v.hint)
+    out.index = std.num.min(v.index, v.items.len())
+    out
+}
+
+fn one_line(s: str) -> str { std.text.join(s.replace("\n", " ").split(" ").filter { w => w != "" }, " ") }
+
+/// The item in focus, from 0; an index of 0 means the first.
+fn current(v: bfazai.plugin.View) -> u64 { std.num.max(v.index, 1) - 1 }
+
+/// The quiet "2 of 12", or "" with nothing to count.
+fn position(v: bfazai.plugin.View) -> str { if v.layout != "slides" || v.items.len() < 2 { "" } else { "${current(v) + 1} of ${v.items.len()}" } }
+
+/// Leaves out a subtitle that only repeats the position beside it.
+fn subtitle(v: bfazai.plugin.View) -> str { if v.subtitle == position(v) { "" } else { v.subtitle.clone() } }
+
+/// The room under the content. It depends on the whole view, so nothing moves from slide to slide.
+fn Metrics.foot_of(m: Metrics, v: bfazai.plugin.View) -> f64 {
+    if v.layout == "slides" && v.items.any({ i => i.kind == "image" && (i.title != "" || i.caption != "") }) { m.foot } else if v.hint != "" { m.foot_low } else { m.foot_off }
+}
+
+/// The slides worth having ready while `i` is shown, the most urgent first.
+fn around(i: u64, n: u64) -> Vec<u64> {
+    let out: Vec<u64> = [i]
+    if i + 1 < n { out.push(i + 1) }
+    if i > 0 { out.push(i - 1) }
+    if i + 2 < n { out.push(i + 2) }
+    out
+}
+
+// ---- rows ----
+
+/// What one part of a row asks for: a share of the width, or with a weight of 0 its own.
+@derive(Copy)
+struct Ask {
+    weight: f64 = 0.0
+    own: f64 = 0.0
+}
+
+/// Divides `w` among the parts of a row, or `.None` when one would get too little to be read.
+fn share(w: f64, gap: f64, parts: Vec<Ask>) -> Option<Vec<f64>> {
+    let room: f64 = w - gap * (parts.len().to_f64() - 1.0)
+    if room <= 0.0 { return .None }
+    let total: f64 = 0.0
+    let kept: f64 = 0.0
+    for p in parts { if p.weight > 0.0 {
+        total += p.weight
+        kept += PART_MIN
+    } }
+    // Those that take what they need come first; the widest give way when that is too much.
+    let limit: f64 = waterline((room - kept).max(0.0), parts)
+    let rest: f64 = room
+    for p in parts { if p.weight <= 0.0 { rest -= p.own.min(limit) } }
+    let out: Vec<f64> = []
+    let given: f64 = 0.0
+    let sum: f64 = 0.0
+    for p in parts {
+        if p.weight <= 0.0 {
+            out.push(p.own.min(limit))
+            if p.own.min(limit) < PART_MIN.min(p.own) { return .None }
+            continue
+        }
+        sum += p.weight
+        let end: f64 = (rest * sum / total).round()
+        out.push(end - given)
+        if end - given < PART_MIN { return .None }
+        given = end
+    }
+    .Some(out)
+}
+
+/// The width that parts are cut at so that together they fit in `room`.
+fn waterline(room: f64, parts: Vec<Ask>) -> f64 {
+    let own: Vec<f64> = []
+    for p in parts { if p.weight <= 0.0 { own.push(p.own) } }
+    own.sort_by { a, b => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let left: f64 = room
+    for i in 0..own.len() {
+        let n: f64 = (own.len() - i).to_f64()
+        if own[i] * n > left { return (left / n).floor() }
+        left -= own[i]
+    }
+    1.0e9
+}
+
+/// Items without a width of their own. In a row they take one share when they ask for none.
+fn elastic(it: bfazai.plugin.Item) -> bool { it.kind == "image" || it.kind == "progress" || it.items.any({ k => elastic(k) }) }
+
+fn weight_of(it: bfazai.plugin.Item) -> f64 { if it.weight <= 0.0 && elastic(it) { 1.0 } else { it.weight.min(1000.0) } }
+
+/// The space between the parts of a row; buttons sit closer.
+fn row_gap(items: Vec<bfazai.plugin.Item>) -> f64 { if items.any({ i => i.kind != "button" }) { 24.0 } else { 8.0 } }
+
+fn has_row(it: bfazai.plugin.Item) -> bool { it.kind == "row" || it.items.any({ k => has_row(k) }) }
+
+fn holds(kind: str) -> bool { kind == "row" || kind == "column" || kind == "card" }
+
+/// The room each image of a slide will have, so the next slide's can be read ahead at the right size.
+/// Rows with parts that must be measured first are left out.
+fn slots(it: bfazai.plugin.Item, w: f64, tall: f64, mut out: Vec<(str, f64, f64)>) {
+    if it.kind == "image" {
+        out.push((it.path.clone(), w, tall))
+        return
+    }
+    let room: f64 = if it.kind == "card" { (w - 2.0 * BOX_INSET).max(1.0) } else { w }
+    if it.kind != "row" {
+        for k in it.items { slots(k, room, tall, mut out) }
+        return
+    }
+    let parts: Vec<Ask> = it.items.map { k => Ask { weight: weight_of(k) } }
+    if parts.any({ p => p.weight <= 0.0 }) { return }
+    let widths: Option<Vec<f64>> = share(w, row_gap(it.items), parts)
+    for i in 0..it.items.len() {
+        if widths is .Some(all) { slots(it.items[i], all[i], tall, mut out) } else { slots(it.items[i], w, folded(tall), mut out) }
+    }
+}
+
+/// How tall an image may be in a row whose parts are below each other.
+fn folded(tall: f64) -> f64 { (tall * 0.6).max(1.0) }
+
+// ---- grids ----
+
+/// Items that take a whole row of a grid.
+fn spans(kind: str) -> bool { kind == "heading" || kind == "divider" }
+
+@derive(Copy)
+struct Cell {
+    col: u64
+    row: u64
+}
+
+fn cells(items: Vec<bfazai.plugin.Item>, cols: u64) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    let col: u64 = 0
+    let row: u64 = 0
+    for it in items {
+        if spans(it.kind) {
+            if col > 0 { row += 1 }
+            out.push(Cell { col: 0, row })
+            col = 0
+            row += 1
+            continue
+        }
+        out.push(Cell { col, row })
+        col += 1
+        if col == cols {
+            col = 0
+            row += 1
+        }
+    }
+    out
+}
+
+/// How many cards fit side by side, never more than any row could need, and how wide each is.
+fn columns(width: f64, items: Vec<bfazai.plugin.Item>, card_min: f64) -> (u64, f64) {
+    let most: u64 = 1
+    let run: u64 = 0
+    for it in items {
+        run = if spans(it.kind) { 0 } else { run + 1 }
+        most = std.num.max(most, run)
+    }
+    let fit: u64 = ((width + GRID_GAP) / (card_min + GRID_GAP)).max(1.0).to_u64()
+    let cols: u64 = std.num.min(fit, most)
+    (cols, CARD_MAX.min(((width - (cols - 1).to_f64() * GRID_GAP) / cols.to_f64()).floor()))
+}
+
+// ---- words ----
+
+/// How large words are: by the place, and smaller inside a card or beside something else.
+@derive(Copy)
+struct Voice {
+    full: bool = false
+    inner: bool = false
+    cell: bool = false
+}
+
+fn styled(size: f64, face: u64) -> bfazai.theme.Style {
+    let line: f64 = if size >= 22.0 { size * 1.25 } else if size >= 18.0 && face == bfazai.theme.BOLD { size * 4.0 / 3.0 } else { size * 1.5 }
+    bfazai.theme.Style { size, line: line.round(), face }
+}
+
+fn Voice.pick(v: Voice, small: f64, full: f64, inner: f64, cell: f64) -> f64 {
+    if v.cell && !(v.full && v.inner) { cell } else if v.full && v.inner { inner } else if v.full { full } else { small }
+}
+
+fn Voice.title(v: Voice) -> bfazai.theme.Style { styled(if v.cell { 14.0 } else { v.pick(14.0, 18.0, 16.0, 14.0) }, bfazai.theme.BOLD) }
+fn Voice.heading(v: Voice) -> bfazai.theme.Style { styled(v.pick(18.0, 32.0, 22.0, 18.0), bfazai.theme.BOLD) }
+fn Voice.text(v: Voice) -> bfazai.theme.Style { styled(if v.cell { 14.0 } else { v.pick(14.0, 20.0, 16.0, 14.0) }, bfazai.theme.REGULAR) }
+fn Voice.figure(v: Voice) -> bfazai.theme.Style { styled(v.pick(32.0, 72.0, 44.0, 40.0), bfazai.theme.BOLD) }
+fn Voice.code(v: Voice) -> bfazai.theme.Style { styled(if v.full && !v.cell { 15.0 } else { 12.0 }, bfazai.theme.MONO) }
+fn Voice.caption(v: Voice) -> bfazai.theme.Style { styled(if v.cell { 12.0 } else { v.pick(13.0, 15.0, 15.0, 12.0) }, bfazai.theme.REGULAR) }
+fn Voice.quiet(v: Voice) -> bfazai.theme.Style { styled(if v.full { 15.0 } else { 13.0 }, bfazai.theme.REGULAR) }
+fn Voice.name(v: Voice) -> bfazai.theme.Style { styled(if v.full { 15.0 } else { 14.0 }, bfazai.theme.MEDIUM) }
+fn Voice.button(v: Voice) -> bfazai.theme.Style { styled(if v.full { 16.0 } else { 14.0 }, bfazai.theme.MEDIUM) }
+fn card_title() -> bfazai.theme.Style { styled(13.0, bfazai.theme.MEDIUM) }
+
+/// The lines of `s` no wider than `w`, at most `most` of them (0 for any number), the last one cut
+/// when there is more. Code keeps its spaces.
+fn lines_of(t: bfazai.paint.Type, s: str, f: bfazai.theme.Style, w: f64, most: u64) -> Vec<str> {
+    if s == "" || w <= 0.0 { return [] }
+    let all: Vec<str> = if f.face == bfazai.theme.MONO { code_lines(t, s, f, w) } else { t.wrap(s, f, w) }
+    if most == 0 || all.len() <= most { return all }
+    let out: Vec<str> = all.slice(0, most)
+    // Longer than fits, so that it is cut.
+    out[most - 1] = t.fit("${all[most - 1]} ${all[most]}", f, w)
+    if !out[most - 1].ends_with("…") { out[most - 1].push("…") }
+    out
+}
+
+fn code_lines(t: bfazai.paint.Type, s: str, f: bfazai.theme.Style, w: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    let one: f64 = t.width("0", f)
+    let most: f64 = (w / one.max(1.0)).max(1.0)
+    for l in s.replace("\t", "    ").split("\n") {
+        if l.len().to_f64() <= most {
+            out.push(l.clone())
+            continue
+        }
+        let line: str = ""
+        let long: f64 = 0.0
+        for c in l.chars() {
+            let cw: f64 = if c < 0x80 { one } else { t.width(std.text.from_scalar(c), f) }
+            if long + cw > w && line != "" {
+                out.push(line.clone())
+                line = ""
+                long = 0.0
+            }
+            std.text.push_char(mut line, c)
+            long += cw
+        }
+        out.push(line)
+    }
+    out
+}
+
+/// The width of `s` on lines of its own.
+fn natural(t: bfazai.paint.Type, s: str, f: bfazai.theme.Style) -> f64 {
+    let w: f64 = 0.0
+    // Whatever it is, no part of a row is as wide as a line this long.
+    for l in s.split("\n") { w = w.max(if l.len() > 4000 { 1.0e6 } else { t.width(l.replace("\t", "    "), f) }) }
+    w.ceil()
+}
+
+// ---- colors ----
+
+/// The colors of a view.
+struct Shades {
+    base: u32
+    card: u32
+    hover: u32
+    line: u32
+    edge: u32
+    text: u32
+    muted: u32
+    accent: u32
+    accent_text: u32
+    main: u32
+    main_hover: u32
+    main_text: u32
+    ok: u32
+    warn: u32
+}
+
+fn shades(mode: str, light: bool) -> Shades {
+    let t: bfazai.theme.Theme = if light { bfazai.theme.light() } else { bfazai.theme.dark() }
+    Shades {
+        base: match mode { "fullscreen" => t.ground, "panel" => bfazai.theme.PLATE, _ => t.panel },
+        card: t.card, hover: if light { t.button_hover } else { 0x262626 }, line: t.line, edge: t.button_line, text: t.text, muted: t.muted, accent: t.focus, accent_text: t.accent,
+        main: t.text, main_hover: if light { 0x333333 } else { bfazai.theme.HUD_MAIN_HOVER }, main_text: if light { 0xffffff } else { bfazai.theme.HUD_MAIN_TEXT }, ok: t.ok, warn: t.warn,
+    }
+}
+
+fn Shades.tone(c: Shades, tone: str) -> u32 { match tone { "accent" => c.accent_text, "ok" => c.ok, "warn" => c.warn, _ => c.text } }
+
+/// `a` with the share `part` of `b` in it.
+fn mixed(a: u32, b: u32, part: f64) -> u32 {
+    let out: u32 = 0
+    for s in [16u32, 8, 0] {
+        let x: f64 = (a >> s & 255).to_f64()
+        let y: f64 = (b >> s & 255).to_f64()
+        out = out | (x + (y - x) * part + 0.5).to_u32() << s
+    }
+    out
+}

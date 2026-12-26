@@ -1,0 +1,563 @@
+/// Lays a view's items out as marks to draw, places to press and rooms for pictures. Nothing here draws.
+namespace bfazai.stage
+
+enum Ink {
+    /// A fill, an edge or both.
+    Plate { fill: Option<u32>, edge: Option<u32>, thick: f64, hot_fill: u32, hot_edge: u32 }
+    /// One line of text, in the middle of its box's height.
+    Line { text: str, style: bfazai.theme.Style, color: u32, hot: u32 }
+    Icon { path: str, color: u32, hot: u32 }
+    /// Below 0 while the amount isn't known.
+    Meter { value: f64, back: u32, front: u32 }
+    /// The picture of this place.
+    Picture(str)
+}
+
+struct Mark {
+    ink: Ink
+    box: bfazai.Rect
+    radius: f64 = 0.0
+    /// Only the upper corners are round.
+    top: bool = false
+    /// The place it belongs to and changes with under the pointer, plus 1; 0 for none.
+    over: u64 = 0
+}
+
+@derive(Eq)
+enum Act {
+    Pick(u64)
+    Press(str)
+    Previous
+    Next
+    Close
+}
+
+/// A place that takes the pointer. The last one under it is the innermost.
+struct Hit {
+    act: Act
+    box: bfazai.Rect
+    /// Names the place across updates, for the keyboard's focus.
+    path: str = ""
+    /// The place around it, plus 1; 0 for none.
+    up: u64 = 0
+}
+
+/// The room of one picture.
+struct Slot {
+    key: str
+    path: str
+    box: bfazai.Rect
+    /// How tall the picture may get.
+    tall: f64
+    cell: bool = false
+    name: str = ""
+}
+
+struct Sheet {
+    marks: Vec<Mark> = []
+    hits: Vec<Hit> = []
+    slots: Vec<Slot> = []
+    h: f64 = 0.0
+}
+
+/// How much a sheet had at some point.
+@derive(Copy)
+struct Spot {
+    marks: u64
+    hits: u64
+    slots: u64
+}
+
+fn Sheet.spot(s: Sheet) -> Spot { Spot { marks: s.marks.len(), hits: s.hits.len(), slots: s.slots.len() } }
+
+/// Moves what lies between two spots down.
+fn Sheet.lower(mut s: Sheet, from: Spot, to: Spot, by: f64) {
+    for i in from.marks..to.marks { s.marks[i].box.y += by }
+    for i in from.hits..to.hits { s.hits[i].box.y += by }
+    for i in from.slots..to.slots { s.slots[i].box.y += by }
+}
+
+fn Sheet.cut(mut s: Sheet, to: Spot) {
+    s.marks.truncate(to.marks)
+    s.hits.truncate(to.hits)
+    s.slots.truncate(to.slots)
+}
+
+/// What is known of a picture once it was read: its proportions, and how tall it can be at most.
+@derive(Copy, Eq)
+struct Shape {
+    ratio: f64 = 0.0
+    tall: f64 = 0.0
+}
+
+/// Things below each other, with a gap between those that have a height.
+@derive(Copy)
+struct Pile {
+    from: f64
+    gap: f64
+    y: f64
+    any: bool = false
+}
+
+fn pile(from: f64, gap: f64) -> Pile { Pile { from, gap, y: from } }
+fn Pile.at(p: Pile) -> f64 { if p.any { p.y + p.gap } else { p.y } }
+fn Pile.add(mut p: Pile, h: f64) {
+    if h <= 0.0 { return }
+    p.y = p.at() + h
+    p.any = true
+}
+fn Pile.h(p: Pile) -> f64 { p.y - p.from }
+
+struct Setter {
+    c: Shades
+    out: Sheet = Sheet {}
+    shapes: Map<str, Shape>
+    /// Items at the top can't be picked.
+    fixed: bool = false
+}
+
+/// Where and how an item is laid out.
+struct Place {
+    x: f64
+    y: f64
+    w: f64
+    /// Of an image.
+    tall: f64
+    voice: Voice
+    path: str
+    up: u64 = 0
+    /// Beside others: a button fills its part.
+    in_row: bool = false
+    /// On a card already: a second surface needs no fill.
+    flat: bool = false
+}
+
+fn Place.down(p: Place, y: f64) -> Place {
+    let q: Place = p.clone()
+    q.y = y
+    q
+}
+
+fn boxed(x: f64, y: f64, w: f64, h: f64) -> bfazai.Rect { bfazai.Rect { x, y, w, h } }
+
+fn grown(r: bfazai.Rect, by: f64) -> bfazai.Rect { boxed(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by) }
+
+/// What an item that isn't an image says. A heading or button may come as its title.
+fn prose(it: bfazai.plugin.Item) -> str { if (it.kind == "heading" || it.kind == "button") && it.text == "" { it.title.clone() } else { it.text.clone() } }
+
+fn picture_name(it: bfazai.plugin.Item) -> str { if it.title != "" { it.title.clone() } else { std.path.file_name_in(std.path.host_flavor(), it.path) ?? it.path.clone() } }
+
+/// Sets wrapped lines and answers their height.
+fn Setter.lines(mut b: Setter, t: bfazai.paint.Type, s: str, style: bfazai.theme.Style, color: u32, x: f64, y: f64, w: f64, most: u64 = 0, over: u64 = 0, hot: Option<u32> = .None) -> f64 {
+    let h: f64 = 0.0
+    for l in lines_of(t, s, style, w, most) {
+        b.out.marks.push(Mark { ink: .Line { text: l.clone(), style, color, hot: hot ?? color }, box: boxed(x, y + h, w, style.line), over })
+        h += style.line
+    }
+    h
+}
+
+fn Setter.plate(mut b: Setter, box: bfazai.Rect, radius: f64, fill: Option<u32>, edge: Option<u32>) { b.out.marks.push(Mark { ink: .Plate { fill, edge, thick: 1.0, hot_fill: fill ?? 0, hot_edge: edge ?? 0 }, box, radius }) }
+
+/// Lays out an item and answers its height.
+fn Setter.item(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, p: Place) -> f64 {
+    // Lines no longer than one can follow.
+    let words: f64 = if it.kind == "heading" || it.kind == "text" || it.kind == "stat" { p.w.min(COLUMN_MAX) } else { p.w }
+    let title: bfazai.theme.Style = p.voice.title()
+    let caption: bfazai.theme.Style = p.voice.caption()
+    let text: u32 = b.c.text
+    let muted: u32 = b.c.muted
+    let tone: u32 = b.c.tone(it.tone)
+    match it.kind {
+        "divider" => {
+            let line: u32 = b.c.line
+            b.plate(boxed(p.x, p.y + 8.0, p.w, 1.0), 0.0, .Some(line), .None)
+            17.0
+        },
+        "row" => b.row(t, it, p),
+        "column" => b.column(t, it.items, p, 16.0),
+        "card" => b.card(t, it, p),
+        "button" => b.button(t, it, p),
+        "progress" => {
+            let q: Pile = pile(p.y, 8.0)
+            q.add(b.meter(t, it, p))
+            q.add(b.lines(t, it.caption, caption, muted, p.x, q.at(), words))
+            q.h()
+        },
+        "image" => {
+            let q: Pile = pile(p.y, 8.0)
+            q.add(b.image(it, p))
+            q.add(b.lines(t, it.title, title, text, p.x, q.at(), words))
+            q.add(b.lines(t, it.caption, caption, muted, p.x, q.at(), words))
+            q.h()
+        },
+        "heading" => {
+            let q: Pile = pile(p.y + 8.0, 8.0)
+            q.add(b.lines(t, prose(it), p.voice.heading(), tone, p.x, q.at(), words))
+            q.add(b.lines(t, it.caption, caption, muted, p.x, q.at(), words))
+            8.0 + q.h()
+        },
+        "stat" => {
+            let q: Pile = pile(p.y, 0.0)
+            q.add(b.lines(t, it.text, p.voice.figure(), tone, p.x, q.at(), words))
+            q.add(b.lines(t, it.title, p.voice.quiet(), muted, p.x, q.at(), words))
+            q.add(b.lines(t, it.caption, caption, muted, p.x, q.at(), words))
+            q.h()
+        },
+        _ => {
+            let q: Pile = pile(p.y, 8.0)
+            q.add(b.lines(t, it.title, title, text, p.x, q.at(), words))
+            q.add(if it.kind == "code" { b.code(t, it, p.down(q.at())) } else { b.lines(t, it.text, p.voice.text(), tone, p.x, q.at(), words) })
+            q.add(b.lines(t, it.caption, caption, muted, p.x, q.at(), words))
+            q.h()
+        },
+    }
+}
+
+const CODE_X: f64 = 17.0
+const CODE_Y: f64 = 13.0
+
+fn Setter.code(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, p: Place) -> f64 {
+    if it.text == "" { return 0.0 }
+    let tone: u32 = b.c.tone(it.tone)
+    if p.voice.cell { return b.lines(t, it.text, p.voice.code(), tone, p.x, p.y, p.w) }
+    let i: u64 = b.out.marks.len()
+    let (card, line): (u32, u32) = (b.c.card, b.c.line)
+    b.plate(boxed(p.x, p.y, p.w, 0.0), bfazai.theme.CARD_R, .Some(card), .Some(line))
+    let h: f64 = 2.0 * CODE_Y + b.lines(t, it.text, p.voice.code(), tone, p.x + CODE_X, p.y + CODE_Y, (p.w - 2.0 * CODE_X).max(1.0))
+    b.out.marks[i].box.h = h
+    h
+}
+
+/// Lays items below each other.
+fn Setter.column(mut b: Setter, t: bfazai.paint.Type, items: Vec<bfazai.plugin.Item>, p: Place, gap: f64) -> f64 {
+    let q: Pile = pile(p.y, gap)
+    for i in 0..items.len() {
+        let at: Place = p.down(q.at())
+        at.path = "${p.path}.$i"
+        at.in_row = false
+        q.add(b.item(t, items[i], at))
+    }
+    q.h()
+}
+
+fn Setter.row(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, from: Place) -> f64 {
+    if it.items.is_empty() { return 0.0 }
+    let p: Place = from.clone()
+    p.voice.inner = true
+    let parts: Vec<Ask> = []
+    let tall: bool = false
+    for k in it.items {
+        let weight: f64 = weight_of(k)
+        parts.push(Ask { weight, own: if weight > 0.0 { 0.0 } else { wide(t, k, p.voice) } })
+        if k.kind == "image" || holds(k.kind) { tall = true }
+    }
+    let gap: f64 = row_gap(it.items)
+    let .Some(widths) = share(p.w, gap, parts) else {
+        p.tall = folded(p.tall)
+        return b.column(t, it.items, p, 16.0)
+    }
+    let starts: Vec<Spot> = []
+    let heights: Vec<f64> = []
+    let x: f64 = p.x
+    let h: f64 = 0.0
+    for i in 0..it.items.len() {
+        starts.push(b.out.spot())
+        let one: f64 = 0.0
+        if it.items[i].kind != "divider" {
+            let q: Place = p.clone()
+            q.x = x
+            q.w = widths[i]
+            q.in_row = true
+            q.path = "${p.path}.$i"
+            one = b.item(t, it.items[i], q)
+        }
+        heights.push(one)
+        h = h.max(one)
+        x += widths[i] + gap
+    }
+    starts.push(b.out.spot())
+    // What was laid out from the top now finds its place in the height of the tallest.
+    x = p.x
+    for i in 0..it.items.len() {
+        let kind: str = it.items[i].kind.clone()
+        if kind == "divider" {
+            let line: u32 = b.c.line
+            b.plate(boxed(x, p.y, widths[i].max(1.0), h), 0.0, .Some(line), .None)
+        } else if kind == "card" {
+            b.out.marks[starts[i].marks].box.h = h
+            if it.items[i].id != "" { b.out.hits[starts[i].hits].box.h = h }
+        } else if !tall { b.out.lower(starts[i], starts[i + 1], ((h - heights[i]) / 2.0).floor()) }
+        x += widths[i] + gap
+    }
+    h
+}
+
+/// A card inside a view: a column on a raised surface.
+fn Setter.card(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, p: Place) -> f64 {
+    let i: u64 = b.out.marks.len()
+    let (card, line, hover, edge): (u32, u32, u32, u32) = (b.c.card, b.c.line, b.c.hover, b.c.edge)
+    let (text, muted): (u32, u32) = (b.c.text, b.c.muted)
+    let j: u64 = b.out.hits.len()
+    let q: Place = p.clone()
+    let plate: Mark = Mark { ink: .Plate { fill: if p.flat { .None } else { .Some(card) }, edge: .Some(line), thick: 1.0, hot_fill: hover, hot_edge: edge }, box: boxed(p.x, p.y, p.w, 0.0), radius: bfazai.theme.CARD_R }
+    if it.id != "" {
+        b.out.hits.push(Hit { act: .Press(it.id.clone()), box: boxed(p.x, p.y, p.w, 0.0), path: p.path.clone(), up: p.up })
+        q.up = j + 1
+        plate.over = j + 1
+    }
+    b.out.marks.push(plate)
+    q.x = p.x + BOX_INSET
+    q.w = (p.w - 2.0 * BOX_INSET).max(1.0)
+    q.voice.inner = true
+    q.flat = true
+    let s: Pile = pile(p.y + BOX_INSET, 12.0)
+    s.add(b.lines(t, it.title, q.voice.title(), text, q.x, s.at(), q.w))
+    s.add(b.column(t, it.items, q.down(s.at()), 12.0))
+    s.add(b.lines(t, it.caption, q.voice.caption(), muted, q.x, s.at(), q.w))
+    let h: f64 = 2.0 * BOX_INSET + s.h()
+    b.out.marks[i].box.h = h
+    if it.id != "" { b.out.hits[j].box.h = h }
+    h
+}
+
+/// A button's height and the room beside its words.
+fn button_room(v: Voice) -> (f64, f64) { if v.full { (44.0, 19.0) } else { (36.0, 15.0) } }
+
+fn Setter.button(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, p: Place) -> f64 {
+    let (h, side): (f64, f64) = button_room(p.voice)
+    let f: bfazai.theme.Style = p.voice.button()
+    let text: str = one_line(prose(it))
+    let w: f64 = if !p.in_row && p.w > 2.0 * PART_MIN + 48.0 { p.w.min(t.width(text, f).ceil() + 2.0 * side) } else { p.w }
+    let at: bfazai.Rect = boxed(p.x, p.y, w, h)
+    let main: bool = it.tone == "accent"
+    let fill: u32 = if main { b.c.main } else { b.c.card }
+    let edge: u32 = if main { b.c.main } else { b.c.edge }
+    let hot: u32 = if main { b.c.main_hover } else { b.c.hover }
+    let color: u32 = if main { b.c.main_text } else { b.c.tone(it.tone) }
+    let over: u64 = 0
+    if it.id == "" {
+        // Nothing to send: it can't be pressed.
+        fill = mixed(b.c.base, fill, 0.4)
+        edge = mixed(b.c.base, edge, 0.4)
+        color = mixed(fill, color, 0.4)
+    } else {
+        b.out.hits.push(Hit { act: .Press(it.id.clone()), box: at, path: p.path.clone(), up: p.up })
+        over = b.out.hits.len()
+    }
+    b.out.marks.push(Mark { ink: .Plate { fill: .Some(fill), edge: .Some(edge), thick: 1.0, hot_fill: hot, hot_edge: edge }, box: at, radius: bfazai.theme.BUTTON_R, over })
+    let s: str = t.fit(text, f, (w - 2.0 * side).max(1.0))
+    let tw: f64 = t.width(s, f).ceil()
+    b.out.marks.push(Mark { ink: .Line { text: s, style: f, color, hot: color }, box: boxed((p.x + (w - tw) / 2.0).floor(), p.y + (h - f.line) / 2.0, tw, f.line), over })
+    h
+}
+
+const METER: f64 = 6.0
+
+fn Setter.meter(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, p: Place) -> f64 {
+    let h: f64 = 0.0
+    let (text, muted, line, accent): (u32, u32, u32, u32) = (b.c.text, b.c.muted, b.c.line, b.c.accent)
+    if it.title != "" {
+        let f: bfazai.theme.Style = p.voice.text()
+        let q: bfazai.theme.Style = p.voice.quiet()
+        let room: f64 = p.w
+        if it.value >= 0.0 {
+            let amount: str = "${(it.value * 100.0 + 0.5).to_u64()}%"
+            let w: f64 = t.width(amount, q).ceil()
+            let _ = b.lines(t, amount, q, muted, p.x + p.w - w, p.y + (f.line - q.line) / 2.0, w + 1.0, 1)
+            room -= w + 8.0
+        }
+        h = b.lines(t, it.title, f, text, p.x, p.y, room.max(1.0), 1) + 8.0
+    }
+    b.out.marks.push(Mark { ink: .Meter { value: it.value, back: line, front: accent }, box: boxed(p.x, p.y + h, p.w, METER), radius: METER / 2.0 })
+    h + METER
+}
+
+/// Gives a picture the height its proportions need. Until they are known it holds the room of a common one.
+fn Setter.image(mut b: Setter, it: bfazai.plugin.Item, p: Place) -> f64 {
+    let s: Shape = b.shapes.lookup(it.path) ?? Shape {}
+    let h: f64 = if s.ratio > 0.0 { (p.w / s.ratio).round() } else { p.w * 0.625 }
+    h = h.min(p.tall)
+    if s.tall > 0.0 { h = h.min(s.tall) }
+    h = h.max(1.0)
+    b.picture(it, p.path, boxed(p.x, p.y, p.w, h), p.tall, false)
+    h
+}
+
+fn Setter.picture(mut b: Setter, it: bfazai.plugin.Item, key: str, box: bfazai.Rect, tall: f64, cell: bool) {
+    b.out.slots.push(Slot { key: key.clone(), path: it.path.clone(), box, tall, cell, name: picture_name(it) })
+    b.out.marks.push(Mark { ink: .Picture(key.clone()), box, radius: if cell { bfazai.theme.CARD_R - 1.0 } else { 0.0 }, top: cell })
+}
+
+/// The width an item takes in a row when it asks for no share.
+fn wide(t: bfazai.paint.Type, it: bfazai.plugin.Item, voice: Voice) -> f64 {
+    let v: Voice = voice
+    let n: f64 = 0.0
+    match it.kind {
+        "row" => {
+            v.inner = true
+            for k in it.items { n += wide(t, k, v) }
+            return n + (it.items.len().to_f64() - 1.0).max(0.0) * row_gap(it.items)
+        },
+        "column" | "card" => {
+            if it.kind == "card" { v.inner = true }
+            for k in it.items { n = n.max(wide(t, k, v)) }
+            if it.kind == "column" { return n }
+            return n.max(natural(t, it.title, v.title())).max(natural(t, it.caption, v.caption())) + 2.0 * BOX_INSET
+        },
+        "divider" => return 1.0,
+        "button" => return t.width(one_line(prose(it)), v.button()).ceil() + 2.0 * button_room(v).1,
+        "heading" => n = natural(t, prose(it), v.heading()),
+        "stat" => n = natural(t, it.text, v.figure()).max(natural(t, it.title, v.quiet())),
+        "code" => n = (natural(t, it.text, v.code()) + 2.0 * CODE_X).max(natural(t, it.title, v.title())),
+        _ => n = natural(t, it.text, v.text()).max(natural(t, it.title, v.title())),
+    }
+    n.max(1.0).max(natural(t, it.caption, v.caption()))
+}
+
+/// Where the items of a list are, to scroll to them, and how many columns it has.
+struct Listed {
+    spans: Vec<(f64, f64)> = []
+    cols: u64 = 1
+}
+
+/// Puts the place of an item at the top under what is laid out next; `top_done` gives it its box.
+fn Setter.top(mut b: Setter, i: u64) -> u64 {
+    if b.fixed { return 0 }
+    b.out.hits.push(Hit { act: .Pick(i + 1), box: boxed(0.0, 0.0, 0.0, 0.0) })
+    b.out.hits.len()
+}
+
+fn Setter.top_done(mut b: Setter, up: u64, box: bfazai.Rect) { if up > 0 { b.out.hits[up - 1].box = box } }
+
+/// Lays the items at the top out in one column.
+fn Setter.stack(mut b: Setter, t: bfazai.paint.Type, items: Vec<bfazai.plugin.Item>, width: f64, pad: f64, full: bool) -> Listed {
+    let room: f64 = (width - 2.0 * pad).max(1.0)
+    let w: f64 = room.min(if items.any({ i => has_row(i) }) { WIDE_MAX } else { COLUMN_MAX })
+    let x: f64 = ((width - w) / 2.0).floor()
+    let y: f64 = 4.0
+    let out: Listed = Listed {}
+    for i in 0..items.len() {
+        if i > 0 { y += 16.0 }
+        let up: u64 = b.top(i)
+        let h: f64 = b.item(t, items[i], Place { x, y, w, tall: w * COLUMN_TALL, voice: Voice { full }, path: "$i", up })
+        b.top_done(up, boxed(x, y, w, h))
+        out.spans.push((y, y + h))
+        y += h
+    }
+    b.out.h = y + 24.0
+    out
+}
+
+/// Lays the items at the top out as a grid of cards, the one with the number `marked` with a ring.
+fn Setter.grid(mut b: Setter, t: bfazai.paint.Type, items: Vec<bfazai.plugin.Item>, width: f64, pad: f64, card_min: f64, marked: u64, full: bool) -> Listed {
+    let (cols, card): (u64, f64) = columns((width - 2.0 * pad).max(1.0), items, card_min)
+    let used: f64 = cols.to_f64() * card + (cols - 1).to_f64() * GRID_GAP
+    let x0: f64 = ((width - used) / 2.0).floor()
+    let at: Vec<Cell> = cells(items, cols)
+    let out: Listed = Listed { cols }
+    // Room for the ring of a marked card.
+    let y: f64 = 4.0
+    let i: u64 = 0
+    while i < items.len() {
+        let end: u64 = i + 1
+        while end < items.len() && at[end].row == at[i].row { end += 1 }
+        if i > 0 { y += GRID_GAP }
+        // Every cell of a row gets the height of the tallest, which only the second pass knows.
+        let row: f64 = 0.0
+        for pass in 0..2 {
+            let from: Spot = b.out.spot()
+            let tallest: f64 = 0.0
+            let uneven: bool = false
+            for j in i..end {
+                let x: f64 = x0 + at[j].col.to_f64() * (card + GRID_GAP)
+                let up: u64 = b.top(j)
+                let whole: bool = spans(items[j].kind)
+                let h: f64 = if whole { b.item(t, items[j], Place { x, y, w: used, tall: used, voice: Voice { full }, path: "$j", up }) } else { b.cell(t, items[j], j, boxed(x, y, card, row), full, up, j + 1 == marked) }
+                b.top_done(up, boxed(x, y, if whole { used } else { card }, h))
+                if j > i && h != tallest { uneven = true }
+                tallest = tallest.max(h)
+            }
+            row = tallest
+            if pass == 1 || !uneven { break }
+            b.out.cut(from)
+        }
+        for _ in i..end { out.spans.push((y, y + row)) }
+        y += row
+        i = end
+    }
+    b.out.h = y + 24.0
+    out
+}
+
+/// A card of a grid: a picture area over a line with the title and the item's number, which is what the
+/// user can say to pick it. `at.h` is the least height.
+fn Setter.cell(mut b: Setter, t: bfazai.paint.Type, it: bfazai.plugin.Item, i: u64, at: bfazai.Rect, full: bool, around_it: u64, marked: bool) -> f64 {
+    let voice: Voice = Voice { full, cell: true }
+    let (text, muted, line, accent, base): (u32, u32, u32, u32, u32) = (b.c.text, b.c.muted, b.c.line, b.c.accent, b.c.base)
+    let (card, hover, edge): (u32, u32, u32) = (b.c.card, b.c.hover, b.c.edge)
+    let tone: u32 = b.c.tone(it.tone)
+    let plate: u64 = b.out.marks.len()
+    let pressed: bool = it.kind == "card" && it.id != ""
+    let up: u64 = around_it
+    if pressed {
+        b.out.hits.push(Hit { act: .Press(it.id.clone()), box: at, path: "$i", up })
+        up = b.out.hits.len()
+    }
+    b.out.marks.push(Mark { ink: .Plate { fill: .Some(card), edge: .Some(if marked { accent } else { line }), thick: 1.0, hot_fill: hover, hot_edge: if marked { accent } else if pressed { edge } else { line } }, box: at, radius: bfazai.theme.CARD_R, over: up })
+
+    // The words under the picture area decide how much of a stretched card is left for it.
+    let title: str = if it.kind == "progress" { "" } else { it.title.clone() }
+    let caption: str = if it.kind == "progress" { "" } else { it.caption.clone() }
+    let f: bfazai.theme.Style = card_title()
+    let small: bfazai.theme.Style = voice.caption()
+    let inner: f64 = (at.w - 24.0).max(1.0)
+    let cap_h: f64 = lines_of(t, caption, small, inner, 2).len().to_f64() * small.line
+    let words: f64 = 20.0 + f.line + if cap_h > 0.0 { 2.0 + cap_h } else { 0.0 }
+
+    let thumb: f64 = (at.w * 0.625).floor()
+    let area: f64 = thumb.max(at.h - words)
+    let x: f64 = at.x + 16.0
+    let w: f64 = (at.w - 32.0).max(1.0)
+    match it.kind {
+        "image" => {
+            let room: bfazai.Rect = boxed(at.x + 1.0, at.y + 1.0, at.w - 2.0, area - 1.0)
+            b.out.marks.push(Mark { ink: .Plate { fill: .Some(base), edge: .None, thick: 0.0, hot_fill: base, hot_edge: 0 }, box: room, radius: bfazai.theme.CARD_R - 1.0, top: true })
+            b.picture(it, "$i", room, thumb, true)
+        },
+        "row" | "column" | "card" | "button" | "progress" => {
+            let from: Spot = b.out.spot()
+            let p: Place = Place { x: at.x + BOX_INSET, y: at.y + 16.0, w: (at.w - 2.0 * BOX_INSET).max(1.0), tall: thumb, voice, path: "$i", up, flat: true }
+            let h: f64 = 0.0
+            if it.kind == "row" { h = b.row(t, it, p) } else if holds(it.kind) { h = b.column(t, it.items, p, 12.0) } else {
+                p.path = "$i.0"
+                h = b.item(t, it, p)
+                let to: Spot = b.out.spot()
+                b.out.lower(from, to, ((area - 24.0 - h) / 2.0).max(0.0).floor())
+            }
+            area = area.max(24.0 + h)
+        },
+        "stat" => {
+            let big: bfazai.theme.Style = voice.figure()
+            let _ = b.lines(t, t.fit(it.text, big, w), big, tone, x, at.y + area - big.line, w, 1)
+        },
+        _ => {
+            let s: bfazai.theme.Style = if it.kind == "code" { voice.code() } else { voice.text() }
+            let _ = b.lines(t, it.text, s, tone, x, at.y + 16.0, w, ((area - 16.0) / s.line).max(1.0).to_u64())
+        },
+    }
+
+    let y: f64 = at.y + area + 8.0
+    let number: str = "${i + 1}"
+    let nw: f64 = t.width(number, small).ceil()
+    let _ = b.lines(t, number, small, muted, at.x + at.w - 12.0 - nw, y + (f.line - small.line) / 2.0, nw + 1.0, 1, up, .Some(text))
+    let _ = b.lines(t, title, f, text, at.x + 12.0, y, (inner - nw - 8.0).max(1.0), 1)
+    let _ = b.lines(t, caption, small, muted, at.x + 12.0, y + f.line + 2.0, inner, 2, up, .Some(text))
+
+    let whole: bfazai.Rect = boxed(at.x, at.y, at.w, area + words)
+    b.out.marks[plate].box = whole
+    if pressed { b.out.hits[up - 1].box = whole }
+    // A ring outside the card, so the picture keeps its size.
+    if marked { b.out.marks.push(Mark { ink: .Plate { fill: .None, edge: .Some(accent), thick: 3.0, hot_fill: 0, hot_edge: accent }, box: grown(whole, 3.0), radius: bfazai.theme.CARD_R + 3.0 }) }
+    whole.h
+}

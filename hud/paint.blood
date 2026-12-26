@@ -82,6 +82,15 @@ pub fn Canvas.clip(mut c: Canvas, r: bfazai.Rect) { c.view = c.pixels(r).meet(c.
 
 pub fn Canvas.unclip(mut c: Canvas) { c.view = c.bounds }
 
+/// Cuts what follows to a box as well, and answers what was cut to before, for `uncut`.
+pub fn Canvas.cut_to(mut c: Canvas, r: bfazai.Rect) -> Area {
+    let before: Area = c.view
+    c.view = c.pixels(r).meet(before)
+    before
+}
+
+pub fn Canvas.uncut(mut c: Canvas, before: Area) { c.view = before }
+
 /// Whether any of a box would show.
 pub fn Canvas.shows(c: Canvas, r: bfazai.Rect) -> bool { !c.pixels(r).meet(c.view).is_empty() }
 
@@ -311,6 +320,36 @@ fn Canvas.stamp(mut c: Canvas, d: bfazai.font.Glyph, left: i64, top: i64, color:
             let x: i64 = left + col.to_i64()
             if m == 0 || x < v.x0.to_i64() || x >= v.x1.to_i64() { continue }
             c.lay((y.to_u64() * c.w + x.to_u64()) * 4, color, (m * color.a.to_u32() + 127) / 255)
+        }
+    }
+}
+
+/// Puts a picture in the middle of a box, smaller when it is larger than that. `px` is blue, green, red
+/// and 255 for each pixel. What lies outside `round`, a box with round corners, is left out.
+pub fn Canvas.picture(mut c: Canvas, px: Vec<u8>, w: u64, h: u64, r: bfazai.Rect, round: Option<(bfazai.Rect, f64)> = .None) {
+    if w == 0 || h == 0 || px.len() < w * h * 4 { return }
+    let s: f64 = c.scale
+    let k: f64 = (r.w * s / w.to_f64()).min(r.h * s / h.to_f64()).min(1.0)
+    // A pixel more or less is no reason to stretch.
+    let same: bool = k > 1.0 - 1.5 / std.num.max(w, h).to_f64()
+    let dw: u64 = if same { w } else { std.num.max((w.to_f64() * k).round().to_u64(), 1) }
+    let dh: u64 = if same { h } else { std.num.max((h.to_f64() * k).round().to_u64(), 1) }
+    let left: i64 = ((r.x + r.w / 2.0) * s - dw.to_f64() / 2.0).round().to_i64()
+    let top: i64 = ((r.y + r.h / 2.0) * s - dh.to_f64() / 2.0).round().to_i64()
+    let a: Area = c.pixels(r).meet(c.view)
+    for y in a.y0..a.y1 {
+        let row: i64 = y.to_i64() - top
+        if row < 0 || row >= dh.to_i64() { continue }
+        let from: u64 = (if same { row.to_u64() } else { row.to_u64() * h / dh }) * w
+        let curved: bool = round is .Some(q) && (y.to_f64() < (q.0.y + q.1) * s + 1.0 || y.to_f64() + 1.0 > (q.0.y + q.0.h - q.1) * s - 1.0)
+        for x in a.x0..a.x1 {
+            let col: i64 = x.to_i64() - left
+            if col < 0 || col >= dw.to_i64() { continue }
+            let i: u64 = (from + if same { col.to_u64() } else { col.to_u64() * w / dw }) * 4
+            if curved && round is .Some(q) {
+                let cover: f64 = std.f64.clamp(inside(q.0, q.1, (x.to_f64() + 0.5) / s, (y.to_f64() + 0.5) / s) * s + 0.5, 0.0, 1.0)
+                c.blend(x, y, Color { r: px[i + 2], g: px[i + 1], b: px[i] }, cover)
+            } else { std.bytes.store_u32_le(mut c.px.items, (y * c.w + x) * 4, std.bytes.load_u32_le(px, i)) }
         }
     }
 }

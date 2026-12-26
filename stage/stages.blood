@@ -1,0 +1,236 @@
+/// The open views as the daemon sees them, each in a process of its own. A plugin has one at most.
+namespace bfazai.stage
+
+/// How long a view may take to go away for a screenshot. One that takes longer is ended: it must not be
+/// in the picture, nor take a click meant for what is under it.
+const PATIENCE: u64 = 1_000 * bfazai.MS
+const LAST_WORDS: u64 = 1_000 * bfazai.MS
+const HEARD_MOST: u64 = 1048576
+const BETWEEN: f64 = 12.0
+
+struct Show {
+    /// The plugin's, never reused.
+    key: u64
+    id: str
+    mode: str
+    child: bfazai.sys.Child
+    link: bfazai.sys.Lines
+    h: f64 = 0.0
+    at: f64 = PANEL_GAP
+    waits: bool = false
+    dead: bool = false
+}
+
+/// What came of a view.
+pub enum Happened {
+    /// The fields of an event.
+    Did { key: u64, id: str, fields: std.json.Value }
+    /// The user closed it, or it broke.
+    Closed { key: u64, id: str, broke: bool }
+    /// It covers the capsule now.
+    Mapped
+}
+
+pub struct Stages {
+    /// The program to run, "" where there is no screen.
+    pub exe: str = ""
+    all: Vec<Show> = []
+    leaving: Vec<(bfazai.sys.Child, u64)> = []
+    low: bool = false
+    still: bool = false
+    away: bool = false
+    hidden: bool = false
+    news: Vec<Happened> = []
+}
+
+fn Show.tell(mut s: Show, line: str) needs { bfazai.sys.Sys } {
+    if s.dead { return }
+    s.link.put(line)
+    if !s.link.flush(s.child.stdin) || s.link.unsent() > 2 * LINE_MOST { s.dead = true }
+}
+
+/// The names of the open views, by the plugin's key.
+pub fn Stages.open(s: Stages) -> Vec<(u64, str)> { s.all.map { x => (x.key, x.id.clone()) } }
+
+/// Shows a view, in the place of the plugin's one before. `json` is the view.
+pub fn Stages.show(mut s: Stages, key: u64, json: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let v: bfazai.plugin.View = tidied(bfazai.plugin.view_from(json))
+    let line: str = "{\"op\":\"show\",\"view\":${json.encode()}}"
+    let old: Option<u64> = s.all.find_index { x => x.key == key }
+    if old is .Some(i) && s.all[i].mode == v.mode && !s.all[i].dead {
+        s.all[i].id = v.id.clone()
+        s.all[i].tell(line)
+        return
+    }
+    if s.exe == "" { fail bfazai.Fail { msg: "there is no screen to show it on" } }
+    let env: Vec<str> = []
+    for kv in std.sys.Env.vars() { env.push("${kv.0}=${kv.1}") }
+    let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["bfazai", ROOM.clone()], program: s.exe.clone(), env, cwd: "/", stdin: true }) catch { e => fail bfazai.Fail { msg: "can't open a view: ${e.text()}" } }
+    let n: Show = Show { key, id: v.id.clone(), mode: v.mode.clone(), child, link: bfazai.sys.lines(HEARD_MOST) }
+    n.tell("{\"op\":\"edge\",\"low\":${s.low},\"still\":${s.still}}")
+    n.tell("{\"op\":\"away\",\"on\":${s.away}}")
+    if s.hidden { n.tell("{\"op\":\"hide\"}") }
+    n.tell(line)
+    s.all.push(n)
+    if old is .Some(i) { s.end(i) }
+}
+
+/// Takes the view with this place in the list away.
+fn Stages.end(mut s: Stages, i: u64) needs { bfazai.sys.Sys, std.sys.Clock } {
+    let x: Show = s.all.remove(i) ?? return
+    x.child.close_pipes()
+    s.leaving.push((x.child, std.sys.Clock.now() + LAST_WORDS))
+    s.arrange()
+}
+
+/// Closes a plugin's view without an event.
+pub fn Stages.close_of(mut s: Stages, key: u64) needs { bfazai.sys.Sys, std.sys.Clock } { if s.all.find_index({ x => x.key == key }) is .Some(i) { s.end(i) } }
+
+/// Puts the panels below each other, the oldest at the edge.
+fn Stages.arrange(mut s: Stages) needs { bfazai.sys.Sys } {
+    let at: f64 = PANEL_GAP
+    for x in mut s.all {
+        if x.mode != "panel" { continue }
+        if x.at != at {
+            x.at = at
+            x.tell("{\"op\":\"at\",\"y\":$at}")
+        }
+        at += x.h + BETWEEN
+    }
+}
+
+/// Which edge the capsule is at, and whether things may move.
+pub fn Stages.set_edge(mut s: Stages, low: bool, still: bool) needs { bfazai.sys.Sys } {
+    if s.low == low && s.still == still { return }
+    s.low = low
+    s.still = still
+    for x in mut s.all { x.tell("{\"op\":\"edge\",\"low\":$low,\"still\":$still}") }
+}
+
+/// Whether the keyboard belongs to the capsule or the agent now.
+pub fn Stages.set_away(mut s: Stages, away: bool) needs { bfazai.sys.Sys } {
+    if s.away == away { return }
+    s.away = away
+    for x in mut s.all { x.tell("{\"op\":\"away\",\"on\":$away}") }
+}
+
+/// Takes all of them off the screen and waits until they are.
+pub fn Stages.hide(mut s: Stages) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if s.hidden { return }
+    s.hidden = true
+    s.order("{\"op\":\"hide\"}")
+}
+
+pub fn Stages.back(mut s: Stages) needs { bfazai.sys.Sys } {
+    if !s.hidden { return }
+    s.hidden = false
+    for x in mut s.all { x.tell("{\"op\":\"back\"}") }
+}
+
+/// Lets clicks through to what is under them, or no longer.
+pub fn Stages.pass_through(mut s: Stages, on: bool) needs { bfazai.sys.Sys, std.sys.Clock } { s.order("{\"op\":\"through\",\"on\":$on}") }
+
+/// Tells all of them something and waits until each did it.
+fn Stages.order(mut s: Stages, line: str) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if s.all.is_empty() { return }
+    for x in mut s.all {
+        x.waits = true
+        x.tell(line)
+    }
+    let end: u64 = std.sys.Clock.now() + PATIENCE
+    loop {
+        s.hear()
+        let now: u64 = std.sys.Clock.now()
+        if !s.all.any({ x => x.waits && !x.dead }) { break }
+        if now >= end {
+            for x in mut s.all { if x.waits { x.dead = true } }
+            break
+        }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        s.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, ((end - now) / bfazai.MS + 1).to_i32())
+    }
+    let killed: bool = false
+    for x in s.all { if x.dead && x.waits {
+        let _ = x.child.kill_group()
+        killed = true
+    } }
+    // The compositor takes what a dead one showed away by itself, a moment later.
+    if killed { bfazai.sys.nap(60) }
+}
+
+pub fn Stages.watch(s: Stages, mut fds: Vec<bfazai.sys.PollFd>) {
+    for x in s.all {
+        for fd in [x.child.stdout, x.child.stderr] { if fd >= 0 { fds.push(bfazai.sys.PollFd { fd, events: bfazai.sys.POLLIN, revents: 0 }) } }
+        if x.link.pending() { fds.push(bfazai.sys.PollFd { fd: x.child.stdin, events: bfazai.sys.POLLOUT, revents: 0 }) }
+    }
+}
+
+/// When something has to be done without input, 0 for never.
+pub fn Stages.due(s: Stages) -> u64 {
+    if !s.news.is_empty() || s.all.any({ x => x.dead }) { return 1 }
+    let at: u64 = 0
+    for l in s.leaving { if at == 0 || l.1 < at { at = l.1 } }
+    at
+}
+
+/// Reads what they say.
+fn Stages.hear(mut s: Stages) needs { bfazai.sys.Sys } {
+    let sized: bool = false
+    for i in 0..s.all.len() {
+        if s.all[i].dead { continue }
+        if s.all[i].link.pending() && !s.all[i].link.flush(s.all[i].child.stdin) { s.all[i].dead = true }
+        if s.all[i].child.stderr >= 0 {
+            // Read, so that it never fills up.
+            let junk: std.bytes.Bytes = std.bytes.Bytes.new()
+            if bfazai.sys.read_some(s.all[i].child.stderr, mut junk, 4096) is .Closed {
+                bfazai.sys.close(s.all[i].child.stderr)
+                s.all[i].child.stderr = -1
+            }
+        }
+        s.all[i].link.fill(s.all[i].child.stdout)
+        while s.all[i].link.next() is .Some(line) {
+            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { _ => continue }
+            match bfazai.plugin.text_of(v, "op") {
+                "done" => s.all[i].waits = false,
+                "mapped" => s.news.push(.Mapped),
+                "size" => {
+                    if v.get_view("h") is .Some(h) { s.all[i].h = h.as_f64() ?? 0.0 }
+                    sized = true
+                },
+                "event" => if v.get_view("fields") is .Some(f) { s.news.push(.Did { key: s.all[i].key, id: s.all[i].id.clone(), fields: f.to_owned() }) },
+                _ => {},
+            }
+        }
+        if s.all[i].link.ended || s.all[i].link.too_long { s.all[i].dead = true }
+    }
+    if sized { s.arrange() }
+}
+
+/// Moves them along and answers what happened.
+pub fn Stages.pump(mut s: Stages, now: u64) -> Vec<Happened> needs { bfazai.sys.Sys, std.sys.Clock } {
+    s.leaving.retain { l =>
+        if l.0.try_wait() != .Running { false } else if now >= l.1 { !l.0.kill_group() } else { true }
+    }
+    s.hear()
+    let out: Vec<Happened> = []
+    for n in std.mem.take(mut s.news) {
+        if n is .Did { key, id, fields } && bfazai.plugin.text_of(fields, "kind") == "closed" {
+            let mine: Option<u64> = s.all.find_index { x => x.key == key }
+            if mine is .Some(i) {
+                s.end(i)
+                out.push(.Closed { key, id: id.clone(), broke: false })
+            }
+        } else { out.push(n.clone()) }
+    }
+    loop {
+        let .Some(i) = s.all.find_index({ x => x.dead }) else { break }
+        out.push(.Closed { key: s.all[i].key, id: s.all[i].id.clone(), broke: true })
+        s.end(i)
+    }
+    out
+}
+
+pub fn Stages.close(mut s: Stages) needs { bfazai.sys.Sys, std.sys.Clock } { while !s.all.is_empty() { s.end(0) } }
+
+pub fn Stages.idle(s: Stages) -> bool { s.leaving.is_empty() }

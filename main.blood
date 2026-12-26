@@ -58,6 +58,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
         "plugin" => bfazai.plugin.command(rest)?,
+        "view-room" => bfazai.stage.serve()?,
         "plugin-room" => bfazai.plugin.serve(""),
         "bfazai-keeper" => bfazai.keeper.keep(rest),
         "voice" => bfazai.speech.command(rest)?,

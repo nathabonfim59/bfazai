@@ -490,5 +490,45 @@ fn Brain.answer_plugins(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.
 
 const OUTSIDE_EVERY: u64 = 5_000 * bfazai.MS
 
-/// What a plugin shows. Until something draws it, it is told so.
-fn Brain.screen(mut b: Brain, w: bfazai.plugin.Want) needs { bfazai.sys.Sys } { if w.op == "show" { b.plugins.answer(w.key, "\"error\":\"this bfazai can't show screens\"") } }
+// ---- what plugins show ----
+
+fn Brain.screen(mut b: Brain, w: bfazai.plugin.Want) needs { bfazai.sys.Sys, std.sys.Host } {
+    if w.op == "close" {
+        b.hud.stages.close_of(w.key)
+        b.plugins.view_is(w.key, "")
+    }
+    if w.op != "show" { return }
+    let v: std.json.Value = if w.v.get_view("view") is .Some(x) { x.to_owned() } else { .Null }
+    let why: str = if b.closed { "bfazai is shutting down" } else { try { b.hud.stages.show(w.key, v)?; "" } catch { bfazai.Fail { msg } => msg } }
+    if why == "" {
+        // Drawing the same again by itself doesn't make it the view the user's words are for.
+        let id: str = str_in(v, "id")
+        let user: bool = w.v.get_view("user") is .Some(u) && u.as_bool() == .Some(true)
+        if user || !b.plugins.opened.any({ o => o.key == w.key && o.view == id }) { b.plugins.view_is(w.key, id) }
+    }
+    b.plugins.answer(w.key, "\"error\":${std.json.encode(why)}")
+}
+
+/// Moves the plugins' screens along, and tells the plugins what the user did in them.
+fn Brain.tend_views(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    // What the agent types goes to the window with the keyboard, which a full screen must not be then.
+    let busy: bool = b.turn.phase == .Agent && (b.state == .Thinking || b.state == .Acting) || !b.calls.is_empty()
+    b.hud.stages.set_away(busy || b.hud.wants_keys())
+    b.hud.stages.set_edge(b.hud.at_bottom(), b.hud.still())
+    // A plugin that was turned off or loaded again takes its view with it.
+    for o in b.hud.stages.open() { if b.plugins.id_of(o.0) == "" { b.hud.stages.close_of(o.0) } }
+    for h in b.hud.stages.pump(now) {
+        match h {
+            .Mapped => b.hud.raise(),
+            .Did { key, fields, .. } => {
+                let kind: str = str_in(fields, "kind")
+                if kind == "key" || kind == "select" || kind == "press" { b.plugins.view_event(key, fields.encode(), true) }
+            },
+            .Closed { key, id, broke } => {
+                if broke { b.notice("${b.plugins.name_of(b.plugins.id_of(key))}: its screen stopped working") }
+                b.plugins.view_is(key, "")
+                b.plugins.view_event(key, "{\"view\":${std.json.encode(id)},\"kind\":\"closed\"}", false)
+            },
+        }
+    }
+}

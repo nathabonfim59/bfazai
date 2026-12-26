@@ -119,6 +119,8 @@ pub struct Hud {
     settled: bool = false
     /// The capsule as last drawn, for when it fades away.
     last: Option<bfazai.paint.Canvas> = .None
+    /// The plugins' screens, which come and go with the capsule.
+    pub stages: bfazai.stage.Stages = bfazai.stage.Stages {}
     /// Something was queued since the last `pump`.
     queued: bool = false
     now: u64 = 0
@@ -717,6 +719,7 @@ pub fn Hud.clear(mut h: Hud, id: str) {
 /// Takes everything off the screen and waits until the compositor did, so a screenshot shows the
 /// desktop alone.
 pub fn Hud.hide(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
+    h.stages.hide()
     if !h.on { return }
     h.hidden = true
     h.drop_capsule()
@@ -741,7 +744,8 @@ pub fn Hud.hide(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
     h.hidden = true
 }
 
-pub fn Hud.show(mut h: Hud) {
+pub fn Hud.show(mut h: Hud) needs { bfazai.sys.Sys } {
+    h.stages.back()
     h.hidden = false
     h.queued = true
 }
@@ -772,9 +776,10 @@ fn Hud.lost(mut h: Hud, why: str) needs { bfazai.sys.Sys } {
 
 /// Lets clicks through the capsule while bfazai clicks, so it can never press its own buttons.
 pub fn Hud.pass_through(mut h: Hud, on: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
-    if !h.on || h.through == on { return }
+    if h.through == on { return }
     h.through = on
-    if h.capsule.is_empty() { return }
+    h.stages.pass_through(on)
+    if !h.on || h.capsule.is_empty() { return }
     take_clicks(mut h.conn, h.compositor, h.capsule[0].surface, if on { .None } else { .Some(h.box) })
     h.conn.send(h.capsule[0].surface, 6, bfazai.wl.args())
     if on { h.wait_done() } else { h.queued = true }
@@ -787,7 +792,20 @@ pub fn Hud.free_keys(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } {
     h.wait_done()
 }
 
-fn Hud.wants_keys(h: Hud) -> bool { h.view.entry is .Some(_) || h.view.asks() && !h.aside }
+/// Puts the capsule above what came over it.
+pub fn Hud.raise(mut h: Hud) {
+    if h.capsule.is_empty() { return }
+    h.drop_capsule()
+    h.queued = true
+}
+
+pub fn Hud.at_bottom(h: Hud) -> bool { h.bottom }
+
+/// Whether the user asked the system for less motion.
+pub fn Hud.still(h: Hud) -> bool { h.motion.still }
+
+/// Whether the capsule needs the keyboard, for words or an answer.
+pub fn Hud.wants_keys(h: Hud) -> bool { h.view.entry is .Some(_) || h.view.asks() && !h.aside }
 
 /// All keys while something is being typed or a question waits, none otherwise.
 fn Hud.ask_keys(mut h: Hud) {
@@ -837,6 +855,7 @@ pub fn Hud.reveal(mut h: Hud, now: u64) {
 // ---- the loop's view ----
 
 pub fn Hud.watch(h: Hud, mut fds: Vec<bfazai.sys.PollFd>) {
+    h.stages.watch(mut fds)
     if !h.on { return }
     fds.push(bfazai.sys.PollFd { fd: h.conn.fd, events: bfazai.sys.POLLIN, revents: 0 })
     h.reader.watch(mut fds)

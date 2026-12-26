@@ -1,0 +1,192 @@
+/// Pictures for a plugin's screen: read, checked, scaled for the box they go in, and laid over a board
+/// when they can be seen through. What a file is goes by its first bytes, never by its name.
+namespace bfazai.stage
+
+const FILE_MOST: u64 = 256 * 1048576
+const DRAWING_MOST: u64 = 16 * 1048576
+const PIXELS_MOST: u64 = 67_000_000
+/// How far a small picture grows to fill its box. Past it there is only blur.
+const ENLARGE: f64 = 4.0
+/// The squares under what can be seen through are mid gray, so black and white drawings both show.
+const BOARD: u64 = 16
+const BOARD_DARK: u32 = 0x767676
+const BOARD_LIGHT: u32 = 0x828282
+
+/// A picture ready to be shown, or why there is none.
+pub struct Picture {
+    pub w: u64 = 0
+    pub h: u64 = 0
+    /// Blue, green, red and 255 for each pixel.
+    pub px: Vec<u8> = []
+    /// Width over height, 0 until known.
+    pub ratio: f64 = 0.0
+    /// Enlarged as far as it may be, so its box is larger.
+    pub small: bool = false
+    pub error: str = ""
+    pub stamp: str = ""
+}
+
+pub const GONE: str = "This image isn't there"
+pub const UNREADABLE: str = "bfazai can't read this image"
+pub const UNKNOWN: str = "This isn't a PNG, JPEG, WebP, GIF or SVG image"
+pub const TOO_LARGE: str = "This image is too large to show"
+pub const DAMAGED: str = "This image is damaged"
+
+struct NoPicture { why: str }
+
+/// The largest size of these proportions inside a box.
+fn fitted(w: f64, h: f64, box_w: f64, box_h: f64, most: f64) -> (u64, u64) {
+    let k: f64 = (box_w / w).min(box_h / h).min(most)
+    ((w * k).round().max(1.0).to_u64(), (h * k).round().max(1.0).to_u64())
+}
+
+/// What tells one version of a file from another, or "" when it isn't there.
+pub fn stamp_of(path: str) -> str needs { bfazai.sys.Sys } {
+    let i: bfazai.sys.Info = bfazai.sys.at_path(path) catch { _ => return "" }
+    "${i.modified}.${i.nanos} ${i.size}"
+}
+
+fn bytes_of(path: str) -> std.bytes.Bytes needs { bfazai.sys.Sys } fails { NoPicture } {
+    let _ = bfazai.sys.at_path(path) catch { _ => fail NoPicture { why: GONE } }
+    // It never waits, so a pipe with that name can't hold it up.
+    let fd: i32 = bfazai.sys.open_input(path)
+    if fd < 0 { fail NoPicture { why: UNREADABLE } }
+    defer bfazai.sys.close(fd)
+    let i: bfazai.sys.Info = bfazai.sys.look_fd(fd) catch { _ => fail NoPicture { why: UNREADABLE } }
+    if i.what != .File { fail NoPicture { why: UNREADABLE } }
+    if i.size > FILE_MOST { fail NoPicture { why: TOO_LARGE } }
+    let b: std.bytes.Bytes = std.bytes.Bytes.with_capacity(i.size + 1)
+    loop {
+        match bfazai.sys.read_some(fd, mut b, 1048576) {
+            .Data(_) => if b.len() > FILE_MOST { fail NoPicture { why: TOO_LARGE } },
+            _ => return b,
+        }
+    }
+}
+
+fn no_picture(e: image.Error) -> NoPicture {
+    NoPicture { why: match e {
+        .PixelLimit { .. } => TOO_LARGE,
+        .Unsupported => UNKNOWN,
+        _ => DAMAGED,
+    } }
+}
+
+/// How a camera was held, from 1 to 8, as a JPEG says it.
+fn turned(b: [u8]) -> u64 {
+    let i: u64 = 2
+    while i + 4 < b.len() && b[i] == 0xff {
+        let len: u64 = b[i + 2].to_u64() * 256 + b[i + 3].to_u64()
+        if b[i + 1] == 0xda || len < 2 || i + 2 + len > b.len() { return 1 }
+        if b[i + 1] == 0xe1 && len > 16 && b[i + 4] == 'E' && b[i + 5] == 'x' && b[i + 6] == 'i' && b[i + 7] == 'f' { return turned_in(b[i + 10..i + 2 + len]) }
+        i += 2 + len
+    }
+    1
+}
+
+fn turned_in(t: [u8]) -> u64 {
+    let little: bool = t[0] == 'I'
+    let at: u64 = whole_at(t, 4, 4, little)
+    for k in 0..std.num.min(whole_at(t, at, 2, little), 200) {
+        let e: u64 = at + 2 + k * 12
+        if whole_at(t, e, 2, little) == 0x0112 {
+            let v: u64 = whole_at(t, e + 8, 2, little)
+            return if v >= 1 && v <= 8 { v } else { 1 }
+        }
+    }
+    1
+}
+
+fn whole_at(t: [u8], at: u64, bytes: u64, little: bool) -> u64 {
+    if at + bytes > t.len() { return 0 }
+    let v: u64 = 0
+    for i in 0..bytes { v = v * 256 + t[if little { at + bytes - 1 - i } else { at + i }].to_u64() }
+    v
+}
+
+/// Reads a picture for a box of pixels.
+pub fn load(path: str, box_w: u64, box_h: u64) -> Picture needs { bfazai.sys.Sys } {
+    let stamp: str = stamp_of(path)
+    let p: Picture = opened(path, box_w.to_f64(), box_h.to_f64()) catch { NoPicture { why } => Picture { error: why } }
+    p.stamp = stamp
+    p
+}
+
+fn opened(path: str, box_w: f64, box_h: f64) -> Picture needs { bfazai.sys.Sys } fails { NoPicture } {
+    let raw: std.bytes.Bytes = bytes_of(path)?
+    let b: [u8] = raw.view_of()
+    let kind: str = bfazai.plugin.picture_kind(b)
+    if kind == "" { fail NoPicture { why: UNKNOWN } }
+    if kind == "svg" {
+        if b.len() > DRAWING_MOST { fail NoPicture { why: TOO_LARGE } }
+        let v: svg.Viewport = svg.probe_svg_viewport(b, 0, 0) catch { _ => fail NoPicture { why: DAMAGED } }
+        if v.width == 0 || v.height == 0 { fail NoPicture { why: DAMAGED } }
+        let (w, h): (u64, u64) = fitted(v.width.to_f64(), v.height.to_f64(), box_w, box_h, 1.0e6)
+        let s: svg.Surface = svg.render(b, w, h) catch { _ => fail NoPicture { why: DAMAGED } }
+        return Picture { w: s.width, h: s.height, px: laid(s.pixels, s.width), ratio: v.width.to_f64() / v.height.to_f64() }
+    }
+    let caps: image.Caps = image.Caps { max_pixels: PIXELS_MOST }
+    let head: image.Header = image.inspect(b, caps) catch { e => fail no_picture(e) }
+    let turn: u64 = if kind == "jpeg" { turned(b) } else { 1 }
+    let side: bool = turn >= 5
+    // The box as the file lies.
+    let (bw, bh): (f64, f64) = if side { (box_h, box_w) } else { (box_w, box_h) }
+    let fw: f64 = head.w.to_f64()
+    let fh: f64 = head.h.to_f64()
+    let (w, h): (u64, u64) = fitted(fw, fh, bw, bh, ENLARGE)
+    let img: image.Image = if kind == "jpeg" {
+        // A photo much larger than its box needn't be read whole.
+        let eighths: u32 = 8
+        for k in [4u32, 2, 1] { if fw * k.to_f64() / 8.0 >= w.to_f64() * 1.5 { eighths = k } }
+        image.jpeg_decode_with(b, caps, image.JpegOptions { scale: eighths }) catch { e => fail no_picture(e) }
+    } else { image.decode(b, caps) catch { e => fail no_picture(e) } }
+    if img.w.to_u64() != w || img.h.to_u64() != h {
+        img = image.resample(img, w.to_u32(), h.to_u32(), if w.to_f64() < fw { .Hamming } else { .Bicubic }) catch { e => fail no_picture(e) }
+    }
+    let p: Picture = Picture { w, h, px: laid(img.pixels, w), ratio: if side { fh / fw } else { fw / fh }, small: fw * ENLARGE < bw && fh * ENLARGE < bh }
+    if turn > 1 { p = upright(p, turn) }
+    p
+}
+
+/// Turns a picture the way it was taken.
+fn upright(p: Picture, turn: u64) -> Picture {
+    let side: bool = turn >= 5
+    let (w, h): (u64, u64) = if side { (p.h, p.w) } else { (p.w, p.h) }
+    let out: Vec<u8> = std.Vec.filled(p.px.len(), 0)
+    for y in 0..h {
+        for x in 0..w {
+            let (fx, fy): (u64, u64) = match turn {
+                2 => (p.w - 1 - x, y),
+                3 => (p.w - 1 - x, p.h - 1 - y),
+                4 => (x, p.h - 1 - y),
+                5 => (y, x),
+                6 => (y, p.h - 1 - x),
+                7 => (p.w - 1 - y, p.h - 1 - x),
+                _ => (p.w - 1 - y, x),
+            }
+            std.bytes.store_u32_le(mut out.items, (y * w + x) * 4, std.bytes.load_u32_le(p.px, (fy * p.w + fx) * 4))
+        }
+    }
+    Picture { w, h, px: out, ratio: p.ratio, small: p.small }
+}
+
+/// Straight red, green, blue and alpha as what a canvas holds, over the board.
+fn laid(rgba: Vec<u8>, w: u64) -> Vec<u8> {
+    let out: Vec<u8> = std.Vec.filled(rgba.len(), 255)
+    let n: u64 = rgba.len() / 4
+    for k in 0..n {
+        let i: u64 = k * 4
+        let a: u32 = rgba[i + 3].to_u32()
+        if a == 255 {
+            out[i] = rgba[i + 2]
+            out[i + 1] = rgba[i + 1]
+            out[i + 2] = rgba[i]
+            continue
+        }
+        let board: u32 = (if ((k % w) / BOARD + (k / w) / BOARD) % 2 == 0 { BOARD_DARK } else { BOARD_LIGHT }) & 255
+        out[i] = ((rgba[i + 2].to_u32() * a + board * (255 - a) + 127) / 255).to_u8()
+        out[i + 1] = ((rgba[i + 1].to_u32() * a + board * (255 - a) + 127) / 255).to_u8()
+        out[i + 2] = ((rgba[i].to_u32() * a + board * (255 - a) + 127) / 255).to_u8()
+    }
+    out
+}

@@ -275,6 +275,9 @@ pub fn Keyboard.press(mut k: Keyboard, code: u32) -> Key {
     .Text(if waiting is .Some(a) { k.join(a, c) } else { c })
 }
 
+/// Whether a key pressed now is a shortcut of some program.
+pub fn Keyboard.commands(k: Keyboard) -> bool { k.mods & (CONTROL | ALT | SUPER) != 0 }
+
 /// Whether no modifier is down, so that Enter is just Enter.
 pub fn Keyboard.bare(k: Keyboard) -> bool { k.mods & (SHIFT | CONTROL | ALT | SUPER | THIRD) == 0 }
 

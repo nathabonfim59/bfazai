@@ -1,0 +1,107 @@
+namespace bfazai.stage
+
+/// A stand-in for the program: a shell script that is started as a view.
+fn stand_in(dir: str, script: str) -> Stages needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let path: str = "$dir/view"
+    std.sys.write_text(path, "#!/bin/sh\n$script\n")?
+    assert bfazai.doctor.output(["chmod", "700", path.clone()], bfazai.tools.clean_env()) is .Some(_)
+    Stages { exe: path }
+}
+
+const POLITE: str = r#"while read -r l; do
+  case "$l" in
+    *'"hide"'*|*'"through"'*) echo '{"op":"done"}';;
+    *'"show"'*) echo '{"op":"mapped"}'; echo '{"op":"size","h":100}';;
+  esac
+done"#
+
+fn sample(id: str, mode: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse("{\"id\":\"$id\",\"mode\":\"$mode\",\"items\":[]}")? }
+
+/// Moves them along until `n` things happened, for two seconds at most.
+fn until(mut s: Stages, n: u64) -> Vec<Happened> needs { bfazai.sys.Sys, std.sys.Clock } {
+    let all: Vec<Happened> = []
+    for _ in 0..200 {
+        for h in s.pump(std.sys.Clock.now()) { all.push(h.clone()) }
+        if all.len() >= n { break }
+        bfazai.sys.nap(10)
+    }
+    all
+}
+
+test "a plugin has one view, and panels stand below each other" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, POLITE)?
+        defer s.close()
+        s.show(1, sample("a", "panel")?)?
+        s.show(2, sample("b", "panel")?)?
+        assert until(mut s, 2).len() == 2
+        for _ in 0..200 {
+            let _ = s.pump(std.sys.Clock.now())
+            if s.all[1].at != PANEL_GAP { break }
+            bfazai.sys.nap(10)
+        }
+        std.r#test.assert_eq("below the first", s.all[1].at, PANEL_GAP + 100.0 + BETWEEN)
+        // The same kind is drawn in place, another kind is a new surface.
+        s.show(1, sample("c", "panel")?)?
+        std.r#test.assert_eq("still two", s.open(), [(1, "c"), (2, "b")])
+        s.show(1, sample("d", "window")?)?
+        std.r#test.assert_eq("still one each", s.open(), [(2, "b"), (1, "d")])
+        std.r#test.assert_eq("moved up", s.all[0].at, PANEL_GAP)
+        s.close_of(2)
+        std.r#test.assert_eq("closed", s.open(), [(1, "d")])
+    }
+}
+
+test "views that answer are hidden at once" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, POLITE)?
+        defer s.close()
+        s.show(1, sample("a", "fullscreen")?)?
+        s.hide()
+        assert !s.all[0].waits && !s.all[0].dead
+        s.back()
+        s.pass_through(true)
+        assert !s.all[0].waits && !s.all[0].dead
+    }
+}
+
+test "a view that doesn't hide is ended before the picture is taken" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, "exec sleep 30")?
+        defer s.close()
+        s.show(7, sample("a", "fullscreen")?)?
+        let from: u64 = std.sys.Clock.now()
+        s.hide()
+        let took: u64 = std.sys.Clock.now() - from
+        assert took >= PATIENCE && took < 2 * PATIENCE
+        assert s.all[0].child.try_wait() != .Running
+        let got: Vec<Happened> = until(mut s, 1)
+        assert got.len() == 1 && got[0] is .Closed { key, broke, .. } && key == 7 && broke
+        assert s.open().is_empty()
+    }
+}
+
+test "what the user does in a view arrives, and closing it ends it" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, "echo '{\"op\":\"event\",\"fields\":{\"kind\":\"key\",\"key\":\"n\"}}'; echo '{\"op\":\"event\",\"fields\":{\"kind\":\"closed\"}}'; exec cat >/dev/null")?
+        defer s.close()
+        s.show(3, sample("a", "window")?)?
+        let got: Vec<Happened> = until(mut s, 2)
+        assert got.len() == 2
+        assert got[0] is .Did { key, fields, .. } && key == 3 && bfazai.plugin.text_of(fields, "key") == "n"
+        assert got[1] is .Closed { broke, .. } && !broke
+        assert s.open().is_empty()
+    }
+}
