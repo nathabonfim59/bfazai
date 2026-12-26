@@ -58,7 +58,7 @@ What doesn't exist there, from the unresolved symbols:
 
 HTML pages are in `stage/`: `pages.blood` has the rules, the same for every engine, and `web.blood` with `gtk.blood` is the process that shows one, which opens GTK 4 and WebKitGTK 6 while it runs. bfazai itself still needs only libc. A test page couldn't reach the network, this computer's own ports, files, the clipboard, other windows or another address.
 
-Speech is in `speech/`. Only `ssip.blood` and `speechd.blood` know Linux's system voice; another system brings its own `System` with the same functions (SAPI on Windows, AVSpeechSynthesizer on macOS). Both engines were tested against stand-ins only: no real voice was heard from bfazai yet. bfazai's package doesn't install `fazai-voice` yet.
+Speech is in `speech/`. Only `ssip.blood` and `speechd.blood` know Linux's system voice; another system brings its own `System` with the same functions (SAPI on Windows, AVSpeechSynthesizer on macOS). Both engines were tried for real, into a sound file: speech-dispatcher 0.12 with eSpeak in English and Portuguese, and Phonon 31M through `fazai-voice`. Falling silent in the middle of a sentence was tested against stand-ins only. bfazai's package doesn't install `fazai-voice` yet.
 
 Smaller differences that are left on Linux:
 
