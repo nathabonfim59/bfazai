@@ -102,7 +102,7 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
 
 /// Prints the report; answers how many required things fail.
 pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
-    let settings: bfazai.config.Settings = bfazai.config.load()?
+    let settings: bfazai.config.Settings = bfazai.config.current()?
     let kind: bfazai.agent.Kind = bfazai.agent.kind(settings.agent)
     let all: Vec<Check> = [
         if kind == .Claude { claude() } else { other_agent(kind) },

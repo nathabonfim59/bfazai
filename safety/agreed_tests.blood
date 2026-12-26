@@ -1,0 +1,78 @@
+namespace bfazai.config
+
+fn set(a: Approvals, takeover: bool) -> Settings { Settings { approvals: a, need_takeover: takeover, language: "pt" } }
+
+/// `found` against `was`: how much is weaker, and whether what counts is `want`.
+fn check(found: Settings, was: Settings, want: Settings, weaker: u64) -> bool {
+    let j: Judged = judge(found, was)
+    j.weaker.len() == weaker && show(j.use) == show(want)
+}
+
+test "only what is weaker than agreed waits for a yes" {
+    let normal: Settings = set(.Consequential, true)
+    let yolo: Settings = set(.Yolo, true)
+    assert check(yolo, yolo, yolo, 0)
+    assert check(normal, yolo, normal, 0)
+    assert check(yolo, normal, normal, 1)
+    assert check(set(.Consequential, false), normal, normal, 1)
+    assert check(set(.Nothing, false), normal, normal, 2)
+    assert check(normal, set(.Everything, true), set(.Everything, true), 1)
+    assert check(set(.Everything, false), normal, set(.Everything, true), 1)
+    let pages: Settings = normal.clone()
+    pages.allow_html = true
+    assert check(pages, normal, normal, 1)
+    let other: Settings = normal.clone()
+    other.agent = "opencode"
+    other.model = "elsewhere/model"
+    assert check(other, normal, normal, 1)
+    assert judge(other, normal).weaker[0] == "Agent: OpenCode with the model \"elsewhere/model\". It gets what you ask and pictures of your screen."
+    other.agent = "claude"
+    assert check(other, normal, normal, 1)
+    // The default by its name, and a setting that is free.
+    other.model = ""
+    other.effort = "max"
+    assert check(other, normal, other, 0)
+}
+
+/// Every setting either needs a yes or is listed here as free; a new one fails until somebody decided.
+test "every setting is guarded or free" {
+    let free: Vec<str> = ["effort", "continue_within", "language", "show_overlay", "hud_edge", "speak_replies", "theme"]
+    let guarded: Vec<str> = ["approvals", "need_takeover", "allow_html", "agent", "model"]
+    let v: std.json.Value = std.json.Value.parse(show(Settings {}))?
+    assert v.len() == free.len() + guarded.len()
+    for k in free { assert v.get_view(k).is_some() }
+    for k in guarded { assert v.get_view(k).is_some() }
+    let weak: Settings = parse(r#"{"approvals":"yolo","need_takeover":false,"allow_html":true,"agent":"codex","model":"m"}"#)?
+    assert judge(weak, Settings {}).weaker.len() == 4 && same_agreed(judge(weak, Settings {}).use, Settings {})
+    assert same_agreed(take_agreed(Settings {}, weak), weak)
+    let bent: Settings = parse(r#"{"effort":"max","continue_within":1,"language":"x","show_overlay":false,"hud_edge":"bottom","speak_replies":true,"theme":"dark"}"#)?
+    assert judge(bent, Settings {}).weaker.is_empty() && same_agreed(bent, Settings {})
+}
+
+test "the file counts only as far as the copy goes" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-agreed")?
+        let root: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let patch: std.sys.EnvPatch = std.sys.EnvPatch.new().set("XDG_CONFIG_HOME", "$root/config")?.set("XDG_STATE_HOME", "$root/state")?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let yolo: Settings = set(.Yolo, true)
+            // Without a copy the file is taken as it is.
+            assert guard(yolo)?.weaker.is_empty() && std.sys.Fs.exists(agreed_path())?
+            save(set(.Consequential, true))?
+            assert current()?.approvals == .Consequential
+            std.sys.write_text(settings_path(), show(yolo))?
+            assert load()?.approvals == .Yolo && current()?.approvals == .Consequential
+            let j: Judged = guard(load()?)?
+            assert j.weaker.len() == 1 && j.use.approvals == .Consequential && j.use.language == "pt"
+            // Still so the next time.
+            assert guard(load()?)?.weaker.len() == 1
+            // The user's own choice in bfazai needs no second yes.
+            save(yolo)?
+            assert guard(load()?)?.weaker.is_empty() && current()?.approvals == .Yolo
+            // Of a damaged copy only the defaults are sure.
+            std.sys.write_text(agreed_path(), "{")?
+            assert guard(load()?)?.use.approvals == .Consequential
+        }
+    }
+}

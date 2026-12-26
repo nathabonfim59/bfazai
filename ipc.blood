@@ -19,6 +19,7 @@ pub fn socket_path() -> str needs { bfazai.sys.Sys, std.sys.Host } {
 struct Conn {
     id: u64
     fd: i32
+    from: bfazai.origin.Origin
     io: bfazai.sys.Lines
 }
 
@@ -34,6 +35,8 @@ pub struct Request {
     pub id: u64
     pub method: str
     pub params: std.json.Value
+    /// Whose it is: the user's, or a command's that bfazai runs.
+    pub from: bfazai.origin.Origin = bfazai.origin.Origin {}
 }
 
 fn bad(msg: str) -> bfazai.Fail { bfazai.Fail { msg: msg.clone() } }
@@ -63,21 +66,24 @@ pub fn Server.watch(s: Server, mut fds: Vec<bfazai.sys.PollFd>) {
     for c in s.conns { fds.push(bfazai.sys.PollFd { fd: c.fd, events: if c.io.pending() { bfazai.sys.POLLIN | bfazai.sys.POLLOUT } else { bfazai.sys.POLLIN }, revents: 0 }) }
 }
 
-fn accept_all(mut s: Server) needs { bfazai.sys.Sys } {
+fn accept_all(mut s: Server, commands: bfazai.origin.Commands) needs { bfazai.sys.Sys } {
     while bfazai.sys.accept(s.fd) is .Some(fd) {
         let mine: bool = bfazai.sys.peer_uid(fd) is .Some(uid) && uid == bfazai.sys.my_uid()
         if !mine || s.conns.len() >= MAX_CONNS {
             bfazai.sys.close(fd)
             continue
         }
+        let peer: bfazai.sys.Peer = bfazai.sys.peer_of(fd)
+        let from: bfazai.origin.Origin = commands.trace(peer)
+        peer.done()
         s.seq += 1
-        s.conns.push(Conn { id: s.seq, fd, io: bfazai.sys.lines(MAX_LINE) })
+        s.conns.push(Conn { id: s.seq, fd, from, io: bfazai.sys.lines(MAX_LINE) })
     }
 }
 
-/// The requests that arrived; `gone` gets the connections that ended.
-pub fn Server.pump(mut s: Server, mut gone: Vec<u64>) -> Vec<Request> needs { bfazai.sys.Sys } {
-    accept_all(mut s)
+/// The requests that arrived, each with whose it is by `commands`; `gone` gets the connections that ended.
+pub fn Server.pump(mut s: Server, commands: bfazai.origin.Commands, mut gone: Vec<u64>) -> Vec<Request> needs { bfazai.sys.Sys } {
+    accept_all(mut s, commands)
     let out: Vec<Request> = []
     let over: Vec<i32> = []
     for i in 0..s.conns.len() {
@@ -88,7 +94,7 @@ pub fn Server.pump(mut s: Server, mut gone: Vec<u64>) -> Vec<Request> needs { bf
             let method: str = if v.get_view("method") is .Some(m) { m.as_str() ?? "" } else { "" }
             let id: u64 = if v.get_view("id") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
             if method == "" { s.conns[i].io.put("{\"id\":$id,\"error\":\"ipc: bad request\"}") } else {
-                out.push(Request { conn: s.conns[i].id, id, method, params: if v.get_view("params") is .Some(p) { p.to_owned() } else { .Null } })
+                out.push(Request { conn: s.conns[i].id, id, method, from: s.conns[i].from.clone(), params: if v.get_view("params") is .Some(p) { p.to_owned() } else { .Null } })
             }
         }
         if s.conns[i].io.ended || s.conns[i].io.too_long || !s.conns[i].io.flush(fd) || s.conns[i].io.unsent() > MAX_UNREAD { over.push(fd) }

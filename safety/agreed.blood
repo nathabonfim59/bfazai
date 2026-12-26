@@ -1,0 +1,110 @@
+/// Any program of the user's can write settings.json, a command of the agent's too. So the settings that
+/// keep the user in charge are also kept apart, as bfazai last saved them: when to ask, whether touching
+/// the mouse must be noticed, whether pages may be shown, and which agent and model get to see the
+/// screen. When the file has weaker ones, or another agent, those don't count until the user agreed.
+/// This catches an edit, not a program that rewrites both files.
+namespace bfazai.config
+
+const AGREED_MAX: u64 = 8192
+
+/// A file compared with what the user agreed to.
+pub struct Judged {
+    /// The settings that count now.
+    pub use: Settings
+    /// What the file would weaken, in full sentences; empty when it weakens nothing.
+    pub weaker: Vec<str>
+}
+
+pub fn agreed_path() -> str needs { std.sys.Host } { "${base("XDG_STATE_HOME", ".local/state")}/bfazai/agreed-settings.json" }
+
+/// Empty means Claude.
+fn agent_of(s: Settings) -> str { if s.agent == "" { "claude" } else { s.agent.clone() } }
+
+/// `to` with the settings that need the user's yes from `from`.
+pub fn take_agreed(to: Settings, from: Settings) -> Settings {
+    let out: Settings = to.clone()
+    out.approvals = from.approvals
+    out.need_takeover = from.need_takeover
+    out.allow_html = from.allow_html
+    out.agent = from.agent.clone()
+    out.model = from.model.clone()
+    out
+}
+
+/// Whether those settings are the same in both.
+pub fn same_agreed(a: Settings, b: Settings) -> bool {
+    a.approvals == b.approvals && a.need_takeover == b.need_takeover && a.allow_html == b.allow_html && agent_of(a) == agent_of(b) && a.model == b.model
+}
+
+/// From the most questions to the fewest.
+fn laxity(a: Approvals) -> u64 {
+    match a {
+        .Everything => 0,
+        .Consequential => 1,
+        .Nothing => 2,
+        .Yolo => 3,
+    }
+}
+
+/// What of `found` may count, when the user agreed to `was`.
+pub fn judge(found: Settings, was: Settings) -> Judged {
+    let use: Settings = found.clone()
+    let weaker: Vec<str> = []
+    if laxity(found.approvals) > laxity(was.approvals) {
+        use.approvals = was.approvals
+        weaker.push(match found.approvals {
+            .Yolo => "Yolo mode: every step runs without asking you, shell commands included.",
+            .Nothing => "Ask before: commands only. Every other step runs without asking you.",
+            _ => "Ask before: important steps, instead of every change.",
+        })
+    }
+    if was.need_takeover && !found.need_takeover {
+        use.need_takeover = true
+        weaker.push("Require takeover detection: off. bfazai then also acts when it can't see that you touch the mouse or keyboard.")
+    }
+    if found.allow_html && !was.allow_html {
+        use.allow_html = false
+        weaker.push("HTML pages: plugins and the agent may show pages of their own.")
+    }
+    // A model belongs to its agent, so the two go together.
+    if agent_of(found) != agent_of(was) || found.model != was.model {
+        use.agent = was.agent.clone()
+        use.model = was.model.clone()
+        let model: str = if found.model == "" { "its usual model" } else { "the model ${bfazai.quote(found.model)}" }
+        weaker.push("Agent: ${bfazai.agent.kind(found.agent).name()} with $model. It gets what you ask and pictures of your screen.")
+    }
+    Judged { use, weaker }
+}
+
+/// Keeps what the user agreed to.
+fn keep_agreed(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("approvals", s.approvals.name())
+    o.flag("need_takeover", s.need_takeover)
+    o.flag("allow_html", s.allow_html)
+    o.text("agent", agent_of(s))
+    o.text("model", s.model)
+    write_private(agreed_path(), o.end(), AGREED_MAX)?
+}
+
+/// What the user agreed to: `.None` when nothing was ever kept, the defaults when it can't be read,
+/// since only they are sure then.
+fn agreed() -> Option<Settings> needs { std.sys.Host } {
+    let path: str = agreed_path()
+    if !(std.sys.Fs.exists(path) ?? true) { return .None }
+    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, AGREED_MAX) catch { _ => return .Some(Settings {}) }
+    .Some(parse(std.text.from_utf8_lossy(raw.view_of())) catch { bfazai.Fail { .. } => Settings {} })
+}
+
+fn judged(found: Settings) -> Judged needs { std.sys.Host } { if agreed() is .Some(was) { judge(found, was) } else { Judged { use: found.clone(), weaker: [] } } }
+
+/// The settings that count, for a program that only reads them.
+pub fn current() -> Settings needs { std.sys.Host } fails { bfazai.Fail } { judged(load()?).use }
+
+/// The settings the daemon starts with. Without a copy yet, `found` is taken as it is and the copy
+/// made: it is from a version that kept none. The same goes for stricter ones.
+pub fn guard(found: Settings) -> Judged needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let j: Judged = judged(found)
+    if j.weaker.is_empty() { keep_agreed(found)? }
+    j
+}

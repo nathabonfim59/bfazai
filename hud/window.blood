@@ -301,7 +301,7 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             w.pages.bad = why != ""
             w.pages.note = if why == "" { "Saved" } else { why.clone() }
             // What was refused must not look chosen.
-            if why != "" { w.pages.settings = bfazai.config.load() catch { bfazai.Fail { .. } => bfazai.config.Settings {} } }
+            if why != "" { w.pages.settings = bfazai.config.current() catch { bfazai.Fail { .. } => bfazai.config.Settings {} } }
         },
         .Forget(id) => {
             let why: str = try { bfazai.config.forget(id)?; "" } catch { bfazai.Fail { msg } => msg }
@@ -382,7 +382,7 @@ pub fn run() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     w.round()?
     w.round()?
     if w.compositor == 0 || w.shm == 0 || w.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
-    w.pages.settings = bfazai.config.load()?
+    w.pages.settings = bfazai.config.current()?
     w.pages.olds = bfazai.config.history(HISTORY)
     w.pages.current = try {
         let s: std.json.Value = bfazai.ipc.call("ctl.status", "null", 1000)?

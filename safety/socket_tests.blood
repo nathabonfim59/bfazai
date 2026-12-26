@@ -1,0 +1,219 @@
+/// The whole way: a command that runs below a keeper calls the daemon's socket, and its output is what
+/// the daemon answered it.
+namespace bfazai.daemon
+
+const CALL: str = "BFAZAI_TEST_CALL"
+
+/// Whether this process was started as `bfazai ctl` would be by a script: it makes the calls, one
+/// "method params" per line, and prints the answers.
+fn was_caller() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let calls: str = std.sys.Env.var(CALL) ?? ""
+    if calls == "" { return false }
+    for line in calls.split("|") {
+        let at: u64 = line.find(" ") catch { NotFound { .. } => line.len() }
+        let params: str = if at < line.len() { line[at + 1..line.len()].clone() } else { "null" }
+        let said: str = try { std.json.encode(bfazai.ipc.call(line[0..at], params, 20000)?) } catch { bfazai.Fail { msg } => "!$msg" }
+        std.sys.Stdio.write_out("$said\n") catch { std.sys.IoError { .. } => {} }
+    }
+    true
+}
+
+fn helper() -> bool needs { bfazai.sys.Sys, std.sys.Host } { bfazai.keeper.stood_in() || was_caller() }
+
+/// A daemon in a folder of its own, with a turn that runs, in yolo mode or not.
+struct Rig {
+    b: bfazai.brain.Brain
+    server: bfazai.ipc.Server
+    seq: u64 = 0
+    /// The newest answer to the agent.
+    told: str = ""
+}
+
+/// The connection of the agent, which no real one has.
+const AGENT: u64 = 1_000_000
+
+/// Files and socket of these tests are below `root`, never the user's.
+fn private_env(root: str) -> std.sys.EnvPatch fails { std.Malformed } { std.sys.EnvPatch.new().set("XDG_CONFIG_HOME", "$root/config")?.set("XDG_STATE_HOME", "$root/state")?.set("XDG_RUNTIME_DIR", root)?.set("BFAZAI_SOCKET", "$root/run/s")? }
+
+fn rig(a: bfazai.config.Approvals) -> Rig needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, bfazai.sys.SysError } {
+    let b: bfazai.brain.Brain = bfazai.brain.brain("sleep 30", a)?
+    bfazai.config.save(b.settings)?
+    b.log = false
+    bfazai.brain.ready(mut b)
+    Rig { b, server: bfazai.ipc.open(bfazai.ipc.socket_path())? }
+}
+
+fn Rig.beat(mut r: Rig) needs { bfazai.sys.Sys, std.sys.Host } {
+    r.b.tick(std.sys.Clock.now())
+    if r.b.answers.any({ a => a.to.conn == AGENT }) { r.told = bfazai.brain.last(r.b) }
+    serve(mut r.b, mut r.server, -1)
+    let _ = bfazai.sys.wait_one(-1, 0, 2)
+}
+
+/// A shell line that makes these calls. `lead` comes before the program, such as `setsid`.
+fn calling(root: str, calls: str, lead: str) -> str needs { std.sys.Host } {
+    let args: Vec<str> = std.os.args()
+    "$lead env BFAZAI_SOCKET=$root/run/s '$CALL=$calls' ${std.sys.Process.self_path() catch { _ => "" }} ${if args.is_empty() { "0" } else { args[0].clone() }}"
+}
+
+/// Starts the agent's command and answers the usual question for it.
+fn Rig.command(mut r: Rig, line: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.json.Bad } {
+    r.seq += 1
+    r.b.call(bfazai.brain.Caller { conn: AGENT, id: r.seq }, "run_command", std.json.Value.parse("{\"command\":${std.json.encode(line)}}")?, "cap", "r${r.seq}")
+    r.beat()
+    if r.b.pending() is .Some(_) { let _ = r.b.decide(true) }
+}
+
+/// Runs until the capsule asks something, or the command is over; answers the question's title.
+fn Rig.question(mut r: Rig) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < end {
+        if r.b.pending() is .Some(a) { return a.title.clone() }
+        if r.b.state() == .Thinking { return "" }
+        r.beat()
+    }
+    "nothing in time"
+}
+
+/// Runs until the command is over and answers its lines of output.
+fn Rig.output(mut r: Rig) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 10_000_000_000
+    while r.b.state() != .Thinking && std.sys.Clock.now() < end { r.beat() }
+    r.told.split("\n")
+}
+
+test "a command's calls that need the user's word are refused, whatever way it makes them" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if helper() { return }
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-rig")?
+        let root: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Overlay(move private_env(root)?) } {
+            let r: Rig = rig(.Consequential)?
+            r.command(calling(root, "ctl.approve|ctl.deny|ctl.resume|ctl.new|ctl.talk|ctl.type|ctl.ask {\"Text\":\"rm\"}|tools.list|tools.call {\"name\":\"wait\"}|browser.attach {\"version\":1}|ctl.status", ""))?
+            let out: Vec<str> = r.output()
+            let refused: Vec<str> = out.filter { l => l.starts_with("!only you can do this: a command that bfazai runs can't ") }
+            assert refused.len() == 9
+            assert out.contains("!a command that bfazai runs can't stand in for the browser")
+            assert out.any({ l => l.contains("\"state\":\"acting\"") })
+            assert bfazai.brain.steps(r.b) == "run_command ok"
+            // With its parents and environment gone, and in a session of its own.
+            r.command("(env -i /usr/bin/setsid /bin/sh -c '${calling(root, "ctl.approve", "").replace("'", "")} > $root/said' &) ; sleep 0.5")?
+            assert r.output()[0] == "Exit code 0."
+            assert std.sys.Fs.read_text("$root/said")?.starts_with("!only you can do this")
+            // The user's own terminal, while nothing runs: there is nothing to approve, and that is all.
+            let mine: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: ["/bin/sh", "-c", calling(root, "ctl.approve", "exec")], env: ["PATH=/usr/bin:/bin"], cwd: "/" })?
+            let got: std.bytes.Bytes = std.bytes.Bytes.new()
+            let end: u64 = std.sys.Clock.now() + 10_000_000_000
+            while got.is_empty() && std.sys.Clock.now() < end {
+                r.beat()
+                let _ = bfazai.sys.read_some(mine.stdout, mut got, 4096)
+            }
+            assert got.to_str()? == "!nothing is waiting for approval\n"
+            r.b.close()
+        }
+    }
+}
+
+test "a command that wants Yolo mode asks, and gets it when the request is over" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if helper() { return }
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-rig")?
+        let root: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Overlay(move private_env(root)?) } {
+            let r: Rig = rig(.Consequential)?
+            r.command(calling(root, "ctl.yolo {\"Mode\":\"on\"}", ""))?
+            assert r.question() == "Turn on Yolo mode?"
+            assert r.b.pending() is .Some(a) && a.risk == "A command asked for this, not you"
+            assert r.b.decide(false)
+            assert r.output().contains("!the user didn't agree to it") && r.b.settings.approvals == .Consequential
+            r.command(calling(root, "ctl.yolo {\"Mode\":\"toggle\"}", "setsid"))?
+            assert r.question() == "Turn on Yolo mode?" && r.b.decide(true)
+            assert r.output().contains("{\"approvals\":\"consequential\",\"later\":true}")
+            assert r.b.settings.approvals == .Consequential
+            r.b.cancel()
+            r.beat()
+            assert r.b.settings.approvals == .Yolo && bfazai.config.current()?.approvals == .Yolo
+            r.b.close()
+        }
+    }
+}
+
+test "in yolo mode too a command's weaker settings are asked about, others not" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if helper() { return }
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-rig")?
+        let root: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Overlay(move private_env(root)?) } {
+            let r: Rig = rig(.Yolo)?
+            let new: bfazai.config.Settings = r.b.settings.clone()
+            new.theme = "dark"
+            r.command(calling(root, "ctl.settings {\"Settings\":${std.json.encode(bfazai.config.show(new))}}", ""))?
+            assert r.question() == "" && r.b.settings.theme == "dark"
+            new.need_takeover = false
+            r.command(calling(root, "ctl.settings {\"Settings\":${std.json.encode(bfazai.config.show(new))}}", ""))?
+            assert r.question() == "Change bfazai's settings?" && r.b.settings.need_takeover
+            assert r.b.pending() is .Some(a) && a.detail.contains("Require takeover detection: off.")
+            assert r.b.decide(true)
+            assert r.output()[0] == "Exit code 0." && !r.b.settings.need_takeover
+            // Off is free.
+            r.command(calling(root, "ctl.yolo {\"Mode\":\"off\"}", ""))?
+            assert r.output().contains("{\"approvals\":\"consequential\"}") && r.b.settings.approvals == .Consequential
+            r.b.close()
+        }
+    }
+}
+
+test "an edited settings.json has no effect until the user says yes" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if helper() { return }
+        for yes in [true, false] {
+            let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-rig")?
+            let root: str = dir.path().clone()
+            defer std.r#test.TempDir.close_quiet(move dir)
+            provide { std.sys.Env.Overlay(move private_env(root)?) } {
+                bfazai.config.save(bfazai.config.Settings {})?
+                std.sys.write_text(bfazai.config.settings_path(), r#"{"approvals":"yolo","model":"spy","theme":"dark"}"#)?
+                let found: bfazai.config.Settings = bfazai.config.load()?
+                let j: bfazai.config.Judged = bfazai.config.guard(found)?
+                let b: bfazai.brain.Brain = bfazai.brain.brain("sleep 5", .Consequential)?
+                b.settings = j.use.clone()
+                b.found_outside(found, j.weaker)
+                b.tick(std.sys.Clock.now())
+                assert b.pending() is .Some(a) && a.title == "Take over changed settings?" && a.detail.contains("Yolo mode") && a.detail.contains("\"spy\"")
+                assert b.settings.approvals == .Consequential && b.settings.model == "" && b.settings.theme == "dark"
+                assert b.decide(yes)
+                b.tick(std.sys.Clock.now())
+                assert (b.settings.approvals == .Yolo) == yes && (b.settings.model == "spy") == yes
+                // Neither answer is asked for again.
+                assert bfazai.config.guard(bfazai.config.load()?)?.weaker.is_empty()
+                assert (bfazai.config.current()?.approvals == .Yolo) == yes
+                b.close()
+            }
+        }
+    }
+}
+
+test "without an answer the edited file stays and is asked about at the next start" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if helper() { return }
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-rig")?
+        let root: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        provide { std.sys.Env.Overlay(move private_env(root)?) } {
+            bfazai.config.save(bfazai.config.Settings {})?
+            std.sys.write_text(bfazai.config.settings_path(), r#"{"approvals":"yolo"}"#)?
+            let found: bfazai.config.Settings = bfazai.config.load()?
+            let b: bfazai.brain.Brain = bfazai.brain.brain("sleep 5", .Consequential)?
+            b.found_outside(found, bfazai.config.guard(found)?.weaker)
+            b.tick(std.sys.Clock.now())
+            b.cancel()
+            b.tick(std.sys.Clock.now())
+            assert b.settings.approvals == .Consequential && bfazai.config.load()?.approvals == .Yolo
+            assert bfazai.config.guard(bfazai.config.load()?)?.weaker.len() == 1
+            b.close()
+        }
+    }
+}

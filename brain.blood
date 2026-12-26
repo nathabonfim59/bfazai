@@ -139,6 +139,9 @@ pub struct Brain {
     pub commands: bfazai.origin.Commands = bfazai.origin.Commands {}
     /// See `Brain.question`.
     questions: Questions = Questions {}
+    /// What the user is being asked about bfazai's settings, and Yolo mode that waits for the turn to end.
+    changes: Vec<Change> = []
+    yolo_next: bool = false
 }
 
 pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bfazai.hud.Hud) -> Brain needs { bfazai.sys.Sys, std.sys.Host } {
@@ -936,6 +939,7 @@ pub fn Brain.state(b: Brain) -> bfazai.State { b.state }
 
 /// Takes and keeps new settings. A running turn keeps the agent it has.
 pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    b.yolo_next = false
     if s.approvals == .Yolo && b.settings.approvals != .Yolo && b.turn.phase != .None { fail bfazai.Fail { msg: "Wait for the current turn to finish before turning on Yolo" } }
     bfazai.config.save(s)?
     b.settings = s.clone()
@@ -947,6 +951,7 @@ pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfaza
 
 /// Changes the approval mode and keeps it.
 pub fn Brain.set_approvals(mut b: Brain, a: bfazai.config.Approvals) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    b.yolo_next = false
     if a == b.settings.approvals { return }
     if a == .Yolo && b.turn.phase != .None { fail bfazai.Fail { msg: "Wait for the current turn to finish before turning on Yolo" } }
     let s: bfazai.config.Settings = b.settings.clone()
@@ -1008,6 +1013,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
     hear_claude(mut b, now)
     finish_resume(mut b)
     prompt(mut b)
+    b.settle_changes()
     b.ask_next(now)
     work(mut b, now)
     b.tend(now)

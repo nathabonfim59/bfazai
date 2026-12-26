@@ -61,3 +61,21 @@ fn Commands.kin(c: Commands, caller: bfazai.sys.Peer) -> Kin needs { bfazai.sys.
     }
     .Unsure
 }
+
+/// Why a command may not call this method, or `.None` when it may. What is refused is taken for the
+/// user's own word, or would act outside the question they answered. What weakens something is asked
+/// about where it is done, and what only reads, stops or turns off is free.
+pub fn refusal(method: str) -> Option<str> {
+    if method.starts_with("browser.") && method != "browser.status" && method != "browser.detach" { return .Some("a command that bfazai runs can't stand in for the browser") }
+    let what: str = match method {
+        "ctl.talk" => "listen to you",
+        "ctl.ask" => "ask for something in your name",
+        "ctl.type" => "ask for something in your name",
+        "ctl.resume" => "undo your takeover",
+        "ctl.new" => "end your conversation",
+        "ctl.approve" => "answer for you",
+        "ctl.deny" => "answer for you",
+        _ => if method.starts_with("tools.") { "use its tools" } else { return .None },
+    }
+    .Some("only you can do this: a command that bfazai runs can't $what")
+}

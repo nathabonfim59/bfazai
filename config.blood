@@ -33,6 +33,8 @@ pub struct Settings {
     pub speak_replies: bool = false
     /// The window's look: "light", "dark", or "" to follow the desktop.
     pub theme: str = ""
+    /// Whether plugins and the agent may show pages of their own. Kept and guarded; nothing shows any yet.
+    pub allow_html: bool = false
 }
 
 pub fn base(xdg: str, fallback: str) -> str needs { std.sys.Host } {
@@ -44,7 +46,8 @@ pub fn settings_path() -> str needs { std.sys.Host } { "${base("XDG_CONFIG_HOME"
 
 fn history_dir() -> str needs { std.sys.Host } { "${base("XDG_STATE_HOME", ".local/state")}/bfazai/history" }
 
-/// The saved settings, or the defaults where nothing is saved.
+/// What settings.json holds, or the defaults where nothing is saved. Any program can write it, so what
+/// counts is `current`, or `guard` for the daemon.
 pub fn load() -> Settings needs { std.sys.Host } fails { bfazai.Fail } {
     let path: str = settings_path()
     // Until bfazai saves settings of its own it follows fazai's.
@@ -70,6 +73,7 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.need_takeover = flag(v, "need_takeover", s.need_takeover)?
     s.show_overlay = flag(v, "show_overlay", s.show_overlay)?
     s.speak_replies = flag(v, "speak_replies", s.speak_replies)?
+    s.allow_html = flag(v, "allow_html", s.allow_html)?
     if v.get_view("continue_within") is .Some(n) {
         s.continue_within = n.as_u64() ?? fail wrong("continue_within must be a number of nanoseconds, 0 or more")
     }
@@ -120,11 +124,14 @@ pub fn show(s: Settings) -> str {
     o.text("hud_edge", s.hud_edge)
     o.flag("speak_replies", s.speak_replies)
     o.text("theme", s.theme)
+    o.flag("allow_html", s.allow_html)
     o.end()
 }
 
 pub fn save(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     validate(s)?
+    // The copy goes first: cut short in between, the file is asked about, never taken over.
+    keep_agreed(s)?
     write_private(settings_path(), show(s), SETTINGS_MAX)?
 }
 
