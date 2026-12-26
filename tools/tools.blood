@@ -80,6 +80,8 @@ pub struct Prepared {
     pub mandatory: bool = false
     /// Refused while takeover detection is down.
     pub takeover: bool = false
+    /// Looked at again right before it opens.
+    file: Option<Target> = .None
     work: Work
 }
 
@@ -102,6 +104,7 @@ pub struct Job {
     mutates: bool = false
     /// What to tell the model about a better way than this click.
     tip: str = ""
+    file: Option<Target> = .None
     due: u64
     until: u64 = 0
     plan: bfazai.plan.Plan
@@ -213,7 +216,7 @@ fn point_title(verb: str, a: std.json.Value, p: bfazai.Point) -> str {
     if label != "" { "$verb “$label”" } else { "$verb at ${at_text(p)}" }
 }
 
-pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
+pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { bfazai.Fail } {
     let .Some(at) = t.list.find_index({ x => x.name == name }) else { fail bfazai.Fail { msg: "tools: unknown tool ${bfazai.quote(name)}" } }
     let bad: str = problem(t.list[at], a)
     if bad != "" { fail bfazai.Fail { msg: bad } }
@@ -234,6 +237,7 @@ pub fn Tools.prepare(mut t: Tools, name: str, a: std.json.Value) -> Prepared nee
         "focus_window" => focus_window(a)?,
         "launch_app" => launch_app(a)?,
         "open_url" => open_url(a)?,
+        "open_file" => open_file(a)?,
         "clipboard_get" => clipboard_get(),
         "clipboard_set" => clipboard_set(a)?,
         "annotate" => annotate(mut t, a)?,
