@@ -63,8 +63,14 @@ fn for_windows(all: str) -> str {
         .replace("- Some apps expose no elements (Chromium-based ones need --force-renderer-accessibility); use", "- The elements come from UI Automation. Some apps expose few or no elements (games, canvas-drawn and some custom-drawn windows); use")
 }
 
+fn for_mac(all: str) -> str {
+    all.replace("the user's Linux desktop (Wayland)", "the user's Mac (macOS)")
+        .replace("- run_command executes exactly the command string you give it.", "- In press_keys, super is the Command key, alt is Option and ctrl is Control. Most Mac shortcuts use Command: copy is super+c and paste is super+v.\n- run_command executes exactly the command string you give it. It runs through /bin/sh with the BSD versions of the usual tools, so do not rely on GNU-only options.")
+        .replace("- Some apps expose no elements (Chromium-based ones need --force-renderer-accessibility); use", "- The elements come from macOS Accessibility. Some apps expose few or no elements (games, canvas-drawn and some custom-drawn windows); use")
+}
+
 fn Config.prompt(c: Config) -> str {
-    let out: Vec<str> = [(if std.os.windows() { for_windows(PROMPT) } else { PROMPT.clone() }).trim().clone()]
+    let out: Vec<str> = [(if std.os.windows() { for_windows(PROMPT) } else if std.os.macos() { for_mac(PROMPT) } else { PROMPT.clone() }).trim().clone()]
     if !c.no_browser { out.push((if c.browser { WITH_BROWSER } else { WITHOUT_BROWSER }).trim().clone()) }
     if c.guidance.trim() != "" { out.push(c.guidance.trim().clone()) }
     std.text.join(out, "\n\n")

@@ -1,17 +1,33 @@
-/// The desk on Windows. Its coordinates are the pixels of all monitors together. A refusal while acting
+/// The desk on Windows and macOS. Its coordinates are the pixels of all monitors together. A refusal while acting
 /// is kept until `flush` or `confirm`, as on Wayland, where it comes with the answer.
 namespace bfazai.desk
 
 const REFUSED: str = "Windows didn't take the input: the app in front may be running as administrator"
 const AWAY: str = "the screen is locked, or bfazai isn't running in the session you are using"
 
-pub fn id_of(win: u64) -> str { "win32:${std.text.fmt_hex_u64(win, 0)}" }
+/// What macOS needs the user's yes for, and where that is.
+const MAC_INPUT: str = "macOS doesn't let bfazai use the mouse and keyboard: turn on bfazai in System Settings, Privacy & Security, Accessibility"
+const MAC_SCREEN: str = "macOS doesn't let bfazai see the screen: turn on bfazai in System Settings, Privacy & Security, Screen & System Audio Recording, then start it again"
+const MAC_SECRET: str = "an app hides the keyboard from others now (Secure Input), as password fields do; nothing can be typed or clicked until it stops"
+
+/// What macOS doesn't let bfazai do with other programs, and with the screen; "" for what it does.
+pub fn denied() -> (str, str) needs { bfazai.sys.Sys } {
+    if !std.os.macos() { return ("", "") }
+    (if bfazai.sys.mac_allows("input", false) { "" } else { MAC_INPUT.clone() }, if bfazai.sys.mac_allows("screen", false) { "" } else { MAC_SCREEN.clone() })
+}
+
+fn system() -> str { if std.os.macos() { "macOS" } else { "Windows" } }
+
+fn mark() -> str { if std.os.macos() { "mac:" } else { "win32:" } }
+
+pub fn id_of(win: u64) -> str { "${mark()}${std.text.fmt_hex_u64(win, 0)}" }
 
 /// The window an id stands for, 0 when it is none of ours.
 pub fn window_of(id: str) -> u64 {
-    if !id.starts_with("win32:") || id.len() > 22 { return 0 }
+    let from: u64 = mark().len()
+    if !id.starts_with(mark()) || id.len() > from + 16 { return 0 }
     let v: u64 = 0
-    for i in 6..id.len() {
+    for i in from..id.len() {
         let .Some(n) = std.enc.hex_nibble(id.byte(i)) else { return 0 }
         v = (v << 4) | n.to_u64()
     }
@@ -24,14 +40,20 @@ fn rect_of(b: bfazai.sys.Box) -> bfazai.Rect { bfazai.Rect { x: b.x.to_f64(), y:
 fn Desk.taken(mut d: Desk) fails { bfazai.Fail } {
     if !d.refused { return }
     d.refused = false
-    fail bfazai.Fail { msg: REFUSED.clone() }
+    fail bfazai.Fail { msg: if std.os.macos() { "macOS didn't take the input, or has no key for it" } else { REFUSED.clone() } }
+}
+
+fn win_offers(d: Desk) -> Offers needs { bfazai.sys.Sys } {
+    let there: bool = d.conn.dead == ""
+    if std.os.macos() { return Offers { input: there && bfazai.sys.mac_allows("input", false), capture: there && bfazai.sys.mac_allows("screen", false) } }
+    Offers { input: there, capture: there }
 }
 
 fn win_ready(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     if !bfazai.sys.at_desk() { fail bfazai.Fail { msg: AWAY.clone() } }
     let front: str = bfazai.sys.monitor_of(bfazai.sys.front_window())
     let found: Vec<bfazai.sys.Monitor> = bfazai.sys.monitors()
-    if found.is_empty() { fail bfazai.Fail { msg: "Windows shows no monitor" } }
+    if found.is_empty() { fail bfazai.Fail { msg: "${system()} shows no monitor" } }
     d.outputs = []
     for m in found { d.outputs.push(Output { name: m.name.clone(), label: m.name.clone(), rect: rect_of(m.at), focused: m.name == front, mode_w: m.at.w, mode_h: m.at.h }) }
     if !d.outputs.any({ o => o.focused }) { d.outputs[0].focused = true }
@@ -40,7 +62,7 @@ fn win_ready(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
 
 fn win_capture(d: Desk, at: u64) -> Image needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     let o: bfazai.sys.Box = bfazai.sys.Box { x: d.outputs[at].rect.x.to_i32(), y: d.outputs[at].rect.y.to_i32(), w: d.outputs[at].mode_w, h: d.outputs[at].mode_h }
-    let .Some(raw) = bfazai.sys.picture_of(o) else { fail bfazai.Fail { msg: "Windows gave no picture of ${d.outputs[at].name}" } }
+    let .Some(raw) = bfazai.sys.picture_of(o) else { fail bfazai.Fail { msg: if std.os.macos() && !bfazai.sys.mac_allows("screen", false) { MAC_SCREEN.clone() } else { "${system()} gave no picture of ${d.outputs[at].name}" } } }
     convert(raw.view_of(), o.w.to_u64(), o.h.to_u64(), o.w.to_u64() * 4, true, false, 0)
 }
 
@@ -55,6 +77,10 @@ pub fn win_windows() -> Vec<bfazai.windows.Window> needs { bfazai.sys.Sys } {
 
 fn win_arm(mut d: Desk) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
     win_ready(mut d)?
+    if std.os.macos() {
+        if !bfazai.sys.mac_allows("input", false) { fail bfazai.Fail { msg: MAC_INPUT.clone() } }
+        if bfazai.sys.mac_secret_input() { fail bfazai.Fail { msg: MAC_SECRET.clone() } }
+    }
     d.refused = false
     win_release(mut d)?
     if bfazai.sys.pointer_at() is .Some(p) { d.cursor = .Some(bfazai.Point { x: p.0.to_f64(), y: p.1.to_f64() }) }
@@ -83,8 +109,9 @@ fn win_button(mut d: Desk, code: u32, down: bool) needs { bfazai.sys.Sys } fails
 }
 
 fn win_key(mut d: Desk, code: u32, down: bool) needs { bfazai.sys.Sys } {
-    let vk: u16 = bfazai.sys.windows_key(code)
-    if vk == 0 || !bfazai.sys.press_key(vk, down) {
+    let vk: u16 = if std.os.macos() { 0 } else { bfazai.sys.windows_key(code) }
+    let done: bool = if std.os.macos() { bfazai.sys.mac_press(code, down) } else { vk != 0 && bfazai.sys.press_key(vk, down) }
+    if !done {
         d.refused = true
         return
     }

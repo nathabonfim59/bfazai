@@ -83,6 +83,8 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         },
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => bfazai.a11y.serve()?,
+        "voice-room" => if std.os.macos() { bfazai.speech.voice_room_on_mac()? },
+        "choose-room" => if std.os.macos() && rest.len() == 2 { bfazai.plugin.choose_room_on_mac(rest[0] == "files", rest[1])? },
         "plugin" => bfazai.plugin.command(rest)?,
         "view-room" => bfazai.stage.serve()?,
         "plugin-room" => bfazai.plugin.serve(""),
@@ -118,8 +120,9 @@ fn autostart(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } fails { Fail
     let exe: str = std.sys.Process.self_path() catch { _ => fail Fail { msg: "can't find my own program file" } }
     let h: bfazai.systemd.Host = bfazai.systemd.host(exe)
     let there: bool = std.os.windows()
-    let why: str = if args.is_empty() { "" } else { try { if there { bfazai.runkey.set(exe, args[0] == "on")? } else { h.set(args[0] == "on")? }; "" } catch { Fail { msg } => msg } }
-    let s: bfazai.autostart.State = if there { bfazai.runkey.state(exe) } else { h.state()? }
+    let mac: bool = std.os.macos()
+    let why: str = if args.is_empty() { "" } else { try { if there { bfazai.runkey.set(exe, args[0] == "on")? } else if mac { bfazai.loginitem.set(args[0] == "on")? } else { h.set(args[0] == "on")? }; "" } catch { Fail { msg } => msg } }
+    let s: bfazai.autostart.State = if there { bfazai.runkey.state(exe) } else if mac { bfazai.loginitem.state() } else { h.state()? }
     if why == "" && !args.is_empty() && args[0] == "off" { s = s.after_off() }
     std.sys.Stdio.write_out("${s.line()}\n")?
     if why != "" { std.sys.Stdio.write_out("${why.replace("\n", " ")}\n")? }

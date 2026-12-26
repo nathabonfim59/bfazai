@@ -37,6 +37,8 @@ pub struct Watch {
     room: Option<bfazai.sys.Child> = .None
     alive: u64 = 0
     told: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// That process may not see the user's input.
+    barred: bool = false
 }
 
 pub fn none() -> Watch { Watch {} }
@@ -111,7 +113,7 @@ fn made(real: str) -> bool { real.contains("/devices/virtual/") && !real.contain
 pub fn Watch.scan(mut w: Watch, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     if now < w.next_scan { return }
     w.next_scan = now + RESCAN
-    if std.os.windows() { return w.keep_room(now) }
+    if !std.os.linux() { return w.keep_room(now) }
     let entries: Vec<std.sys.DirEntry> = std.sys.Fs.list(INPUT_DIR) catch {
         std.sys.IoError { .. } => {
             w.listed = false
@@ -137,7 +139,7 @@ pub fn Watch.scan(mut w: Watch, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
 /// Why takeover cannot be relied on, or "".
 pub fn Watch.problem(w: Watch) -> str {
     if w.next_scan == 0 { return "Takeover detection hasn't started yet" }
-    if std.os.windows() && w.next_scan != std.u64.MAX { return if w.listed { "" } else { "Takeover detection isn't running" } }
+    if !std.os.linux() && w.next_scan != std.u64.MAX { return if w.listed { "" } else if w.barred { "macOS hasn't allowed bfazai to watch the keyboard and mouse" } else { "Takeover detection isn't running" } }
     if !w.listed { return "Takeover detection isn't running" }
     let keyboard: bool = w.devices.any({ d => !d.made && d.kind.keyboard })
     let pointer: bool = w.devices.any({ d => !d.made && d.kind.pointer })
@@ -153,7 +155,7 @@ pub fn Watch.watch(w: Watch, mut fds: Vec<bfazai.sys.PollFd>) {
 
 /// What the user did since the last call.
 pub fn Watch.read(mut w: Watch, now: u64) -> Vec<Touch> needs { bfazai.sys.Sys, std.sys.Clock } {
-    if std.os.windows() { return w.hear_room(now) }
+    if !std.os.linux() { return w.hear_room(now) }
     let out: Vec<Touch> = []
     let gone: Vec<i32> = []
     for i in 0..w.devices.len() {

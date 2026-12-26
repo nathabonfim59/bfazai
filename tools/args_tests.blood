@@ -13,3 +13,17 @@ test "an app on Windows is a program's name or a Store app's" {
     assert store_app("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App")
     for bad in ["x!App", "Microsoft.X_8wekyb3d8bbwe!", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!A pp", "..\\x_8wekyb3d8bbwe!App", "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App!x"] { assert !store_app(bad) }
 }
+
+test "what the tools say of themselves on a Mac names nothing of Linux" {
+    let all: str = for_mac(SCHEMAS)
+    for w in ["desktop entry", "Desktop entry", ".desktop"] { assert SCHEMAS.contains(w) && !all.contains(w) }
+    assert all.contains("super is Command") && all.contains("com.apple.Safari")
+    for line in all.lines() { if line != "" { assert try { std.json.Value.parse(line)? } is .Ok(_) } }
+}
+
+test "an app on a Mac is a name or an identifier, never a path or an option" {
+    for (given, option, app) in [("Safari", "-a", "Safari"), ("Visual Studio Code.app", "-a", "Visual Studio Code"), ("com.apple.Safari", "-b", "com.apple.Safari"), ("zoom.us", "-a", "zoom.us"), ("Música", "-a", "Música")] {
+        assert mac_app(given)? == (option.clone(), app.clone())
+    }
+    for bad in ["", " ", "-a", ".x", "/Applications/Safari.app", "a:b", "a;b", "$$(x)", "a|b", "~x", "a\nb", "a\u{202e}b"] { assert (try mac_app(bad)) is .Err(_) }
+}

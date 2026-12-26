@@ -1,9 +1,9 @@
 namespace bfazai.desk
 
 test "a window's id is one spelling of its number" {
-    assert(id_of(0x1a2b) == "win32:1a2b")
-    assert(window_of("win32:1a2b") == 0x1a2b)
-    for bad in ["win32:", "win32:0x1", "win32:01", "win32:1A", "window:1-2", "win32:11112222333344445", "win32:0 "] { assert(bad == "win32:0 " || window_of(bad) == 0) }
+    assert(id_of(0x1a2b) == "${mark()}1a2b")
+    assert(window_of("${mark()}1a2b") == 0x1a2b)
+    for bad in ["${mark()}", "${mark()}0x1", "${mark()}01", "${mark()}1A", "window:1-2", "${mark()}11112222333344445", "${mark()}0 "] { assert(window_of(bad) == 0) }
 }
 
 test "keys of the plans are keys of Windows" {

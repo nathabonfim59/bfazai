@@ -46,7 +46,7 @@ fn heard(path: str) -> (str, i32) needs { bfazai.sys.Sys } { (path.clone(), if p
 /// Looks at the environment's sockets.
 pub fn find() -> Session needs { bfazai.sys.Sys, std.sys.Env } {
     // The desk knows them.
-    if std.os.windows() { return Session { kind: .Other } }
+    if !std.os.linux() { return Session { kind: .Other } }
     let dir: str = variable("XDG_RUNTIME_DIR")
     let name: str = variable("WAYLAND_DISPLAY")
     let display: i32 = if name == "" { 0 } else { heard(if name.starts_with("/") { name } else { "$dir/$name" }).1 }
@@ -89,7 +89,7 @@ fn Session.front(s: Session) -> Option<Window> needs { bfazai.sys.Sys, std.sys.C
 
 /// The process of the focused window, 0 when there is none to tell.
 pub fn Session.focused_pid(s: Session) -> i64 needs { bfazai.sys.Sys, std.sys.Clock } {
-    if std.os.windows() { return bfazai.sys.window_pid(bfazai.sys.front_window()).to_i64() }
+    if !std.os.linux() { return bfazai.sys.window_pid(bfazai.sys.front_window()).to_i64() }
     match s.kind {
         .Niri => bfazai.niri.focused_pid(s.socket),
         .Sway => if s.front() is .Some(w) { w.pid } else { 0 },

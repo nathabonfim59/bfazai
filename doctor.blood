@@ -82,14 +82,15 @@ fn other_agent(k: bfazai.agent.Kind) -> Check needs { bfazai.sys.Sys, std.sys.Ho
 fn takeover(needed: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let w: bfazai.takeover.Watch = bfazai.takeover.none()
     w.scan(std.sys.Clock.now())
-    // On Windows it is a program that has to start first.
-    if std.os.windows() { for _ in 0..100 {
+    // On Windows and macOS it is a program that has to start first.
+    if !std.os.linux() { for _ in 0..100 {
         let _ = w.read(std.sys.Clock.now())
         if w.problem() == "" { break }
         std.sys.Clock.sleep(std.time.millis(30))
     } }
     let c: Check = Check { name: "Takeover", ok: "bfazai stops when you touch the keyboard or mouse", problem: w.problem(), required: needed }
     c.fix = if std.os.windows() { "Quit bfazai and start it again. A security program may be keeping it from seeing the keyboard and mouse." } else { "Run sudo usermod -aG input $$USER, then log out and back in." }
+    if std.os.macos() { c.fix = "Turn on bfazai in System Settings, Privacy & Security, Input Monitoring, then start it again." }
     w.close()
     c
 }
@@ -102,6 +103,13 @@ fn desktop() -> Vec<Check> needs { bfazai.sys.Sys, std.sys.Host } {
     let o: bfazai.desk.Offers = d.offers()
     let windows: bool = session.kind != .Other || d.knows_windows()
     d.close()
+    if std.os.macos() {
+        let place: str = "The screen must be unlocked and in your session."
+        return [
+            Check { name: "Screenshots", ok: "macOS lets bfazai see the screen", problem: if why != "" { why.clone() } else if o.capture { "" } else { "macOS doesn't let bfazai see the screen" }, fix: "Turn on bfazai in System Settings, Privacy & Security, Screen & System Audio Recording, then start it again. $place" },
+            Check { name: "Input", ok: "macOS lets bfazai use the mouse and keyboard", problem: if why != "" { why } else if o.input { "" } else { "macOS doesn't take input from bfazai" }, fix: "Turn on bfazai in System Settings, Privacy & Security, Accessibility. $place" },
+        ]
+    }
     if std.os.windows() {
         let fix: str = "Start bfazai in the session you are using, not as a service, and unlock the screen."
         return [
@@ -124,6 +132,11 @@ fn speech(settings: bfazai.config.Settings) -> Check needs { bfazai.sys.Sys, std
 
 fn accessibility() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Check = Check { name: "Accessibility", ok: "Apps tell bfazai the names of their buttons", required: false }
+    if std.os.macos() {
+        c.problem = if bfazai.sys.mac_allows("input", false) { "" } else { "macOS doesn't let bfazai read other apps" }
+        c.fix = "Turn on bfazai in System Settings, Privacy & Security, Accessibility. Without it the agent works from the picture of the screen alone."
+        return c
+    }
     if std.os.windows() {
         // It is another process that asks, as for the tools.
         let r: Option<str> = output([bfazai.sys.own_program(), "a11y-helper", "check"], bfazai.tools.clean_env())

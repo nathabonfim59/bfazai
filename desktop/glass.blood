@@ -162,7 +162,7 @@ pub fn Conn.home_of(c: Conn, surface: u32) -> bfazai.sys.Box needs { bfazai.sys.
 }
 
 /// The argument of `set_buffer_scale`.
-pub fn scale_args(s: f64) -> Args { if std.os.target() is .Windows { args().i32((s * PARTS).round().to_i32()) } else { args().i32(s.to_i32()) } }
+pub fn scale_args(s: f64) -> Args { if !std.os.linux() { args().i32((s * PARTS).round().to_i32()) } else { args().i32(s.to_i32()) } }
 
 /// Brings a surface's window to the front.
 pub fn Conn.come_forward(mut c: Conn, surface: u32) needs { bfazai.sys.Sys } { if c.pane_at(surface) is .Some(i) { bfazai.sys.take_front(c.g.panes[i].win) } }

@@ -509,7 +509,13 @@ const OTHER_FACES: u64 = 8
 /// out and drawn again.
 pub fn Type.learn(mut t: Type) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
     let before: u64 = t.faces.len()
+    let more: bool = false
     for c in std.mem.take(mut t.missing) {
+        if std.os.macos() {
+            if !t.sought.insert(c) || before == 0 || t.elsewhere(c) is .Some(_) { continue }
+            if t.faces.len() > t.own { if t.faces[t.own].take_shot(c) { more = true } } else if bfazai.font.shown_by_system(c) is .Some(f) { t.faces.push(f.clone()) }
+            continue
+        }
         if !t.sought.insert(c) || before == 0 || t.faces.len() >= t.own + OTHER_FACES || t.elsewhere(c) is .Some(_) { continue }
         for (path, which) in bfazai.font.others(c) {
             if bfazai.font.with(path, which, c) is .Some(f) {
@@ -518,7 +524,7 @@ pub fn Type.learn(mut t: Type) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
             }
         }
     }
-    t.faces.len() > before
+    more || t.faces.len() > before
 }
 
 /// The face that came for a character, if one did.

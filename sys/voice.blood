@@ -1,0 +1,69 @@
+/// The voices of macOS. It plays the sound itself.
+namespace bfazai.sys
+
+pub struct MacVoice {
+    pub id: str
+    pub name: str
+    pub lang: str
+    /// 1 to 3, the best.
+    pub quality: u64
+    /// Bells and singing robots, and a copy of someone's own voice.
+    pub novelty: bool
+    pub personal: bool
+}
+
+pub fn mac_voices() -> Vec<MacVoice> needs { Sys } {
+    let out: Vec<MacVoice> = []
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let all: u64 = msg(ns("AVSpeechSynthesisVoice"), "speechVoices")
+        for i in 0..msg(all, "count") {
+            let v: u64 = msg1(all, "objectAtIndex:", i)
+            let traits: u64 = msg(v, "voiceTraits")
+            out.push(MacVoice { id: said(msg(v, "identifier")), name: said(msg(v, "name")), lang: said(msg(v, "language")), quality: msg(v, "quality"), novelty: traits & 1 != 0, personal: traits & 2 != 0 })
+        }
+    }
+    out
+}
+
+/// What speaks; one for the process.
+pub fn mac_mouth() -> u64 needs { Sys } { msg(msg(ns("AVSpeechSynthesizer"), "alloc"), "init") }
+
+/// Begins to speak. Answers "", or which part failed. Without the voice macOS would take the user's usual
+/// one, which can be another app's.
+pub fn mac_speaks(mouth: u64, voice: str, text: str, rate: f64, volume: f64) -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        if mouth == 0 { return "play" }
+        let v: u64 = msg1(ns("AVSpeechSynthesisVoice"), "voiceWithIdentifier:", words(voice))
+        if v == 0 || said(msg(v, "identifier")) != voice { return "voice" }
+        let u: u64 = msg1(ns("AVSpeechUtterance"), "speechUtteranceWithString:", words(text))
+        if u == 0 { return "play" }
+        let _ = msg1(u, "setVoice:", v)
+        let _ = Sys.oc_send_with_small(u, sel("setRate:"), rate.to_f32())
+        let _ = Sys.oc_send_with_small(u, sel("setVolume:"), volume.to_f32())
+        let _ = msg1(mouth, "speakUtterance:", u)
+        return ""
+    }
+    "play"
+}
+
+/// Lets it go on for a moment; whether it still speaks.
+pub fn mac_speaking(mouth: u64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let _ = Sys.cf_run(words("kCFRunLoopDefaultMode"), 0.015, 0)
+        return is_so(mouth, "isSpeaking")
+    }
+    false
+}
+
+/// Stops the sound, and says whether that is certain.
+pub fn mac_hushes(mouth: u64) -> bool needs { Sys } {
+    let _ = msg1(mouth, "stopSpeakingAtBoundary:", 0)
+    for _ in 0..200 { if !mac_speaking(mouth) { return true } }
+    false
+}

@@ -100,7 +100,12 @@ fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails 
     let dir: str = private_home()?
     try {
         let mcp: str = "\n[mcp_servers.bfazai]\nargs = [\"mcp\"]\ncommand = ${toml(c.exe)}\nenabled = true\ndefault_tools_approval_mode = \"approve\"\nenv = { BFAZAI_SOCKET = ${toml(c.socket)}, BFAZAI_MCP_SESSION = ${toml(c.capability)} }\nomit_tools_from = [\"code_mode\", \"deferred\"]\nrequired = true\nstartup_readiness = \"connection\"\ntool_timeout_sec = 600.0\n"
-        write_private("$dir/own/config.toml", "$CODEX_CONFIG${if c.list { "" } else { mcp }}")?
+        let first: str = ""
+        if std.os.macos() {
+            write_private("$dir/$NO_LOGS", "")?
+            first = "log_dir = ${toml("$dir/$NO_LOGS")}\n"
+        }
+        write_private("$dir/own/config.toml", "$first$CODEX_CONFIG${if c.list { "" } else { mcp }}")?
         // A link, so that a login Codex renews is renewed for the user too. Links need a right on
         // Windows that few have: there it is a copy, and `keep_login` brings a renewed one back.
         let was: Vec<u8> = []
@@ -215,6 +220,10 @@ fn codex_line(mut a: Agent, line: Vec<u8>, mut out: Vec<Event>) -> str {
     match what {
         "initialize" => {
             if text_of(r, "codexHome") != "${a.dir}/own" { return "Codex did not use its private home" }
+            if std.os.macos() {
+                let why: str = codex_too_new(text_of(r, "userAgent"))
+                if why != "" { return why }
+            }
             a.io.put("{\"method\":\"initialized\"}")
             a.request("account/read", "{\"refreshToken\":false}")
         },

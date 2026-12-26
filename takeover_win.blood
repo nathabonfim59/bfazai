@@ -46,10 +46,12 @@ fn Watch.hear_room(mut w: Watch, now: u64) -> Vec<Touch> needs { bfazai.sys.Sys,
     for b in w.told.view_of() { match b {
         '.' => {
             w.listed = true
+            w.barred = false
             w.alive = now
         },
         '!' => {
             w.listed = false
+            w.barred = std.os.macos()
             w.alive = now
         },
         'E' => out.push(.Escape),

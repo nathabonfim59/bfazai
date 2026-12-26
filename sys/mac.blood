@@ -527,6 +527,29 @@ fn m_start_leader(program: str, argv: Vec<str>, env: Vec<str>) -> i32 needs { Sy
     fail SysError { code: 38, what: "start $program" }
 }
 
+/// The paths of the files a process has open, `.None` when it can't be told. Only of the user's own.
+pub fn open_files(pid: i32) -> Option<Vec<str>> needs { Sys } {
+    if std.os.target() is .MacOs {
+        // `struct proc_fdinfo`: a number and a kind, where 1 is a file.
+        let list: std.bytes.Bytes = std.bytes.Bytes.zeroed(65536)
+        let n: i32 = Sys.m_pid_info(pid, 1, 0, mut list.slice_mut(0, 65536), 65536) catch { std.os.Errno { .. } => 0 }
+        if n <= 0 || n >= 65536 { return .None }
+        let out: Vec<str> = []
+        for i in 0..n.to_u64() / 8 {
+            if std.bytes.load_u32_le(list.view_of(), i * 8 + 4) != 1 { continue }
+            // `struct vnode_fdinfowithpath`
+            let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(1200)
+            let got: i32 = Sys.m_file_info(pid, std.bytes.load_i32_le(list.view_of(), i * 8), 2, mut b.slice_mut(0, 1200), 1200) catch { std.os.Errno { .. } => 0 }
+            if got < 1200 { continue }
+            let name: std.bytes.Bytes = std.bytes.Bytes.new()
+            name.push_bytes(b.view_range(176, 1200))
+            out.push(text_of(name))
+        }
+        return .Some(out)
+    }
+    .None
+}
+
 // ---- the folders ----
 
 /// The folders the rest of bfazai asks for by the names they have on Linux. One the user set is kept.

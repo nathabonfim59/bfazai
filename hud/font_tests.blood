@@ -5,7 +5,7 @@ test "characters the main font lacks come from others" {
         provide { bfazai.sys.Sys } {
             let t: Type = typeface(bfazai.font.load())
             // Nothing to look for where there are no fonts for them.
-            if t.faces.is_empty() || bfazai.font.others(0x4f60).is_empty() { return }
+            if t.faces.is_empty() || !std.os.macos() && bfazai.font.others(0x4f60).is_empty() { return }
             let c: Canvas = canvas(420.0, 60.0, 1.5)
             let words: str = "Olá, 你好 한국 かな ✅ 🎉 ⚠️ x"
             c.fill(bfazai.Rect { x: 0.0, y: 0.0, w: 420.0, h: 60.0 }, 0.0, Color { r: 20, g: 20, b: 20 })

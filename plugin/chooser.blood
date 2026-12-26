@@ -59,7 +59,7 @@ fn path_of(uri: str) -> Option<str> {
 
 /// Asks with the desktop's own chooser; nothing when the user closes it.
 fn choose_files(files: bool, title: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    if std.os.windows() { return chosen_there(files, title)? }
+    if !std.os.linux() { return chosen_there(files, title)? }
     let c: bfazai.bus.Conn = bfazai.bus.session()?
     let got: Result<Vec<str>, bfazai.Fail> = try chosen(mut c, files, title)
     c.close()
@@ -103,7 +103,7 @@ fn at_work() -> Option<u64> needs { bfazai.sys.Sys, std.sys.Host } {
 
 const BUSY: str = "bfazai is working on a request. Choose the files when it is done"
 
-/// Windows' own chooser, in a process of its own that ends as soon as a request begins.
+/// The chooser of Windows or macOS, in a process of its own that ends as soon as a request begins.
 fn chosen_there(files: bool, title: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let .Some(turns) = at_work() else { fail bfazai.Fail { msg: BUSY.clone() } }
     let argv: Vec<str> = [bfazai.sys.own_program(), "choose-room", if files { "files" } else { "folders" }, title.clone()]
@@ -133,6 +133,8 @@ pub fn choose_room(files: bool, title: str) needs { bfazai.sys.Sys, bfazai.sys.C
     }
     std.sys.Stdio.write_out(out)?
 }
+
+pub fn choose_room_on_mac(files: bool, title: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } { std.sys.Stdio.write_out("{\"paths\":${json_list(bfazai.sys.choose_on_mac(files, title))}}")? }
 
 fn room_chooses(files: bool, title: str) -> Result<Vec<str>, str> needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } {
     bfazai.sys.begin_objects()

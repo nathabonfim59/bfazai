@@ -1,0 +1,15 @@
+namespace bfazai.speech
+
+fn apple(id: str, name: str, lang: str, quality: u64) -> bfazai.sys.MacVoice { bfazai.sys.MacVoice { id: id.clone(), name: name.clone(), lang: lang.clone(), quality, novelty: false, personal: false } }
+
+test "voices of macOS are sorted out" {
+    let own: bfazai.sys.MacVoice = apple("com.apple.speech.personalvoice.x", "Me", "en-US", 1)
+    own.personal = true
+    let (all, hidden) = apple_voices([
+        apple("com.apple.voice.compact.en-US.Samantha", "Samantha", "en-US", 1), apple("com.apple.voice.premium.pt-BR.Luciana", "Luciana", "pt-BR", 3),
+        apple("com.apple.eloquence.en-US.Eddy", "Eddy", "en-US", 1), apple("com.other.cloud", "Cloud", "en-GB", 3), apple("com.apple.voice.compact.de-DE.Anna", "Anna", "de-DE", 1), own,
+    ])
+    assert hidden == 2 && all.map { c => c.voice.name.clone() } == ["Samantha", "Luciana", "Eddy"]
+    assert all[1].grade < all[0].grade && all[0].grade < all[2].grade
+    assert apple_rate(100) == 0.5 && apple_rate(50) == 0.25 && apple_rate(200) == 0.75
+}

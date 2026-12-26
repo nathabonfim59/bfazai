@@ -520,14 +520,48 @@ fn launch_there(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.E
     }
 }
 
+/// An app's name or identifier on a Mac, with the option of `open` that takes it. A name may have spaces
+/// and any letters, but nothing that `open` would read as a path or an option.
+fn mac_app(raw: str) -> (str, str) fails { bfazai.Fail } {
+    let app: str = raw.trim().clone()
+    if app.ends_with(".app") { app = app[0..app.len() - 4].clone() }
+    let bad: str = if app == "" { "is empty" } else if std.text.char_count(app) > 128 { "is too long" } else if app.starts_with("-") || app.starts_with(".") { "can't start with \"-\" or \".\"" } else { "" }
+    for c in ["/", "\\", ":"] { if bad == "" && app.contains(c) { bad = "is a path" } }
+    // No shell is involved: a command line here is a mistake or an attack.
+    for c in [";", "|", "$$", "`", "<", ">", "\"", "*", "?", "~"] { if bad == "" && app.contains(c) { bad = "has characters no application name has" } }
+    for c in app.chars() {
+        let odd: bool = c < 0x20 || c >= 0x7f && c < 0xa0 || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff || c == 0xfffd
+        if bad == "" && odd { bad = "has characters no application name has" }
+    }
+    if bad != "" { fail bfazai.Fail { msg: "tools: launch_app: ${bfazai.quote(raw)} $bad; give an application name (\"Safari\") or bundle identifier (\"com.apple.Safari\")" } }
+    // Names with fewer dots are names: "zoom.us" is one.
+    let parts: Vec<str> = app.split(".")
+    (if parts.len() >= 3 && !parts.any({ x => !alnum(x.replace("-", "")) || x.starts_with("-") }) { "-b" } else { "-a" }, app)
+}
+
+fn launch_mac(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
+    let (option, app) = mac_app(str_arg(a, "app"))?
+    let label: str = str_arg(a, "label")
+    Prepared {
+        tool: "launch_app",
+        title: "Launching “${if label != "" { label } else { app.clone() }}”",
+        detail: "launch application $app",
+        mutates: true,
+        work: .Run { kind: .Helper, name: "launch_app", argv: ["/usr/bin/open", option, app.clone()], input: "", secs: HELPER_TIME, hint: "; check that $app is installed", done: "Launched $app." },
+    }
+}
+
 /// What opens a document or an address on this system.
 fn opener(what: str, linux: str) -> Vec<str> {
     if std.os.windows() { return [OWN.clone(), "hand", "open", what.clone()] }
+    // What it starts is launchd's child, so it outlives bfazai and has none of its permissions.
+    if std.os.macos() { return ["/usr/bin/open", what.clone()] }
     [linux.clone(), what.clone()]
 }
 
 fn launch_app(a: std.json.Value) -> Prepared needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } fails { bfazai.Fail } {
     if std.os.windows() { return launch_there(a)? }
+    if std.os.macos() { return launch_mac(a)? }
     let id: str = app_id(str_arg(a, "app"))?
     let label: str = str_arg(a, "label")
     Prepared {
@@ -599,7 +633,7 @@ fn clipboard_get() -> Prepared {
         work: .Run {
             kind: .Clipboard,
             name: "clipboard_get",
-            argv: if std.os.windows() { [OWN.clone(), "hand", "paste"] } else { ["wl-paste", "--no-newline", "--type", "text"] },
+            argv: if !std.os.linux() { [OWN.clone(), "hand", "paste"] } else { ["wl-paste", "--no-newline", "--type", "text"] },
             input: "",
             secs: CLIPBOARD_TIME,
             hint: "",
@@ -622,10 +656,10 @@ fn clipboard_set(a: std.json.Value) -> Prepared fails { bfazai.Fail } {
         work: .Run {
             kind: .Helper,
             name: "clipboard_set",
-            argv: if std.os.windows() { [OWN.clone(), "hand", "copy"] } else { ["wl-copy", "--type", "text/plain;charset=utf-8"] },
+            argv: if !std.os.linux() { [OWN.clone(), "hand", "copy"] } else { ["wl-copy", "--type", "text/plain;charset=utf-8"] },
             input: text,
             secs: CLIPBOARD_TIME,
-            hint: if std.os.windows() { "; another program may be holding it" } else { "; check that a Wayland session with wl-clipboard is available" },
+            hint: if !std.os.linux() { "; another program may be holding it" } else { "; check that a Wayland session with wl-clipboard is available" },
             done: "Copied $n characters to the clipboard.",
         },
     }

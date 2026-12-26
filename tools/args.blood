@@ -9,7 +9,7 @@ pub struct Tool {
 }
 
 /// The tools as this system has them.
-pub fn schemas() -> str { if std.os.windows() { for_windows(SCHEMAS) } else { SCHEMAS.clone() } }
+pub fn schemas() -> str { if std.os.windows() { for_windows(SCHEMAS) } else if std.os.macos() { for_mac(SCHEMAS) } else { SCHEMAS.clone() } }
 
 fn for_windows(all: str) -> str {
     all.replace("Launch an installed application by its desktop entry ID (the .desktop file name without the suffix, e.g. \\\"firefox\\\", \\\"org.gnome.Nautilus\\\", \\\"kitty\\\"). It starts the app; use windows afterwards to find its window. Fails if no such entry is installed.",
@@ -17,6 +17,13 @@ fn for_windows(all: str) -> str {
         .replace("Desktop entry ID, e.g. \\\"firefox\\\" or \\\"org.gnome.Nautilus.desktop\\\"", "Program name or Store app ID, e.g. \\\"notepad\\\" or \\\"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App\\\"")
         .replace("Run a shell command with /bin/sh -c", "Run one line with cmd.exe /d /s /c")
         .replace("also with &, nohup or setsid", "also with start /b")
+}
+
+fn for_mac(all: str) -> str {
+    all.replace("Launch an installed application by its desktop entry ID (the .desktop file name without the suffix, e.g. \\\"firefox\\\", \\\"org.gnome.Nautilus\\\", \\\"kitty\\\"). It starts the app; use windows afterwards to find its window. Fails if no such entry is installed.",
+        "Launch an installed application by name (e.g. \\\"Safari\\\", \\\"Visual Studio Code\\\") or bundle identifier (e.g. \\\"com.apple.Safari\\\"). No paths or arguments. It starts the app, or brings it forward if it is running; use windows afterwards to find its window. Fails if no such app is installed.")
+        .replace("Desktop entry ID, e.g. \\\"firefox\\\" or \\\"org.gnome.Nautilus.desktop\\\"", "Application name or bundle identifier, e.g. \\\"Safari\\\" or \\\"com.apple.Safari\\\"")
+        .replace("released in reverse order. Key names:", "released in reverse order. super is Command, alt is Option and ctrl is Control. Key names:")
 }
 
 fn load() -> Vec<Tool> {

@@ -48,7 +48,7 @@ pub fn keyboard(cedilla: bool) -> Keyboard {
         }
     }
     let k: Keyboard = Keyboard { keys: Map.new(), symbols, numbered, cedilla }
-    if std.os.target() is .Windows { k.usual() }
+    if !std.os.linux() { k.usual() }
     k
 }
 

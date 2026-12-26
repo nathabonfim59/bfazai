@@ -1,0 +1,83 @@
+/// The private folder of an agent on macOS, where a normal user has no folder in memory. It is on disk, in
+/// the caches, for the user alone and only while it is used; so nothing with a picture of the screen may
+/// ever be written there. OpenCode keeps them in its database and is refused. Codex keeps no history of
+/// such a thread, but copies its log into a database: that can't be opened, which is checked, and only
+/// versions whose source was read for this are let in.
+namespace bfazai.agent
+
+pub const NO_OPENCODE: str = "OpenCode isn't supported on macOS because it saves screenshots to disk. Choose Claude Code or Codex in Settings."
+
+/// The oldest version that knows the settings it gets, and the newest whose source was read for what it
+/// writes: the log database, the thread that is not kept and every new file under CODEX_HOME.
+const CODEX_OLDEST: [u64; 3] = [0, 177, 4]
+const CODEX_NEWEST: [u64; 2] = [0, 179]
+/// A plain file where Codex would make the folder of its logs.
+const NO_LOGS: str = "no-logs"
+
+/// Why others could get into a folder, or "".
+fn open_to_others(p: str, alone: bool) -> str needs { bfazai.sys.Sys } {
+    let i: bfazai.sys.Info = bfazai.sys.look_link(p) catch { _ => return "can't read $p" }
+    if i.what != .Folder { return "$p is not a folder" }
+    if i.uid.to_u64() != bfazai.sys.my_uid().to_u64() { return "$p belongs to someone else" }
+    if i.mode & 0o022 != 0 || alone && i.mode & 0o777 != 0o700 { return "others can get into $p" }
+    ""
+}
+
+fn private_on_disk() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let at: str = std.sys.Fs.resolve(std.sys.Env.var("HOME") ?? "") catch { std.sys.IoError { .. } => fail bfazai.Fail { msg: "can't find the home folder" } }
+    let why: str = open_to_others(at, false)
+    for name in ["Library", "Caches", "bfazai", "private"] {
+        if why != "" { break }
+        at = "$at/$name"
+        std.sys.Fs.create_dir_mode(at, 0o700) catch { std.sys.IoError { .. } => {} }
+        // One with more access is refused, never narrowed: something else made it.
+        why = open_to_others(at, name == "private")
+    }
+    if why != "" { fail bfazai.Fail { msg: "no private folder to run the agent in: $why" } }
+    sweep(at)
+    try {
+        let raw: Vec<u8> = std.sys.Random.bytes(12)?
+        let dir: str = "$at/bfazai-agent-${bfazai.sys.my_pid()}-${std.enc.hex_str(raw)}"
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        dir
+    } catch { std.sys.IoError { .. } => fail bfazai.Fail { msg: "can't make a private folder in $at" }, std.os.Errno { .. } => fail bfazai.Fail { msg: "can't make a private folder in $at" } }
+}
+
+/// Why this version of Codex can't be used here, or "", from what it calls itself: "bfazai/0.178.0 (...".
+fn codex_too_new(agent: str) -> str {
+    let first: str = agent.split(" ")[0].clone()
+    let at: str = if first.starts_with("bfazai/") { first[7..first.len()].clone() } else { "" }
+    let n: Vec<u64> = []
+    for p in at.split(".") { n.push(std.num.parse_u64(p) catch { std.Malformed { .. } => 9999999, std.Overflow { .. } => 9999999 }) }
+    if n.len() != 3 || n.any({ x => x == 9999999 }) { return "bfazai can't tell which version of Codex this is" }
+    let old: bool = n[0] == CODEX_OLDEST[0] && (n[1] < CODEX_OLDEST[1] || n[1] == CODEX_OLDEST[1] && n[2] < CODEX_OLDEST[2])
+    if old { return "Codex $at is too old; update it to ${CODEX_OLDEST[0]}.${CODEX_OLDEST[1]}.${CODEX_OLDEST[2]} or newer" }
+    if n[0] > CODEX_NEWEST[0] || n[1] > CODEX_NEWEST[1] { return "Codex $at is newer than ${CODEX_NEWEST[0]}.${CODEX_NEWEST[1]}, and nobody has checked yet what it writes to disk; use an older Codex, or Claude Code" }
+    ""
+}
+
+/// Whether one of these is a database of Codex whose name starts with `kind`, or a file beside it.
+fn has_database(files: Vec<str>, kind: str) -> bool {
+    for f in files {
+        let parts: Vec<str> = f.split("/")
+        let name: str = parts[parts.len() - 1].clone()
+        if name.starts_with(kind) && name.contains(".sqlite") { return true }
+    }
+    false
+}
+
+/// Why Codex may be writing its log to disk, or "". An organisation's settings outrank bfazai's and can
+/// name another folder, so what counts is what it has open. It always has its other database open: without
+/// that, the process that writes isn't in view.
+fn Agent.logs_open(a: Agent) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
+    let blocked: bool = (try bfazai.sys.look_link("${a.dir}/$NO_LOGS")) is .Ok(i) && i.what == .File && i.size == 0
+    if !blocked { return "Codex replaced the file that keeps its log off the disk" }
+    let family: bfazai.sys.Family = bfazai.sys.Family {}
+    let pids: Vec<i32> = [a.child.pid]
+    for p in bfazai.sys.below(a.child.pid, mut family) ?? [] { pids.push(p.pid) }
+    let files: Vec<str> = []
+    for p in pids { for f in bfazai.sys.open_files(p) ?? [] { files.push(f.clone()) } }
+    if has_database(files, "logs") { return "Codex opened a log database on disk" }
+    if !has_database(files, "state") { return "bfazai couldn't check which files Codex has open" }
+    ""
+}

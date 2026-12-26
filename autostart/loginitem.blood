@@ -1,0 +1,30 @@
+/// Starting at login on macOS: the app is one of the user's login items, which System Settings lists and
+/// where the user can turn it off too.
+namespace bfazai.loginitem
+
+const NO_APP: str = "Open bfazai from its app in your Applications folder first."
+
+fn state_of(there: bool, status: u64) -> bfazai.autostart.State {
+    if !there { return bfazai.autostart.State { reason: .Unavailable, detail: NO_APP.clone() } }
+    // What was never added is unknown to macOS too.
+    if status == 2 { bfazai.autostart.State { reason: .Approval } } else { bfazai.autostart.State { on: status == 1 } }
+}
+
+pub fn state() -> bfazai.autostart.State needs { bfazai.sys.Sys } { state_of(bfazai.sys.in_app(), bfazai.sys.login_status()) }
+
+pub fn set(on: bool) needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if !bfazai.sys.in_app() { fail bfazai.Fail { msg: NO_APP.clone() } }
+    let now: u64 = bfazai.sys.login_status()
+    if !on {
+        let why: str = if now == 1 || now == 2 { bfazai.sys.login_change(false) } else { "" }
+        if why != "" { fail bfazai.Fail { msg: "can't remove the login item: $why" } }
+        return
+    }
+    if now != 2 {
+        let why: str = bfazai.sys.login_change(true)
+        now = bfazai.sys.login_status()
+        // One the user turned off before can't be added over that.
+        if why != "" && now != 2 { fail bfazai.Fail { msg: "can't add the login item: $why" } }
+    }
+    if now == 2 { bfazai.sys.login_settings() }
+}

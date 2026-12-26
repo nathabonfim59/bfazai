@@ -304,6 +304,12 @@ fn refresh_health(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
     h.agent = bfazai.agent.missing(bfazai.agent.kind(b.settings.agent))
     h.input = if b.held { HELD.clone() } else { b.health.input.clone() }
     if !b.held && h.input == HELD { h.input = "" }
+    if std.os.macos() {
+        // The user can give and take these at any time.
+        let (input, capture) = bfazai.desk.denied()
+        if !b.held && h.input == "" || h.input.starts_with("macOS doesn't let") { h.input = input }
+        if h.capture == "" || h.capture.starts_with("macOS doesn't let") { h.capture = capture }
+    }
     if h == b.health { return }
     let lost: bool = h.takeover != "" && h.takeover != b.health.takeover
     b.health = h.clone()
@@ -322,8 +328,9 @@ pub fn Brain.check_desktop(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } 
     let why: str = try { b.tools.desk.ready()?; "" } catch { bfazai.Fail { msg } => msg }
     if why == "" {
         let o: bfazai.desk.Offers = b.tools.desk.offers()
-        if !o.input { b.health.input = bfazai.windows.NO_INPUT.clone() }
-        if !o.capture { b.health.capture = bfazai.windows.NO_CAPTURE.clone() }
+        let (input, capture) = bfazai.desk.denied()
+        if !o.input { b.health.input = if input != "" { input } else { bfazai.windows.NO_INPUT.clone() } }
+        if !o.capture { b.health.capture = if capture != "" { capture } else { bfazai.windows.NO_CAPTURE.clone() } }
     } else {
         b.health.input = why.clone()
         b.health.capture = why

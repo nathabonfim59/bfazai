@@ -1,0 +1,10 @@
+namespace bfazai.loginitem
+
+test "a login item is on, off, or waits for the user" {
+    assert state_of(true, 1) == bfazai.autostart.State { on: true }
+    for off in [0u64, 3] { assert state_of(true, off) == bfazai.autostart.State {} }
+    let waits: bfazai.autostart.State = state_of(true, 2)
+    assert !waits.on && waits.can_change() && waits.note().contains("Login Items")
+    assert bfazai.autostart.read(waits.line()) == .Some(waits.clone())
+    assert !state_of(false, 1).can_change()
+}

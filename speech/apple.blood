@@ -1,0 +1,92 @@
+/// macOS: its own voices, spoken by a process of its own, `bfazai voice-room`, with the same messages as the
+/// local model's program.
+namespace bfazai.speech
+
+const NO_APPLE: str = "macOS has no voice bfazai can use"
+/// The voices that come with macOS or from its settings; other apps' have names of their own, and may ask
+/// a server.
+const APPLE: str = "com.apple."
+
+fn apple_voices(all: Vec<bfazai.sys.MacVoice>) -> (Vec<Candidate>, u64) {
+    let out: Vec<Candidate> = []
+    let hidden: u64 = 0
+    for v in all {
+        let lang: str = v.lang.replace("_", "-")
+        let first: str = std.text.ascii_lower_str(lang.split("-")[0])
+        if first != "en" && first != "pt" { continue }
+        if !v.id.starts_with(APPLE) || v.personal {
+            hidden += 1
+            continue
+        }
+        // Premium, enhanced, then the small ones; then the old ones and a screen reader's of the eighties.
+        let grade: u64 = if v.novelty { 5 } else if v.id.starts_with("${APPLE}eloquence.") { 4 } else if v.id.starts_with("${APPLE}speech.synthesis.") { 3 } else { 3 - std.num.clamp(v.quality, 1, 3) }
+        out.push(Candidate { voice: Voice { id: v.id.clone(), name: plain_text(v.name), lang }, grade })
+    }
+    (out, hidden)
+}
+
+/// 0 to 1, with 0.5 as the normal speed. The upper half is much faster than twice that, so 200 percent
+/// stays in the middle of it.
+fn apple_rate(speed: u64) -> f64 { if speed <= 100 { speed.to_f64() / 200.0 } else { 0.5 + (speed.to_f64() - 100.0) / 400.0 } }
+
+/// Why the system's own voices can't be used, or "".
+fn there_problem() -> str needs { bfazai.sys.Sys } {
+    if !std.os.macos() { return sapi_problem(sapi_now()) }
+    if apple_voices(bfazai.sys.mac_voices()).0.is_empty() { "$NO_APPLE. Add one in System Settings, Accessibility, Read & Speak" } else { "" }
+}
+
+fn there_listed() -> Voices needs { bfazai.sys.Sys } {
+    if !std.os.macos() { return sapi_listed(sapi_now()) }
+    let (all, hidden) = apple_voices(bfazai.sys.mac_voices())
+    Voices { list: listed(all), hidden }
+}
+
+fn there_choice(u: Utterance) -> Result<str, End> needs { bfazai.sys.Sys } {
+    if !std.os.macos() { return sapi_choice(sapi_now(), u) }
+    match choose(apple_voices(bfazai.sys.mac_voices()).0, u, NO_APPLE) {
+        .Err(e) => .Err(e.clone()),
+        .Ok(v) => .Ok(v.id.clone()),
+    }
+}
+
+/// The process that speaks, until its input closes.
+pub fn voice_room_on_mac() needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    let mouth: u64 = bfazai.sys.mac_mouth()
+    if mouth == 0 { return room_says("error", 0, "start")? }
+    room_says("ready", 0, "")?
+    let io: bfazai.sys.Lines = bfazai.sys.lines(MAX_EVENT)
+    let speaks: u64 = 0
+    // Whether it was heard to speak, and until when it may take to begin.
+    let heard: bool = false
+    let begin_by: u64 = 0
+    while !io.ended && !io.too_long {
+        if speaks == 0 { let _ = bfazai.sys.wait_one(0, bfazai.sys.POLLIN, 60_000) } else if bfazai.sys.mac_speaking(mouth) { heard = true } else if heard || std.sys.Clock.now() >= begin_by {
+            room_says("done", speaks, "")?
+            speaks = 0
+        }
+        // Reading would wait when there is nothing.
+        if !bfazai.sys.wait_one(0, bfazai.sys.POLLIN, 0) { continue }
+        io.fill(0)
+        while io.next() is .Some(line) {
+            let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return }
+            let id: u64 = if v.get_view("id") is .Some(n) { n.as_u64() ?? 0 } else { 0 }
+            if said(v, "op") == "stop" && id == speaks && speaks != 0 {
+                // Without certainty the process ends, and any sound with it.
+                if !bfazai.sys.mac_hushes(mouth) { return }
+                room_says("stopped", id, "")?
+                speaks = 0
+            }
+            if said(v, "op") == "speak" {
+                if speaks != 0 { let _ = bfazai.sys.mac_hushes(mouth) }
+                let speed: u64 = if v.get_view("speed") is .Some(n) { n.as_u64() ?? 100 } else { 100 }
+                let volume: u64 = if v.get_view("volume") is .Some(n) { n.as_u64() ?? 80 } else { 80 }
+                let why: str = bfazai.sys.mac_speaks(mouth, said(v, "voice"), said(v, "text"), apple_rate(std.num.clamp(speed, 50, 200)), std.num.clamp(volume, 1, 100).to_f64() / 100.0)
+                speaks = if why == "" { id } else { 0 }
+                heard = false
+                begin_by = std.sys.Clock.now() + 1000 * bfazai.MS
+                room_says(if why == "" { "started" } else { "error" }, id, why)?
+            }
+        }
+    }
+    if speaks != 0 { let _ = bfazai.sys.mac_hushes(mouth) }
+}

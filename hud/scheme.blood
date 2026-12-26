@@ -27,7 +27,7 @@ pub fn none() -> Scheme { Scheme { c: bfazai.bus.Conn { fd: -1, dead: "none", in
 
 /// Connects and asks, without waiting.
 pub fn open() -> Scheme needs { bfazai.sys.Sys, std.sys.Env } {
-    if std.os.windows() {
+    if !std.os.linux() {
         let s: Scheme = none()
         s.look()
         return s
@@ -79,7 +79,7 @@ pub fn Scheme.watch(s: Scheme, mut fds: Vec<bfazai.sys.PollFd>) {
 
 /// Reads what is there; true when the preference became known or changed.
 pub fn Scheme.pump(mut s: Scheme) -> bool needs { bfazai.sys.Sys } {
-    if std.os.windows() {
+    if !std.os.linux() {
         return s.look()
     }
     if s.c.fd < 0 { return false }

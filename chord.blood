@@ -70,10 +70,17 @@ fn capital(w: str) -> str {
 }
 
 /// Its keys as they are written on the keyboard.
-pub fn Chord.caps(c: Chord) -> Vec<str> {
+pub fn Chord.caps(c: Chord) -> Vec<str> { c.caps_on(std.os.macos()) }
+
+fn Chord.caps_on(c: Chord, mac: bool) -> Vec<str> {
     let all: Vec<str> = []
     for part in c.text().split("+") {
         let w: str = part.clone()
+        let own: str = if !mac { "" } else { match w { "ctrl" => "Control", "alt" => "Option", "win" => "Command", "enter" => "Return", "backspace" => "Delete", "delete" => "Forward Delete", _ => "" } }
+        if own != "" {
+            all.push(own)
+            continue
+        }
         all.push(match w {
             "pageup" => "Page Up",
             "pagedown" => "Page Down",
@@ -89,7 +96,7 @@ pub fn Chord.wrong(c: Chord) -> str {
     let n: u64 = 0
     for m in NAMES { if c.mods & m.1 != 0 { n += 1 } }
     if c.text() == "" { return "That key can't be used" }
-    if n >= 2 || n == 1 && c.vk >= 0x70 && c.vk < 0x88 { "" } else { "Use at least two of Ctrl, Alt, Shift and Win, or one with a function key" }
+    if n >= 2 || n == 1 && c.vk >= 0x70 && c.vk < 0x88 { "" } else { "Use at least two of ${if std.os.macos() { "Control, Option, Shift and Command" } else { "Ctrl, Alt, Shift and Win" }}, or one with a function key" }
 }
 
 /// What a setting means, `.None` for no shortcut.

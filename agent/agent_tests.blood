@@ -149,3 +149,10 @@ test "a picture the API refused is a notice, not a reply" {
     let said: str = r#"{"type":"assistant","uuid":"u2","message":{"id":"y","content":[{"type":"text","text":"Done."}]}}"#
     assert feed(mut a, [INIT, lost, said]) == "verified [Claude couldn't read a screenshot and goes on without it] y=Done. "
 }
+
+test "Codex on a Mac is one whose files are known, with its log kept off the disk" {
+    assert codex_too_new("bfazai/0.177.4 (Mac OS 15.1; arm64) x") == "" && codex_too_new("bfazai/0.179.9 (x)") == ""
+    for bad in ["bfazai/0.177.3 (x)", "bfazai/0.180.0 (x)", "bfazai/1.0.0 (x)", "bfazai/0.178.0-alpha.1 (x)", "other/0.178.0 (x)", ""] { assert codex_too_new(bad) != "" }
+    let files: Vec<str> = ["/a/own/state_5.sqlite", "/a/own/state_5.sqlite-wal", "/logs/x"]
+    assert has_database(files, "state") && !has_database(files, "logs") && has_database(["/x/logs_2.sqlite-wal"], "logs")
+}

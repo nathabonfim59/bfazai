@@ -13,9 +13,11 @@ pub enum Reason {
     Elsewhere
     /// It starts another copy of bfazai; turning it on again corrects that.
     OtherCopy
+    /// The system waits for the user to allow it.
+    Approval
 }
 
-const REASONS: [(Reason, str); 4] = [(.Plain, "plain"), (.Unavailable, "unavailable"), (.Elsewhere, "elsewhere"), (.OtherCopy, "other-copy")]
+const REASONS: [(Reason, str); 5] = [(.Plain, "plain"), (.Unavailable, "unavailable"), (.Elsewhere, "elsewhere"), (.OtherCopy, "other-copy"), (.Approval, "approval")]
 
 /// What happens at the next login.
 @derive(Eq, Show)
@@ -42,7 +44,7 @@ pub fn read(line: str) -> Option<State> {
 }
 
 /// Whether the user can turn it on or off here.
-pub fn State.can_change(s: State) -> bool { s.reason == .Plain || s.reason == .OtherCopy }
+pub fn State.can_change(s: State) -> bool { s.reason == .Plain || s.reason == .OtherCopy || s.reason == .Approval }
 
 /// The state after bfazai turned its part off: what still starts it isn't bfazai's.
 pub fn State.after_off(s: State) -> State {
@@ -56,6 +58,7 @@ pub fn State.note(s: State) -> str {
     let words: str = match s.reason {
         .Plain => return "",
         .Unavailable => return if s.detail == "" { "bfazai can't change this here." } else { "bfazai can't change this here. ${s.detail}" },
+        .Approval => return "macOS has it turned off. Allow bfazai in System Settings, General, Login Items",
         .Elsewhere => "Something you set up starts bfazai. Remove it there to turn this off",
         .OtherCopy => "This starts another copy of bfazai. Turn it off and on again to start this one",
     }

@@ -153,7 +153,7 @@ fn Hud.connect(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai
     let faces: Vec<bfazai.font.Font> = bfazai.font.load()
     if faces.is_empty() { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
     h.letters = bfazai.paint.typeface(move faces)
-    h.motion.still = if std.os.windows() { !bfazai.sys.wants_motion() } else { (bfazai.doctor.output(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], bfazai.tools.clean_env()) ?? "").trim() == "false" }
+    h.motion.still = if !std.os.linux() { !bfazai.sys.wants_motion() } else { (bfazai.doctor.output(["gsettings", "get", "org.gnome.desktop.interface", "enable-animations"], bfazai.tools.clean_env()) ?? "").trim() == "false" }
     h.conn = bfazai.wl.dial()?
     h.registry = h.conn.new_id()
     h.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(h.registry))
@@ -678,7 +678,7 @@ fn Hud.place(mut h: Hud, at: bfazai.Rect, near: bfazai.Point) -> Option<Pane> {
 
 /// How large things are drawn at a place, on Windows.
 fn size_at(p: bfazai.Point) -> f64 needs { bfazai.sys.Sys } {
-    if !std.os.windows() { return 1.0 }
+    if std.os.linux() { return 1.0 }
     bfazai.sys.room_at(bfazai.sys.Box { x: p.x.floor().to_i32(), y: p.y.floor().to_i32(), w: 1, h: 1 }).dpi.to_f64() / 96.0
 }
 
@@ -934,7 +934,7 @@ fn Hud.refresh(mut h: Hud, now: u64) needs { bfazai.sys.Sys, std.sys.Host } fail
     if h.view.tick(now) { h.touch() }
     if h.view.visible() && h.capsule.is_empty() && !h.hidden {
         let scale: f64 = 1.0
-        if std.os.windows() { scale = h.conn.dots(0) } else { for o in h.outputs { scale = scale.max(whole_scale(o.scale)) } }
+        if !std.os.linux() { scale = h.conn.dots(0) } else { for o in h.outputs { scale = scale.max(whole_scale(o.scale)) } }
         let anchor: u32 = if h.bottom { 2 } else { 1 }
         let p: Pane = h.pane(0, bfazai.Rect { x: 0.0, y: 0.0, w: bfazai.view.WIDTH, h: bfazai.view.HEIGHT }, scale, anchor, ((if h.bottom { MARGIN_LOW - bfazai.view.BELOW } else { MARGIN - bfazai.view.ABOVE }).to_i32(), 0))
         h.capsule.push(p)

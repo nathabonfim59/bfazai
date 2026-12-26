@@ -31,6 +31,8 @@ pub enum Do {
     Binds
     /// Adds the user to the input group.
     Group
+    /// Asks macOS for one of `MAC_WANTS`.
+    Allow(u64)
     /// Asks for new keys for the shortcut to talk (0) or to type (1), and leaves it without any.
     Keys(u64)
     NoKeys(u64)
@@ -39,7 +41,7 @@ pub enum Do {
 }
 
 /// What the window has to carry out.
-pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group, Voice(Voicing), Plugins, Choose { files: bool, title: str }, Keys(bool) }
+pub enum Job { Nothing, Save, Forget(str), Check, List, Copy(str), New, Startup(bool), Group, Allow(u64), Voice(Voicing), Plugins, Choose { files: bool, title: str }, Keys(bool) }
 
 /// Something the keyboard can reach. Tab goes from group to group, the arrows within one.
 @derive(Copy)
@@ -50,6 +52,14 @@ struct Stop {
     /// It scrolls with the page.
     moves: bool
 }
+
+/// What macOS lets bfazai do only when the user said so: what `sys.mac_allows` calls it, its name there,
+/// what it is for, and its page in System Settings.
+pub const MAC_WANTS: [(str, str, str, str); 3] = [
+    ("screen", "Screen Recording", "To take the screenshots the agent works from, and to read the titles of windows. bfazai records no sound. It counts when bfazai starts the next time.", "Privacy_ScreenCapture"),
+    ("input", "Accessibility", "To click and type, bring windows to the front, and read buttons and fields by name.", "Privacy_Accessibility"),
+    ("listen", "Input Monitoring", "To notice when you use the mouse or keyboard, and stop. What you type is never kept.", "Privacy_ListenEvent"),
+]
 
 pub struct Pages {
     pub tab: u64 = 0
@@ -99,6 +109,8 @@ pub struct Pages {
     /// Where the user stands with the input group, the command that adds them, and how that went.
     pub group: bfazai.inputgroup.Standing = .Unknown
     pub group_command: str = ""
+    /// What macOS doesn't allow bfazai yet, by its place in `MAC_WANTS`.
+    pub denied: Vec<u64> = []
     pub group_note: str = ""
     pub adding: bool = false
     /// What the last change led to.
@@ -482,6 +494,7 @@ fn Pages.act_on(mut p: Pages, what: Do) -> Job {
             p.group_note = ""
             return .Group
         },
+        .Allow(i) => return if p.busy { .Nothing } else { .Allow(i) },
         .Check => return .Check,
         .Keys(k) => {
             p.keys_for = .Some(k)

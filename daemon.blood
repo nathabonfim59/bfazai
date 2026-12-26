@@ -191,7 +191,7 @@ const LOG_EVERY: u64 = 60_000_000_000
 
 /// Runs until SIGINT or SIGTERM.
 pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    if !std.os.windows() && (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail bad("WAYLAND_DISPLAY is not set; bfazai runs inside a Wayland session") }
+    if std.os.linux() && (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail bad("WAYLAND_DISPLAY is not set; bfazai runs inside a Wayland session") }
     let found: bfazai.config.Settings = bfazai.config.load()?
     let judged: bfazai.config.Judged = bfazai.config.guard(found) catch {
         bfazai.Fail { msg } => {

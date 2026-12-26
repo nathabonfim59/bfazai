@@ -398,6 +398,9 @@ pub fn host(origin: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.F
 /// Their names and their folders below the folder for settings.
 const BROWSERS: [(str, str); 5] = [("chrome", "google-chrome"), ("chromium", "chromium"), ("edge", "microsoft-edge"), ("helium", "net.imput.helium"), ("brave", "BraveSoftware/Brave-Browser")]
 
+/// Their folders in "Application Support" on macOS. Brave looks where Chrome does.
+const MAC_BROWSERS: [str; 5] = ["Google/Chrome", "Chromium", "Microsoft Edge", "net.imput.helium", "Google/Chrome"]
+
 pub fn browser_names() -> str {
     let out: Vec<str> = []
     for b in BROWSERS { out.push(b.0.clone()) }
@@ -447,6 +450,12 @@ pub fn install(which: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fa
     }
     for b in some {
         let path: str = "$root/${b.1}/NativeMessagingHosts/$HOST_NAME.json"
+        if std.os.macos() {
+            // Browsers there don't follow XDG_CONFIG_HOME.
+            let at: u64 = BROWSERS.to_vec().find_index({ x => x.0 == b.0 }) ?? 0
+            path = "${std.sys.Env.var("HOME") ?? ""}/Library/Application Support/${MAC_BROWSERS[at]}/NativeMessagingHosts/$HOST_NAME.json"
+            if out.contains(path) { continue }
+        }
         put(path, "$json\n")?
         out.push(path)
     }
@@ -457,6 +466,6 @@ pub fn install(which: str) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fa
 pub fn extension_dir() -> str needs { std.sys.Host } {
     let exe: str = std.sys.Process.self_path() catch { _ => "" }
     let up: str = std.path.parent(std.path.parent(exe) catch { NotFound { .. } => "/" }) catch { NotFound { .. } => "/" }
-    for d in ["$up/share/bfazai/extension", "$up/extension", "${std.path.parent(exe) ?? up}/extension"] { if std.sys.Fs.exists("$d/manifest.json") ?? false { return d.clone() } }
+    for d in ["$up/Resources/extension", "$up/share/bfazai/extension", "$up/extension", "${std.path.parent(exe) ?? up}/extension"] { if std.sys.Fs.exists("$d/manifest.json") ?? false { return d.clone() } }
     ""
 }

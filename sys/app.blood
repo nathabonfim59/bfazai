@@ -1,0 +1,62 @@
+/// The app that this program is in on macOS, as the system knows it: whether it is in one, starting it at
+/// login, the permissions the user gives it, and its chooser of files.
+namespace bfazai.sys
+
+/// Whether this program runs from an app, which is all macOS can start at login.
+pub fn in_app() -> bool needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    let b: u64 = msg(ns("NSBundle"), "mainBundle")
+    msg(b, "bundleIdentifier") != 0 && said(msg(b, "bundlePath")).ends_with(".app")
+}
+
+/// The folder of that app's other files, or "".
+pub fn app_files() -> str needs { Sys } { if std.os.macos() && in_app() { said(msg(msg(ns("NSBundle"), "mainBundle"), "resourcePath")) } else { "" } }
+
+fn login_item() -> u64 needs { Sys } { msg(ns("SMAppService"), "mainAppService") }
+
+/// 0 not there, 1 on, 2 the user has to allow it, 3 unknown.
+pub fn login_status() -> u64 needs { Sys } {
+    let p: u64 = pool()
+    defer drained(p)
+    msg(login_item(), "status")
+}
+
+/// Puts the app into the user's login items, or takes it out. Answers why it failed, or "".
+pub fn login_change(on: bool) -> str needs { Sys } {
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let at: u64 = Sys.m_alloc(1, 8)
+        if at == 0 { return "no memory" }
+        defer Sys.m_free(at)
+        if msg1(login_item(), if on { "registerAndReturnError:" } else { "unregisterAndReturnError:" }, at) & 255 != 0 { return "" }
+        let why: str = said(msg(std.bytes.load_u64_le(memory_at(at, 8), 0), "localizedDescription"))
+        return if why == "" { "macOS gave no reason" } else { why }
+    }
+    "not a Mac"
+}
+
+pub fn login_settings() needs { Sys } { let _ = msg(ns("SMAppService"), "openSystemSettingsLoginItems") }
+
+/// The system's own chooser. Nothing when the user closes it; it runs until then, so it has a process of its own.
+pub fn choose_on_mac(files: bool, title: str) -> Vec<str> needs { Sys } {
+    let out: Vec<str> = []
+    if std.os.target() is .MacOs {
+        let p: u64 = pool()
+        defer drained(p)
+        let app: u64 = mac_app()
+        let c: u64 = msg(ns("NSOpenPanel"), "openPanel")
+        let _ = msg1(c, "setCanChooseFiles:", if files { 1 } else { 0 })
+        let _ = msg1(c, "setCanChooseDirectories:", if files { 0 } else { 1 })
+        let _ = msg1(c, "setAllowsMultipleSelection:", 1)
+        let _ = msg1(c, "setMessage:", words(title))
+        // Above the window that asked, which belongs to another process.
+        let _ = msg1(c, "setLevel:", 8)
+        let _ = msg1(app, "activateIgnoringOtherApps:", 1)
+        if msg(c, "runModal") != 1 { return out }
+        let all: u64 = msg(c, "URLs")
+        for i in 0..msg(all, "count") { out.push(said(msg(msg1(all, "objectAtIndex:", i), "path"))) }
+    }
+    out
+}

@@ -267,7 +267,7 @@ fn over(move c: bfazai.bus.Conn, state: bfazai.State, yolo: bool) -> Tray { Tray
 
 /// Puts the icon up, now or whenever a tray appears. `.None` without a session bus.
 pub fn open(state: bfazai.State, yolo: bool) -> Option<Tray> needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } {
-    if std.os.windows() { return .Some(over(bfazai.bus.Conn { fd: -1, dead: "none", inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }, state, yolo)) }
+    if !std.os.linux() { return .Some(over(bfazai.bus.Conn { fd: -1, dead: "none", inbuf: std.bytes.Bytes.new(), out: std.bytes.Bytes.new() }, state, yolo)) }
     let c: bfazai.bus.Conn = bfazai.bus.session() catch { bfazai.Fail { .. } => return .None }
     let t: Tray = over(move c, state, yolo)
     let rule: str = "type='signal',sender='$BUS',interface='$BUS',member='NameOwnerChanged',arg0='$WATCHER'"
@@ -284,7 +284,7 @@ pub fn Tray.watch(t: Tray, mut fds: Vec<bfazai.sys.PollFd>) {
 
 /// Answers the tray and tells it what changed.
 pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sys.Sys, std.sys.Host } {
-    if std.os.windows() {
+    if !std.os.linux() {
         t.state = state
         t.yolo = yolo
         t.pump_room(std.sys.Clock.now())

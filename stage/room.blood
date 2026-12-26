@@ -238,7 +238,7 @@ fn Room.mode(r: Room) -> str { if r.scene is .Some(s) { s.view.mode.clone() } el
 
 /// The screen it is on, or the one it is likely to get.
 fn Room.screen(r: Room) -> bfazai.Rect needs { bfazai.sys.Sys } {
-    if std.os.windows() {
+    if !std.os.linux() {
         // There a screen is told in pixels.
         let (o, by) = (r.conn.home_of(r.surface), r.conn.dots(r.surface))
         return boxed(0.0, 0.0, o.w.to_f64() / by, o.h.to_f64() / by)
@@ -249,7 +249,7 @@ fn Room.screen(r: Room) -> bfazai.Rect needs { bfazai.sys.Sys } {
 }
 
 fn Room.scale(r: Room) -> f64 needs { bfazai.sys.Sys } {
-    if std.os.windows() { return r.conn.dots(r.surface) }
+    if !std.os.linux() { return r.conn.dots(r.surface) }
     let s: f64 = 1.0
     for o in r.outputs { if o.obj == r.on || r.on == 0 { s = s.max(o.scale) } }
     s.ceil().min(4.0)

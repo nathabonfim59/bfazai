@@ -119,9 +119,9 @@ pub fn text(s: str) -> Plan fails { bfazai.Fail } {
             let at: u64 = 0
             while at < cell.len() {
                 // Windows gets single keys, which some apps lose when they come all at once.
-                let end: u64 = piece_end(cell, at, if std.os.windows() { 32 } else { 1024 })
+                let end: u64 = piece_end(cell, at, if !std.os.linux() { 32 } else { 1024 })
                 ops.push(.Text(cell[at..end].clone()))
-                if std.os.windows() { ops.push(.Sleep(10)) }
+                if !std.os.linux() { ops.push(.Sleep(10)) }
                 at = end
             }
         }

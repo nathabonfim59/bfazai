@@ -82,7 +82,7 @@ pub fn over(fd: i32) -> Conn {
 
 /// Connects to `$WAYLAND_DISPLAY`.
 pub fn dial() -> Conn needs { bfazai.sys.Sys, std.sys.Env } fails { bfazai.Fail } {
-    if std.os.target() is .Windows { return glass()? }
+    if !std.os.linux() { return glass()? }
     let name: str = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
     let dir: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
     if name == "" || (!name.starts_with("/") && dir == "") {

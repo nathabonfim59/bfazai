@@ -1,6 +1,55 @@
 /// Glyphs that have their own colors: pictures in the font (CBDT), or outlines laid over each other (COLR).
 namespace bfazai.font
 
+/// How large the system draws a character, to be made smaller from.
+const SHOT: u64 = 96
+const SHOTS_MOST: u64 = 400
+
+/// A character that the system drew.
+struct Shot {
+    c: u64
+    wide: f64
+    left: u64
+    base: u64
+    img: image.Image
+    /// It has colors of its own.
+    tinted: bool
+}
+
+/// A font to put such characters in, with its first one.
+pub fn shown_by_system(c: u32) -> Option<Font> needs { bfazai.sys.Sys } {
+    let .Some(s) = shot(c) else { return .None }
+    .Some(Font { raw: std.bytes.Bytes.new(), dir: 0, cff: .None, pictures: 0, places: 0, layers: 0, colors: 0, units: 1.0, long_loca: false, loca: 0, glyf: 0, hmtx: 0, metrics: 1, glyphs: 0, cmap: 0, format: 0, ascent: 0.0, descent: 0.0, shots: [s] })
+}
+
+fn shot(c: u32) -> Option<Shot> needs { bfazai.sys.Sys } {
+    let .Some(l) = bfazai.sys.drawn_letter(c, SHOT) else { return .None }
+    let tinted: bool = false
+    for i in 0..l.px.len() / 4 { if l.px[i * 4] > 8 || l.px[i * 4 + 1] > 8 || l.px[i * 4 + 2] > 8 { tinted = true } }
+    .Some(Shot { c: c.to_u64(), wide: l.wide, left: l.left, base: l.base, img: image.Image { w: l.side.to_u32(), h: l.side.to_u32(), pixels: l.px.clone() }, tinted })
+}
+
+/// Adds a character to such a font. Answers whether it did.
+pub fn Font.take_shot(mut f: Font, c: u32) -> bool needs { bfazai.sys.Sys } {
+    if f.shots.is_empty() || f.shots.len() >= SHOTS_MOST { return false }
+    let .Some(s) = shot(c) else { return false }
+    f.shots.push(s)
+    true
+}
+
+fn Font.shown(f: Font, glyph: u64, size: f64) -> Option<Glyph> {
+    let .Some(at) = f.shots.find_index({ s => s.c == glyph }) else { return .None }
+    let k: f64 = size / SHOT.to_f64()
+    let side: u64 = std.num.max((f.shots[at].img.w.to_f64() * k).round().to_u64(), 1)
+    let small: image.Image = image.resample(f.shots[at].img, side.to_u32(), side.to_u32(), if k < 1.0 { .Hamming } else { .Bicubic }) catch { _ => return .None }
+    let out: Glyph = Glyph { w: side, h: side, left: -(f.shots[at].left.to_f64() * k).round().to_i64(), top: -(f.shots[at].base.to_f64() * k).round().to_i64(), cover: Vec.with_capacity(side * side) }
+    for i in 0..side * side {
+        out.cover.push(small.pixels[i * 4 + 3])
+        if f.shots[at].tinted { for x in 0..3 { out.tint.push(small.pixels[i * 4 + x]) } }
+    }
+    .Some(out)
+}
+
 /// A colored glyph of a font with pictures.
 fn Font.pictured(f: Font, glyph: u64, size: f64) -> Option<Glyph> {
     if f.pictures == 0 || f.places == 0 || f.u32(f.places + 4) == 0 { return .None }

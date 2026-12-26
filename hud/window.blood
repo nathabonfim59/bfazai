@@ -121,7 +121,7 @@ fn Window.global(mut w: Window, name: u32, iface: str, version: u32) {
 }
 
 fn Window.scale(w: Window) -> f64 needs { bfazai.sys.Sys } {
-    if std.os.windows() { return w.conn.dots(w.surface) }
+    if !std.os.linux() { return w.conn.dots(w.surface) }
     let s: i32 = 1
     for o in w.outputs.keys_view() { s = std.num.max(s, w.outputs.lookup(o) ?? 1) }
     std.num.clamp(s, 1, 4).to_f64()
@@ -410,6 +410,7 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             w.pages.bad = w.pages.note != ""
             w.feed.hurry()
         },
+        .Allow(i) => w.allow(i),
         .Group => {
             let argv: Vec<str> = bfazai.inputgroup.command()
             // What the agent pressed may arrive a moment after it stopped.
@@ -473,6 +474,22 @@ fn Window.voice(mut w: Window, exe: str, words: str) needs { bfazai.sys.Sys, std
     w.start(argv, .Voice(words.clone()))
 }
 
+/// Looks up what macOS doesn't allow yet.
+fn Window.denied(mut w: Window) needs { bfazai.sys.Sys } {
+    w.pages.denied.clear()
+    if std.os.macos() { for i in 0..3u64 { if !bfazai.sys.mac_allows(bfazai.pages.MAC_WANTS[i].0, false) { w.pages.denied.push(i) } } }
+}
+
+/// Asks for one of them. macOS shows its question only once, so its page in the settings opens too.
+fn Window.allow(mut w: Window, i: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    if w.pages.busy || std.sys.Clock.now() < w.worked_at + AFTER_WORK { return }
+    if !bfazai.sys.mac_allows(bfazai.pages.MAC_WANTS[i].0, true) {
+        let _ = bfazai.doctor.output(["/usr/bin/open", "x-apple.systempreferences:com.apple.preference.security?${bfazai.pages.MAC_WANTS[i].3}"], bfazai.tools.clean_env())
+    }
+    w.denied()
+    w.dirty = true
+}
+
 /// Looks up where the user stands with the input group.
 fn Window.group(mut w: Window) needs { bfazai.sys.Sys, std.sys.Host } {
     w.pages.group = bfazai.inputgroup.standing()
@@ -498,6 +515,7 @@ fn Window.heard(mut w: Window, errand: Errand, said: str, code: i32) needs { bfa
             w.pages.checking = false
             w.spin_at = 0
             w.pages.report = said.lines()
+            w.denied()
         },
         .Models(agent) => if w.pages.unlisted() == agent {
             w.pages.models_of = agent.clone()
@@ -597,7 +615,7 @@ fn Window.again_wanted(mut w: Window, x: bfazai.single.Wanted) needs { bfazai.sy
         w.do(w.pages.go(t))
         w.dirty = true
     }
-    if std.os.windows() {
+    if !std.os.linux() {
         w.conn.come_forward(w.surface)
         return
     }
@@ -632,7 +650,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
     if w.compositor == 0 || w.shm == 0 || w.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
     w.pages.settings = bfazai.config.current()?
     w.read_history()
-    w.pages.own_keys = std.os.windows()
+    w.pages.own_keys = !std.os.linux()
     w.pages.sway = bfazai.windows.find().kind == .Sway
     w.do(w.pages.go(tab))
     w.show()

@@ -1,0 +1,55 @@
+/// Letters and pictures that macOS draws itself: its emoji are in a kind of font of their own, and for a
+/// character that a font lacks it knows another one.
+namespace bfazai.sys
+
+pub struct Letter {
+    /// The picture is `side` by `side`, straight red, green, blue and opacity.
+    pub side: u64
+    /// How far the pen is from the left, and the baseline from the top.
+    pub left: u64
+    pub base: u64
+    /// How far it moves the pen, in ems.
+    pub wide: f64
+    pub px: Vec<u8>
+}
+
+/// A character drawn in black, or in its own colors, `size` pixels high.
+pub fn drawn_letter(c: u32, size: u64) -> Option<Letter> needs { Sys } {
+    if std.os.target() is .MacOs {
+        if c < 0x20 || c > 0x10ffff || c >= 0xd800 && c < 0xe000 { return .None }
+        let p: u64 = pool()
+        defer drained(p)
+        let s: str = ""
+        std.text.push_char(mut s, std.text.Char(c))
+        // The mark that asks for the picture, where a character has both.
+        if c >= 0x1f000 { std.text.push_char(mut s, 0xfe0f) }
+        let font: u64 = msg_real(ns("NSFont"), "systemFontOfSize:", size.to_f64())
+        let how: u64 = msg2(ns("NSDictionary"), "dictionaryWithObject:forKey:", font, words("NSFont"))
+        let text: u64 = msg(msg2(msg(ns("NSAttributedString"), "alloc"), "initWithString:attributes:", words(s), how), "autorelease")
+        let line: u64 = Sys.ct_line(text)
+        if line == 0 { return .None }
+        defer let_go(line)
+        let wide: f64 = Sys.ct_width(line, 0, 0, 0)
+        if wide <= 0.0 || wide > size.to_f64() * 4.0 { return .None }
+        let left: u64 = size / 4
+        let side: u64 = std.num.max(wide.ceil().to_u64() + 2 * left, size * 7 / 4)
+        let base: u64 = size * 5 / 4
+        let space: u64 = Sys.cg_space(words("kCGColorSpaceSRGB"))
+        let to: u64 = Sys.cg_canvas(0, side, side, 8, side * 4, space, 0x2002)
+        let_go(space)
+        if to == 0 { return .None }
+        defer let_go(to)
+        // From the lower edge up.
+        Sys.cg_pen(to, left.to_f64(), (side - base).to_f64())
+        Sys.ct_draw(line, to)
+        let raw: Vec<u8> = memory_at(Sys.cg_pixels(to), side * side * 4)
+        let px: Vec<u8> = Vec.with_capacity(raw.len())
+        for i in 0..side * side {
+            let a: u64 = raw[i * 4 + 3].to_u64()
+            for k in [2u64, 1, 0] { px.push(if a == 0 { 0 } else { std.num.min(raw[i * 4 + k].to_u64() * 255 / a, 255).to_u8() }) }
+            px.push(a.to_u8())
+        }
+        return .Some(Letter { side, left, base, wide: wide / size.to_f64(), px })
+    }
+    .None
+}

@@ -858,6 +858,12 @@ fn Pages.setup(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type) {
         }
         y = p.card(mut b, mut t, x, y, w, [row]) + bfazai.theme.SECTION_GAP
     }
+    if !p.denied.is_empty() {
+        y = b.section(mut t, "What macOS has to allow", x, y)
+        let rows: Vec<Line> = []
+        for i in p.denied { rows.push(Line { icon: [bfazai.icons.PICTURE, bfazai.icons.MOUSE, bfazai.icons.KEYBOARD][i].clone(), tone: b.k.icon, title: MAC_WANTS[i].1.clone(), hint: MAC_WANTS[i].2.clone(), hint_tone: b.k.muted, control: if p.busy { .Nothing } else { .Push("Allow…", .Allow(i)) } }) }
+        y = p.card(mut b, mut t, x, y, w, rows) + bfazai.theme.SECTION_GAP
+    }
     y = b.section(mut t, "Shortcuts", x, y)
     if p.own_keys {
         let rows: Vec<Line> = []

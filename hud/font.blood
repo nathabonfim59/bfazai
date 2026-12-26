@@ -28,6 +28,8 @@ pub struct Font {
     places: u64
     layers: u64
     colors: u64
+    /// Characters the system drew; a font that has them has nothing else.
+    shots: Vec<Shot> = []
 }
 
 @derive(Copy)
@@ -105,6 +107,7 @@ pub fn parse(move raw: std.bytes.Bytes, which: u64 = 0) -> Option<Font> {
 
 pub fn Font.glyph_of(f: Font, c: u32) -> u64 {
     let want: u64 = c.to_u64()
+    if !f.shots.is_empty() { return if f.shots.any({ s => s.c == want }) { want } else { 0 } }
     if f.format == 12 {
         let (low, high): (u64, u64) = (0, f.u32(f.cmap + 12))
         while low < high {
@@ -137,6 +140,7 @@ pub fn Font.glyph_of(f: Font, c: u32) -> u64 {
 
 /// How far the pen moves after a glyph, in pixels at `size`.
 pub fn Font.advance(f: Font, glyph: u64, size: f64) -> f64 {
+    for s in f.shots { if s.c == glyph { return s.wide * size } }
     f.u16(f.hmtx + std.num.min(glyph, f.metrics - 1) * 4).to_f64() * size / f.units
 }
 
@@ -255,7 +259,7 @@ fn Font.parts(f: Font, at: u64, m: [f64; 6], depth: u64, mut out: Vec<Vec<Spot>>
 fn signed(b: u64) -> f64 { if b >= 128 { b.to_f64() - 256.0 } else { b.to_f64() } }
 
 /// Draws a glyph at `size` pixels per em, moved right by a part of a pixel.
-pub fn Font.draw(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph { f.pictured(glyph, size) ?? f.layered(glyph, size, shift) ?? f.plain(glyph, size, shift) }
+pub fn Font.draw(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph { f.shown(glyph, size) ?? f.pictured(glyph, size) ?? f.layered(glyph, size, shift) ?? f.plain(glyph, size, shift) }
 
 /// The same in one color.
 fn Font.plain(f: Font, glyph: u64, size: f64, shift: f64) -> Glyph {
@@ -384,6 +388,17 @@ pub fn load() -> Vec<Font> needs { bfazai.sys.Sys, std.sys.Host } {
         // Segoe has no weight between the first and the third.
         for files in [["segoeui.ttf", "arial.ttf"], ["seguisb.ttf", "segoeuib.ttf"], ["seguisb.ttf", "segoeuib.ttf"], ["consola.ttf", "cour.ttf"]] {
             let found: Option<Font> = read(["$dir\\${files[0]}", "$dir\\${files[1]}"])
+            if found is .Some(f) { out.push(f.clone()) } else if out.is_empty() { return out } else { out.push(out[0].clone()) }
+        }
+        return out
+    }
+    if std.os.macos() {
+        // The system's own letters are in one file for all weights. In this one the second is bold and the
+        // eleventh medium.
+        let dir: str = "/System/Library/Fonts"
+        for (file, which) in [("HelveticaNeue.ttc", 0u64), ("HelveticaNeue.ttc", 10), ("HelveticaNeue.ttc", 1), ("Menlo.ttc", 0)] {
+            let found: Option<Font> = with("$dir/$file", which, 'a')
+            if found is .None { found = with("$dir/Supplemental/${if which == 1 { "Arial Bold" } else if file == "Menlo.ttc" { "Courier New" } else { "Arial" }}.ttf", 0, 'a') }
             if found is .Some(f) { out.push(f.clone()) } else if out.is_empty() { return out } else { out.push(out[0].clone()) }
         }
         return out

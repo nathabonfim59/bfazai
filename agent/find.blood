@@ -22,6 +22,8 @@ pub fn find(program: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
         return .None
     }
     if std.sys.which(program, .AllowScripts) is .Some(p) { return .Some(p) }
+    // An app that Finder opened doesn't have the PATH of a terminal.
+    if std.os.macos() && !program.contains("/") { for d in ["/opt/homebrew/bin", "/usr/local/bin"] { if std.sys.which("$d/$program", .AllowScripts) is .Some(p) { return .Some(p) } } }
     let home: str = std.sys.Env.var("HOME") ?? ""
     if program.contains("/") || !bfazai.sys.rooted(home) { return .None }
     for d in user_bins() { if std.sys.which("$home/$d/$program", .AllowScripts) is .Some(p) { return .Some(p) } }

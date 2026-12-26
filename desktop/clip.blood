@@ -15,7 +15,7 @@ pub fn none() -> Clip { Clip { left: std.bytes.Bytes.new() } }
 
 pub fn Clip.put(mut c: Clip, text: str) needs { bfazai.sys.Sys, std.sys.Host } {
     if text == "" { return }
-    if std.os.windows() {
+    if !std.os.linux() {
         if !bfazai.sys.copy_text(text) { c.problem = "Couldn't copy to the clipboard" }
         return
     }

@@ -32,6 +32,7 @@ fn id_of(d: Do) -> u64 {
         .Group => 213,
         .Keys(k) => 214 + k,
         .NoKeys(k) => 216 + k,
+        .Allow(i) => 240 + i,
         .Voice(a) => match a {
             .Look => 220,
             .UseSystem => 221,
@@ -111,6 +112,7 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
         .New => t.name = "New conversation",
         .Binds => t.name = if p.copied == .Some(.Binds) { "Copied" } else { "Copy the shortcuts" },
         .Group => t.name = "Add me to the input group",
+        .Allow(i) => t.name = "Allow ${MAC_WANTS[i].1}",
         .Voice(a) => t.name = p.voice_name(a),
         .Plug(a) => p.plug_named(a, mut t),
         .Edit => t.name = "Type a name",

@@ -31,6 +31,7 @@ pub fn kind(s: str) -> Kind { if s == "codex" { .Codex } else if s == "opencode"
 
 /// Why an agent can't run at all, or "".
 pub fn missing(k: Kind) -> str needs { std.sys.Host } {
+    if k == .OpenCode && std.os.macos() { return NO_OPENCODE.clone() }
     let (program, name) = match k {
         .Claude => ("claude", "Claude Code"),
         .Codex => ("codex", "Codex"),
@@ -162,6 +163,7 @@ fn owner_of(name: str) -> u64 {
 }
 
 fn private_dir() -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if std.os.macos() { return private_on_disk()? }
     for base in [std.sys.Env.var("XDG_RUNTIME_DIR") ?? "", "/dev/shm"] {
         if !bfazai.sys.rooted(base) || (!std.os.windows() && !bfazai.sys.in_memory(base)) { continue }
         let made: str = try {
@@ -287,7 +289,10 @@ pub fn Agent.pump(mut a: Agent, now: u64) -> Vec<Event> needs { bfazai.sys.Sys, 
     a.io.fill(a.child.stdout)
     while a.dead == "" {
         let .Some(line) = a.io.next() else { break }
+        let known: bool = a.verified
         a.dead = if a.kind == .Codex { codex_line(mut a, line, mut out) } else if a.kind == .OpenCode { opencode_line(mut a, line, mut out) } else { handle(mut a, line, mut out) }
+        // Its databases are open by now, and no request has left yet.
+        if a.dead == "" && a.kind == .Codex && std.os.macos() && a.verified && !known { a.dead = a.logs_open() }
         a.settle(mut out)
     }
     if a.dead == "" { a.settle(mut out) }

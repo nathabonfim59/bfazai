@@ -176,6 +176,19 @@ pub fn hand(args: Vec<str>) needs { Sys, std.sys.Host } fails { SysError, std.sy
             return
         }
     }
+    if std.os.macos() {
+        let what: str = if args.is_empty() { "" } else { args[0].clone() }
+        if what == "copy" {
+            let b: std.bytes.Bytes = std.bytes.Bytes.new()
+            while std.sys.Stdio.read_in(mut b)? > 0 { if b.len() > 1_048_576 { break } }
+            if !mac_copy(std.text.from_utf8_lossy(b.view_of())) { fail SysError { code: 5, what: "the clipboard" } }
+            return
+        }
+        if what == "paste" {
+            std.sys.Stdio.write_out(mac_pasted())?
+            return
+        }
+    }
     fail SysError { code: 87, what: "hand" }
 }
 

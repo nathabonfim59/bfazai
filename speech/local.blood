@@ -86,7 +86,7 @@ pub fn find_helper() -> str needs { std.sys.Host } {
     let dir: str = std.path.parent(me) ?? ""
     let name: str = if std.os.windows() { "$HELPER.exe" } else { HELPER.clone() }
     let places: Vec<str> = if dir == "" { [] } else { ["$dir/$name", "$dir/../lib/bfazai/$name", "$dir/../lib/fazai/$name"] }
-    if !std.os.windows() { places.push("/usr/lib/fazai/$name") }
+    if std.os.linux() { places.push("/usr/lib/fazai/$name") }
     for p in places { if is_program(p) { return p.clone() } }
     // A match in a relative folder could be anyone's.
     let found: str = std.sys.which(name, .AllowScripts) ?? ""

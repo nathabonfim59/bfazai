@@ -204,6 +204,8 @@ fn off_limits_name(home: str, private: Vec<str>, dir: str) -> str needs { std.sy
         let rest: str = way(h, d)
         if rest.starts_with(".") || inside("snap", rest) { return WHY_PROGRAMS }
         if std.os.windows() && (inside("appdata", rest) || rest.starts_with("ntuser.")) { return WHY_PROGRAMS }
+        // Only the folders of clouds in it are the user's own files.
+        if std.os.macos() && inside("library", rest) && !inside("library/mobile documents", rest) && !inside("library/cloudstorage", rest) { return WHY_PROGRAMS }
     }
     for p in private { for q in [low(p), low(real_path(p))] { if inside(q, d) || inside(d, q) { return WHY_OTHERS } } }
     for part in d.split("/") { if has(SECRET, part) { return WHY_KEYS } }
