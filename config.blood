@@ -30,8 +30,9 @@ pub struct Settings {
     pub language: str = ""
     pub show_overlay: bool = true
     pub hud_edge: str = "top"
-    /// Reads the first sentence of the answer aloud.
+    /// Reads the answer aloud: its first sentence, or all of it with `speak_whole`.
     pub speak_replies: bool = false
+    pub speak_whole: bool = false
     /// Reads the capsule's steps aloud.
     pub speak_steps: bool = false
     /// What speaks: "local", "system", or "" when none is chosen yet.
@@ -97,6 +98,7 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.need_takeover = flag(v, "need_takeover", s.need_takeover)?
     s.show_overlay = flag(v, "show_overlay", s.show_overlay)?
     s.speak_replies = flag(v, "speak_replies", s.speak_replies)?
+    s.speak_whole = flag(v, "speak_whole", s.speak_whole)?
     s.allow_html = flag(v, "allow_html", s.allow_html)?
     s.talk_shortcut = text(v, "talk_shortcut", s.talk_shortcut)?
     s.type_shortcut = text(v, "type_shortcut", s.type_shortcut)?
@@ -166,6 +168,7 @@ pub fn show(s: Settings) -> str {
     o.flag("show_overlay", s.show_overlay)
     o.text("hud_edge", s.hud_edge)
     o.flag("speak_replies", s.speak_replies)
+    o.flag("speak_whole", s.speak_whole)
     o.flag("speak_steps", s.speak_steps)
     o.text("speak_engine", s.speak_engine)
     o.text("speak_voice_en", s.speak_voice_en)

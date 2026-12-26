@@ -270,6 +270,40 @@ test "the answer is read aloud, and the microphone waits until it is quiet" {
     }
 }
 
+test "cancelling and closing silence an answer whose turn is over" {
+    if !std.os.linux() { return }
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        for how in ["cancel", "escape", "listen"] {
+            let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-hush")?
+            let dir: str = t.path().clone()
+            defer std.r#test.TempDir.close_quiet(move t)
+            provide { std.sys.Env.Overlay(bfazai.speech.alone(dir)?) } {
+                let f: bfazai.speech.Fake = bfazai.speech.fake(dir)?
+                f.length = 300
+                let say: str = r#"{"type":"assistant","uuid":"1","message":{"id":"m","content":[{"type":"text","text":"It is one. It is two. It is three. It is four."}]}}"#
+                let b: Brain = brain("echo '$say'; echo '$RESULT'; sleep 5", .Consequential)?
+                b.settings.speak_replies = true
+                b.settings.speak_whole = true
+                b.settings.speak_engine = "system"
+                b.aloud.settings(b.settings, std.sys.Clock.now())
+                b.ask("hello")
+                assert beside(mut b, mut f, { x, y => x.state == .Done && y.playing >= 0 && y.texts.len() == 2 })
+                match how {
+                    "cancel" => b.cancel(),
+                    "escape" => touched(mut b, .Escape),
+                    _ => b.listen(),
+                }
+                let end: u64 = std.sys.Clock.now() + 1_000_000_000
+                assert !beside(mut b, mut f, { x, y => y.texts.len() > 2 || std.sys.Clock.now() > end }) || f.texts.len() == 2
+                std.r#test.assert_eq("$how: ${std.text.join(f.texts, "")}", f.texts.len() == 2 && b.aloud.silent(), true)
+                b.close()
+                assert beside(mut b, mut f, { x, _ => x.aloud.idle() })
+                f.close()
+            }
+        }
+    }
+}
+
 test "the status says the settings in force" {
     provide { bfazai.sys.Sys, std.sys.Host } {
         let b: Brain = brain("sleep 5", .Everything)?

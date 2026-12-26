@@ -1,7 +1,7 @@
-/// Which sentence of an answer is read, and in which language.
+/// Which sentences of an answer are read, and in which language.
 namespace bfazai.speech
 
-/// How much of an answer is read aloud, in characters.
+/// The longest line of an answer, in characters.
 const MAX_REPLY: u64 = 200
 
 /// What is read of an answer: its first sentence, without code, links, lists, tables and anything that
@@ -12,9 +12,119 @@ pub fn Filter.reply(f: Filter, md: str) -> str {
         // Without the secret there is no sentence left.
         if found(f.secret, p) { return "" }
         let s: str = first_sentence(f.prose(p))
-        for c in s.chars() { if std.text.is_alphabetic(c) { return shorten(s, MAX_REPLY) } }
+        if lettered(s) { return shorten(s, MAX_REPLY) }
     }
     ""
+}
+
+/// All of an answer that is worth hearing, a sentence at a time: also headings, lists and quotes, but no
+/// code, tables, links or anything that looks private. A part in a language without a likely voice is
+/// left out; `hint` is as for `guess`.
+pub fn Filter.reading(f: Filter, md: str, hint: str) -> Vec<Line> {
+    let out: Vec<Line> = []
+    if !f.whole() { return out }
+    let parts: Vec<str> = []
+    // The part before, when a secret could follow it: "The password is:" and then the password.
+    let before: str = ""
+    for u in f.units(md) {
+        let bare: str = plain(without(f.emphasis, u, false))
+        let label: str = bare.clone()
+        while label.ends_with(":") || label.ends_with(".") || label.ends_with(" ") { label = label[0..label.len() - 1].clone() }
+        // "The password is:" names a secret and holds none.
+        let names: bool = label != bare && !found(f.secret, label) && found(f.secret, bare)
+        if !names && (found(f.secret, u) || found(f.secret, bare)) {
+            before = ""
+            continue
+        }
+        let follows: bool = before != "" && found(f.secret, "$before: $bare")
+        before = label
+        if !follows { parts.push(f.prose(u)) }
+    }
+    let usual: str = guess(std.text.join(parts, "\n"), hint)
+    for part in parts {
+        let t: Tally = tally(part)
+        if t.foreign() { continue }
+        let lang: str = if t.en > t.pt { "en" } else if t.pt > t.en { "pt" } else { usual.clone() }
+        if lang == "" { continue }
+        let left: str = part.clone()
+        while left != "" {
+            let s: str = first_sentence(left)
+            left = left[s.len()..left.len()].trim()
+            for text in pieces(s.trim()) { out.push(Line { sort: .Reply, text: text.clone(), lang: lang.clone() }) }
+        }
+    }
+    out
+}
+
+/// `s` in lines of at most `MAX_REPLY` characters, cut after a comma or the like when there is one late
+/// enough. Lines without a letter are left out.
+fn pieces(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let left: str = s.clone()
+    while left != "" {
+        let cut: str = shorten(left, MAX_REPLY)
+        if cut == "" { break }
+        if cut.len() < left.len() {
+            let at: u64 = 0
+            for mark in [", ", "; ", ": "] { at = std.num.max(at, std.text.rfind(cut, mark) catch { NotFound { .. } => 0 }) }
+            if at > cut.len() / 2 { cut = cut[0..at].clone() }
+        }
+        left = left[cut.len()..left.len()].trim()
+        while left.starts_with(",") || left.starts_with(";") || left.starts_with(":") { left = left[1..left.len()].trim() }
+        if lettered(cut) { out.push(cut) }
+    }
+    out
+}
+
+fn lettered(s: str) -> bool {
+    for c in s.chars() { if std.text.is_alphabetic(c) { return true } }
+    false
+}
+
+/// The paragraphs, headings, quotes and list items of `md`, without their marks. Code and tables are left
+/// out.
+fn Filter.units(f: Filter, md: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let cur: str = ""
+    let fence: str = ""
+    let in_list: bool = false
+    for raw in md.lines() {
+        let s: str = raw.trim()
+        if fence != "" {
+            if s.starts_with(fence) { fence = "" }
+            continue
+        }
+        while s.starts_with(">") { s = s[1..s.len()].trim() }
+        let far: bool = raw.starts_with("    ") || raw.starts_with("\t")
+        let item: bool = found(f.item, s) && (!far || in_list)
+        if item { in_list = true } else if s != "" && !raw.starts_with(" ") && cur == "" { in_list = false }
+        let fenced: bool = s.starts_with("```") || s.starts_with("~~~")
+        if fenced { fence = s[0..3].clone() }
+        let table: bool = s.starts_with("|") || std.text.count(s, "|") > 1
+        let ruled: bool = s != "" && s.replace("-", "").replace("=", "").replace("*", "").replace("_", "").trim() == ""
+        // A line that goes on is no code, however far in it stands.
+        let code: bool = far && !item && cur == ""
+        let alone: bool = item || s.starts_with("#")
+        if fenced || table || ruled || code || alone || s == "" {
+            if cur != "" { out.push(cur.clone()) }
+            cur = ""
+        }
+        if fenced || table || ruled || code || s == "" { continue }
+        if item {
+            let mark: u64 = s.find(" ") catch { NotFound { .. } => s.len() }
+            s = s[mark..s.len()].trim()
+            for box in ["[ ] ", "[x] ", "[X] "] { if s.starts_with(box) { s = s[box.len()..s.len()].trim() } }
+        }
+        if s.starts_with("#") {
+            while s.starts_with("#") { s = s[1..s.len()].clone() }
+            while s.ends_with("#") { s = s[0..s.len() - 1].clone() }
+            if s.trim() != "" { out.push(s.trim()) }
+            continue
+        }
+        cur = if cur == "" { s } else { "$cur $s" }
+    }
+    if cur != "" { out.push(cur) }
+    out
 }
 
 /// The parts of `md` that are plain prose.
@@ -91,10 +201,18 @@ const PORTUGUESE: str = " o os um uma uns umas e é são foi foram ser está est
 /// Keep Spanish, above all, and German, French and Italian from passing for either.
 const OTHERS: str = " el la los las y es en un una unos con por lo del al está pero más aquí hecho listo he abierto usted tu ya sí muy archivo página ahora der die das ist und nicht ich le les est et je dans il di che sono "
 
-/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the dictation language, such as
-/// "pt-BR", and only settles a tie. "" means neither is likely: the text is then not spoken, because a
-/// voice of another language is worse than silence.
-pub fn guess(text: str, hint: str) -> str {
+/// How many words of a text belong to English, Portuguese and other languages.
+@derive(Copy)
+struct Tally {
+    en: u64
+    pt: u64
+    other: u64
+}
+
+/// Whether it is most likely neither of the two.
+fn Tally.foreign(t: Tally) -> bool { t.other > t.en && t.other > t.pt }
+
+fn tally(text: str) -> Tally {
     let en: u64 = 0
     let pt: u64 = 0
     let other: u64 = if text.contains("¿") || text.contains("¡") { 1 } else { 0 }
@@ -112,9 +230,17 @@ pub fn guess(text: str, hint: str) -> str {
         if word.contains("ã") || word.contains("õ") || word.contains("ç") { pt += 1 } else if word.contains("ñ") { other += 1 }
         word = ""
     }
-    if other > en && other > pt { return "" }
-    if en > pt { return "en" }
-    if pt > en { return "pt" }
+    Tally { en, pt, other }
+}
+
+/// Whether `text` is English ("en") or Portuguese ("pt"). `hint` is the dictation language, such as
+/// "pt-BR", and only settles a tie. "" means neither is likely: the text is then not spoken, because a
+/// voice of another language is worse than silence.
+pub fn guess(text: str, hint: str) -> str {
+    let t: Tally = tally(text)
+    if t.foreign() { return "" }
+    if t.en > t.pt { return "en" }
+    if t.pt > t.en { return "pt" }
     let lang: str = std.text.ascii_lower_str(hint).replace("_", "-").split("-")[0].clone()
     if lang == "en" || lang == "pt" { lang } else { "" }
 }

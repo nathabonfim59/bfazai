@@ -40,6 +40,16 @@ test "while speech is off only its switches show and nothing is asked" {
     assert p.unheard() == "" && row_texts(p).contains("Choose one. bfazai stays silent until then.") && row_texts(p).contains("English only, 65 MB, downloaded once from huggingface.co.")
 }
 
+test "how much of an answer is read is one choice" {
+    let p: Pages = speaking("system")
+    let was: str = row_texts(p)
+    assert was.contains("Read the answer: The first sentence, or all of it.")
+    assert push_on(mut p, .Set(SPEAK_REPLIES, 1)) is .Save && p.settings.speak_replies && !p.settings.speak_whole
+    assert push_on(mut p, .Set(SPEAK_REPLIES, 2)) is .Save && p.settings.speak_replies && p.settings.speak_whole
+    assert row_texts(p).contains("Esc or closing the capsule stops it.")
+    assert push_on(mut p, .Set(SPEAK_REPLIES, 0)) is .Save && !p.settings.speak_replies && !p.settings.speak_whole && row_texts(p) == was
+}
+
 test "voices are chosen by language, and another engine forgets them" {
     let p: Pages = speaking("system")
     assert row_texts(p).contains("Looking for voices…") && !has(mut p, .Voice(.Try(0)))

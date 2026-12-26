@@ -186,3 +186,62 @@ test "which language a text is in" {
         ("Das Fenster ist jetzt offen.", "", ""),
     ] { std.test.assert_eq("$text ($hint)", guess(text, hint), want) }
 }
+
+fn read_all(md: str, hint: str) -> str { std.text.join(filter().reading(md, hint).map { l => "${l.lang}:${l.text}" }, "|") }
+
+test "what is read of a whole answer" {
+    for (md, want) in [
+        ("It is done. I also closed it! Is that all right?", "en:It is done.|en:I also closed it!|en:Is that all right?"),
+        ("It is open.\n\nThe file\nis there too.", "en:It is open.|en:The file is there too."),
+        // Lists, headings and quotes are part of the answer.
+        ("## The plan\n\n1. Open the file\n2. **Close** it. Then stop.\n   - [x] It is saved\n\n> That is it.", "en:The plan|en:Open the file|en:Close it.|en:Then stop.|en:It is saved|en:That is it."),
+        ("- It is one\n  and goes on\n- It is two", "en:It is one and goes on|en:It is two"),
+        ("- It is one\n    - It is below\n\n    more_code()\n\nThe end.", "en:It is one|en:It is below|en:The end."),
+        // Code, tables and rules aren't, and what follows them is.
+        ("It works:\n\n```sh\nrm -rf the\n```\n\n| the | is |\n|---|---|\n| the | is |\n\n---\n\n    the code()\n\nThat is it.", "en:It works:|en:That is it."),
+        ("~~~\nthe code\n\nis never closed.", ""),
+        ("See [the docs](https://x.test/a), or `the code`. It is at 3.50 now.", "en:See the docs, or.|en:It is at 3.50 now."),
+        ("", ""),
+    ] { std.test.assert_eq(md, read_all(md, ""), want) }
+}
+
+test "no secret is read in a whole answer, wherever it stands" {
+    for md in [
+        "It is open. The password is hunter2. That is it.",
+        "The password is:\n\nhunter2",
+        "**Password**\n\nhunter2",
+        "## The password\n\n> hunter2",
+        "The **password**: hunter2 horse",
+        "- The token:\n- hunter2",
+        "A senha é:\n\nhunter2",
+        "It is `hunter2`",
+        "It is\n\n```\nhunter2\n```",
+        "It is ana.hunter2@example.com and https://hunter2.test/a.",
+    ] {
+        let said: str = read_all("It is open.\n\n$md\n\nThat is the end.", "en")
+        std.test.assert_eq(md, !said.contains("hunter2") && !said.contains("horse") && said.starts_with("en:It is open.") && said.ends_with("en:That is the end."), true)
+    }
+}
+
+test "each part of an answer is read in its own language" {
+    assert read_all("It is open now.\n\nA agenda não está aberta.\n\nDas Fenster ist nicht offen.", "") == "en:It is open now.|pt:A agenda não está aberta."
+    // Too short to tell: as the rest, or as the user dictates.
+    assert read_all("Kubernetes\n\nA agenda não está aberta.", "en") == "pt:Kubernetes|pt:A agenda não está aberta."
+    assert read_all("Kubernetes", "en-US") == "en:Kubernetes" && read_all("Kubernetes", "") == ""
+}
+
+test "a long sentence is read in parts, and nothing of it is lost" {
+    for word in ["word ", "word, ", "é a palavra; "] {
+        let long: str = ""
+        for _ in 0..100 { long.push(word) }
+        let parts: Vec<str> = pieces(long.trim())
+        assert parts.len() > 2
+        let n: u64 = 0
+        for x in parts {
+            assert std.text.char_count(x) <= MAX_REPLY && x == x.trim()
+            n += std.text.count(x, if word.contains("palavra") { "palavra" } else { "word" })
+        }
+        std.test.assert_eq(word, n, 100)
+    }
+    assert pieces(std.text.join(Vec.filled<str>(500, "é"), "")).len() == 3
+}

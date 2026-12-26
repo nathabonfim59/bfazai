@@ -480,7 +480,11 @@ fn fail_turn(mut b: Brain, msg: str) needs { bfazai.sys.Sys, std.sys.Host } {
 }
 
 /// Ends the current turn, whatever it is doing.
-pub fn Brain.cancel(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } { stop_turn(mut b, "cancelled") }
+pub fn Brain.cancel(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
+    // The answer may still be read when its turn is long over.
+    b.aloud.hush(std.sys.Clock.now())
+    stop_turn(mut b, "cancelled")
+}
 
 fn stop_turn(mut b: Brain, reason: str) needs { bfazai.sys.Sys, std.sys.Host } {
     b.drop_question()
@@ -1146,6 +1150,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
             .Deny => { let _ = b.decide(false) },
             .Cancel => b.cancel(),
             .Resume => b.resume(),
+            .Close => b.aloud.hush(now),
         }
     }
     if b.hud.take_typed() is .Some(t) { b.ask(t) }
