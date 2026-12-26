@@ -43,13 +43,21 @@ pub fn Brain.want_settings(mut b: Brain, to: Caller, from: bfazai.origin.Origin,
 
 /// settings.json holds `found`, which weakens what the user agreed to. It is asked about as soon as
 /// the capsule is free; without an answer it stays without effect, and the next start asks again.
-pub fn Brain.found_outside(mut b: Brain, found: bfazai.config.Settings, weaker: Vec<str>) {
-    let ticket: u64 = b.question(Question {
-        title: "Take over changed settings?",
-        detail: "settings.json was changed, and not by bfazai. ${bullets(weaker)}",
-        risk: "If that wasn't you, don't allow it",
+pub fn Brain.found_outside(mut b: Brain, j: bfazai.config.Judged) {
+    let ticket: u64 = b.question(if j.never {
+        Question {
+            title: "Keep your settings?",
+            detail: "bfazai keeps its own copy of the settings that keep you in charge, and has none. In settings.json you had chosen this:\n• ${std.text.join(j.weaker, "\n• ")}",
+            risk: "If you didn't choose this, don't allow it",
+        }
+    } else {
+        Question {
+            title: "Take over changed settings?",
+            detail: "settings.json was changed, and not by bfazai. ${bullets(j.weaker)}",
+            risk: "If that wasn't you, don't allow it",
+        }
     })
-    b.changes.push(Change { ticket, what: .File { found: found.clone(), was: b.settings.clone() } })
+    b.changes.push(Change { ticket, what: .File { found: j.found.clone(), was: b.settings.clone() } })
 }
 
 /// Makes the settings `s` after a yes. Yolo waits until no request runs: one never loses its own
@@ -79,7 +87,10 @@ fn Brain.settle_changes(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
                 // Settings changed since win over the rest of the file. A no writes over it.
                 .File { found, was } => match said {
                     .Yes => b.agree(bfazai.config.take_agreed(b.settings, found), was)?,
-                    .No => b.agree(b.settings.clone(), was)?,
+                    .No => {
+                        bfazai.config.forget_asked()?
+                        b.agree(b.settings.clone(), was)?
+                    },
                     _ => {},
                 },
             }

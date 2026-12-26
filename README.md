@@ -94,12 +94,13 @@ Plugins can show HTML pages too, once you turn on **Custom HTML screens**. They 
 ## Settings and history
 
 They are in `~/.config/bfazai/settings.json` and `~/.local/state/bfazai/history`. Until bfazai has
-settings of its own it uses fazai's, **including `"approvals": "yolo"`**. `bfazai ctl yolo off` asks again.
+settings of its own it uses fazai's. If those have Yolo mode on, it asks before it keeps that. `bfazai ctl yolo off` asks again.
 
 If something other than bfazai edits `settings.json` so that it asks less, needs no takeover detection,
 allows HTML pages, or uses another agent or model, bfazai asks you at its next start, and that part has no
-effect until you say yes. What you agreed to is kept in `~/.local/state/bfazai/agreed-settings.json`. This
-catches an edit, not a program that rewrites both files.
+effect until you say yes. What you agreed to is kept in `~/.local/state/bfazai/agreed-settings.json`. When
+that copy is missing or damaged, bfazai asks whether to keep such settings, and until then its defaults count;
+the agent and model stay as they are in `settings.json`. This catches an edit, not a program that rewrites both files.
 
 ## Commands
 

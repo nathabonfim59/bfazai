@@ -13,6 +13,22 @@ pub struct Judged {
     pub use: Settings
     /// What the file would weaken, in full sentences; empty when it weakens nothing.
     pub weaker: Vec<str>
+    /// What the file asks for, also what an earlier start asked and a save took out of it since.
+    pub found: Settings = Settings {}
+    /// There is no copy to compare with: an older version kept none, or it was deleted or damaged.
+    pub never: bool = false
+    /// Why the copy couldn't be written. The rest counts all the same.
+    pub trouble: str = ""
+}
+
+/// The copy: what the user agreed to, and what they have yet to answer.
+struct Copy {
+    was: Settings
+    asked: Option<Settings> = .None
+    /// It was asked because there was no copy.
+    never: bool = false
+    /// bfazai saved settings.json since, without what is asked.
+    saved: bool = false
 }
 
 pub fn agreed_path() -> str needs { std.sys.Host } { "${base("XDG_STATE_HOME", ".local/state")}/bfazai/agreed-settings.json" }
@@ -73,38 +89,111 @@ pub fn judge(found: Settings, was: Settings) -> Judged {
         let model: str = if found.model == "" { "its usual model" } else { "the model ${bfazai.quote(found.model)}" }
         weaker.push("Agent: ${bfazai.agent.kind(found.agent).name()} with $model. It gets your requests and your screen.")
     }
-    Judged { use, weaker }
+    Judged { use, weaker, found: found.clone() }
 }
 
-/// Keeps what the user agreed to.
-fn keep_agreed(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+fn guarded(s: Settings) -> bfazai.Obj {
     let o: bfazai.Obj = bfazai.obj()
     o.text("approvals", s.approvals.name())
     o.flag("need_takeover", s.need_takeover)
     o.flag("allow_html", s.allow_html)
     o.text("agent", agent_of(s))
     o.text("model", s.model)
+    o
+}
+
+fn keep_copy(c: Copy) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let o: bfazai.Obj = guarded(c.was)
+    if c.asked is .Some(a) {
+        let q: bfazai.Obj = guarded(a)
+        q.flag("never_kept", c.never)
+        q.flag("saved", c.saved)
+        o.raw("asked", q.end())
+    }
     write_private(agreed_path(), o.end(), AGREED_MAX)?
 }
 
-/// What the user agreed to: `.None` when nothing was ever kept, the defaults when it can't be read,
-/// since only they are sure then.
-fn agreed() -> Option<Settings> needs { std.sys.Host } {
-    let path: str = agreed_path()
-    if !(std.sys.Fs.exists(path) ?? true) { return .None }
-    let raw: std.bytes.Bytes = std.sys.Fs.read_regular_bounded_nofollow(path, AGREED_MAX) ?? std.bytes.Bytes.new()
-    .Some(parse(std.text.from_utf8_lossy(raw.view_of())) ?? Settings {})
+/// `.None` when there is no copy that makes sense.
+fn read_copy() -> Option<Copy> needs { std.sys.Host } {
+    let raw: std.bytes.Bytes = (try std.sys.Fs.read_regular_bounded_nofollow(agreed_path(), AGREED_MAX)).ok()?
+    let v: std.json.Value = (try std.json.Value.parse_bytes(raw.view_of())).ok()?
+    let was: Settings = guarded_in(v)?
+    let c: Copy = Copy { was }
+    if v.get_view("asked") is .Some(q) {
+        c.asked = guarded_in(q)
+        c.never = q.get_view("never_kept") is .Some(x) && x.as_bool() == .Some(true)
+        c.saved = q.get_view("saved") is .Some(x) && x.as_bool() == .Some(true)
+    }
+    .Some(c)
 }
 
-fn judged(found: Settings) -> Judged needs { std.sys.Host } { if agreed() is .Some(was) { judge(found, was) } else { Judged { use: found.clone(), weaker: [] } } }
+fn guarded_in(v: std.json.Value) -> Option<Settings> {
+    if v.get_view("approvals") is .None { return .None }
+    (try parse(std.json.encode(v))).ok()
+}
+
+/// Keeps what the user chose in bfazai. What they have yet to answer stays, except where they chose
+/// something else now.
+fn keep_agreed(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let c: Copy = Copy { was: s.clone() }
+    if read_copy() is .Some(old) && old.asked is .Some(q) {
+        let a: Settings = q.clone()
+        if s.approvals != old.was.approvals { a.approvals = s.approvals }
+        if s.need_takeover != old.was.need_takeover { a.need_takeover = s.need_takeover }
+        if s.allow_html != old.was.allow_html { a.allow_html = s.allow_html }
+        if agent_of(s) != agent_of(old.was) || s.model != old.was.model {
+            a.agent = s.agent.clone()
+            a.model = s.model.clone()
+        }
+        if !same_agreed(a, s) {
+            c.asked = .Some(a)
+            c.never = old.never
+            c.saved = true
+        }
+    }
+    keep_copy(c)?
+}
+
+/// Drops what the user was asked about, after a no.
+pub fn forget_asked() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if read_copy() is .Some(c) && c.asked is .Some(_) { keep_copy(Copy { was: c.was.clone() })? }
+}
+
+/// `found` against the copy. Without one the defaults take the place of what keeps the user in charge.
+/// The agent and the model are then taken as they are: any other would send the screen to somebody the
+/// user didn't choose.
+fn judged(found: Settings, copy: Option<Copy>) -> Judged {
+    let .Some(c) = copy else {
+        let j: Judged = judge(found, Settings { agent: found.agent.clone(), model: found.model.clone() })
+        j.never = !j.weaker.is_empty()
+        return j
+    }
+    let wants: Settings = found.clone()
+    let never: bool = false
+    if c.asked is .Some(a) {
+        if c.saved && same_agreed(found, c.was) { wants = take_agreed(found, a) }
+        never = c.never && same_agreed(wants, a)
+    }
+    let j: Judged = judge(wants, c.was)
+    j.never = never && !j.weaker.is_empty()
+    j
+}
 
 /// The settings that count, for a program that only reads them.
-pub fn current() -> Settings needs { std.sys.Host } fails { bfazai.Fail } { judged(load()?).use }
+pub fn current() -> Settings needs { std.sys.Host } fails { bfazai.Fail } { judged(load()?, read_copy()).use }
 
-/// The settings the daemon starts with. Without a copy yet, `found` is taken as it is and the copy
-/// made: it is from a version that kept none. The same goes for stricter ones.
-pub fn guard(found: Settings) -> Judged needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let j: Judged = judged(found)
-    if j.weaker.is_empty() { keep_agreed(found)? }
+/// The settings the daemon starts with. What they weaken stays in the copy until the user answers.
+pub fn guard(found: Settings) -> Judged needs { bfazai.sys.Sys, std.sys.Host } {
+    let old: Option<Copy> = read_copy()
+    let j: Judged = judged(found, old)
+    let c: Copy = Copy { was: j.use.clone() }
+    if !j.weaker.is_empty() {
+        // Only what the user agreed to: what is stricter in the file counts, but isn't kept as theirs yet.
+        if old is .Some(o) { c.was = o.was.clone() }
+        c.asked = .Some(j.found.clone())
+        c.never = j.never
+        c.saved = old is .Some(o) && o.asked is .Some(_) && o.saved
+    }
+    keep_copy(c) catch { bfazai.Fail { msg } => { j.trouble = msg } }
     j
 }

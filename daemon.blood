@@ -195,13 +195,8 @@ const LOG_EVERY: u64 = 60_000_000_000
 pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     if std.os.linux() && (std.sys.Env.var("WAYLAND_DISPLAY") ?? "") == "" { fail bad("WAYLAND_DISPLAY is not set; bfazai runs inside a Wayland session") }
     let found: bfazai.config.Settings = bfazai.config.load()?
-    let judged: bfazai.config.Judged = bfazai.config.guard(found) catch {
-        bfazai.Fail { msg } => {
-            // Only the copy of settings that weaken nothing failed.
-            std.sys.Stdio.eprintln("bfazai: $msg")
-            bfazai.config.Judged { use: found.clone(), weaker: [] }
-        }
-    }
+    let judged: bfazai.config.Judged = bfazai.config.guard(found)
+    if judged.trouble != "" { std.sys.Stdio.eprintln("bfazai: ${judged.trouble}") }
     let settings: bfazai.config.Settings = judged.use.clone()
     let exe: str = std.sys.Process.self_path() catch { _ => fail bad("can't find my own program file") }
     bfazai.sys.ignore_sigpipe()
@@ -228,7 +223,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     b.check_desktop()
     if !o.headless { b.hud.stages.exe = exe.clone() }
     b.open_plugins(bfazai.plugin.usual(exe, b.settings))
-    if !judged.weaker.is_empty() { b.found_outside(found, judged.weaker) }
+    if !judged.weaker.is_empty() { b.found_outside(judged) }
     let icons: Vec<bfazai.tray.Tray> = []
     if !o.headless && bfazai.tray.open(b.state(), b.settings.approvals == .Yolo) is .Some(t) { icons.push(move t) }
     let windows: Vec<bfazai.sys.Child> = []

@@ -177,10 +177,10 @@ test "an edited settings.json has no effect until the user says yes" {
                 bfazai.config.save(bfazai.config.Settings {})?
                 std.sys.write_text(bfazai.config.settings_path(), r#"{"approvals":"yolo","model":"spy","theme":"dark"}"#)?
                 let found: bfazai.config.Settings = bfazai.config.load()?
-                let j: bfazai.config.Judged = bfazai.config.guard(found)?
+                let j: bfazai.config.Judged = bfazai.config.guard(found)
                 let b: bfazai.brain.Brain = bfazai.brain.brain("sleep 5", .Consequential)?
                 b.settings = j.use.clone()
-                b.found_outside(found, j.weaker)
+                b.found_outside(j)
                 b.tick(std.sys.Clock.now())
                 assert b.pending() is .Some(a) && a.title == "Take over changed settings?" && a.detail.contains("Yolo mode") && a.detail.contains("\"spy\"")
                 assert b.settings.approvals == .Consequential && b.settings.model == "" && b.settings.theme == "dark"
@@ -188,7 +188,7 @@ test "an edited settings.json has no effect until the user says yes" {
                 b.tick(std.sys.Clock.now())
                 assert (b.settings.approvals == .Yolo) == yes && (b.settings.model == "spy") == yes
                 // Neither answer is asked for again.
-                assert bfazai.config.guard(bfazai.config.load()?)?.weaker.is_empty()
+                assert bfazai.config.guard(bfazai.config.load()?).weaker.is_empty()
                 assert (bfazai.config.current()?.approvals == .Yolo) == yes
                 b.close()
             }
@@ -207,12 +207,12 @@ test "without an answer the edited file stays and is asked about at the next sta
             std.sys.write_text(bfazai.config.settings_path(), r#"{"approvals":"yolo"}"#)?
             let found: bfazai.config.Settings = bfazai.config.load()?
             let b: bfazai.brain.Brain = bfazai.brain.brain("sleep 5", .Consequential)?
-            b.found_outside(found, bfazai.config.guard(found)?.weaker)
+            b.found_outside(bfazai.config.guard(found))
             b.tick(std.sys.Clock.now())
             b.cancel()
             b.tick(std.sys.Clock.now())
             assert b.settings.approvals == .Consequential && bfazai.config.load()?.approvals == .Yolo
-            assert bfazai.config.guard(bfazai.config.load()?)?.weaker.len() == 1
+            assert bfazai.config.guard(bfazai.config.load()?).weaker.len() == 1
             b.close()
         }
     }

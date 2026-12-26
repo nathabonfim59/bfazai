@@ -126,6 +126,8 @@ p = sys.argv[1]; s = json.load(open(p)) if os.path.exists(p) else {}
 s["allow_html"] = True; json.dump(s, open(p, "w"))
 P
 rm -f "$cfg/agreed-settings.json"; up
+# Deleting the copy is no way around the question; here the person says yes.
+check "a missing copy is asked about" "$(st)" 'Keep your settings?'; "$b" ctl approve; sleep 1
 "$b" plugin install --yes "$work/pager.zip" 2>&1 | tail -3
 kits() { echo "pages: $(pgrep -f com.apple.WebKit.WebContent | wc -l | tr -d ' ')"; }
 printf secret | pbcopy

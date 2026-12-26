@@ -57,22 +57,49 @@ test "the file counts only as far as the copy goes" {
         let patch: std.sys.EnvPatch = std.sys.EnvPatch.new().set("XDG_CONFIG_HOME", "$root/config")?.set("XDG_STATE_HOME", "$root/state")?
         provide { std.sys.Env.Overlay(move patch) } {
             let yolo: Settings = set(.Yolo, true)
-            // Without a copy the file is taken as it is.
-            assert guard(yolo)?.weaker.is_empty() && std.sys.Fs.exists(agreed_path())?
+            // Without a copy only the defaults are sure, and the agent is still the user's.
+            let mine: Settings = yolo.clone()
+            mine.agent = "codex"
+            mine.model = "m"
+            let first: Judged = guard(mine)
+            assert first.never && first.weaker.len() == 1 && first.use.approvals == .Consequential && first.use.agent == "codex" && first.use.model == "m"
+            // It is asked again, and as the same question, until there is an answer.
+            assert guard(mine).never
             save(set(.Consequential, true))?
             assert current()?.approvals == .Consequential
             std.sys.write_text(settings_path(), show(yolo))?
             assert load()?.approvals == .Yolo && current()?.approvals == .Consequential
-            let j: Judged = guard(load()?)?
+            let j: Judged = guard(load()?)
             assert j.weaker.len() == 1 && j.use.approvals == .Consequential && j.use.language == "pt"
             // Still so the next time.
-            assert guard(load()?)?.weaker.len() == 1
+            assert guard(load()?).weaker.len() == 1
             // The user's own choice in bfazai needs no second yes.
             save(yolo)?
-            assert guard(load()?)?.weaker.is_empty() && current()?.approvals == .Yolo
+            assert guard(load()?).weaker.is_empty() && current()?.approvals == .Yolo
             // Of a damaged copy only the defaults are sure.
             std.sys.write_text(agreed_path(), "{")?
-            assert guard(load()?)?.use.approvals == .Consequential
+            assert guard(load()?).use.approvals == .Consequential
+            // Deleting it is no way around the question.
+            std.sys.Fs.remove(agreed_path())?
+            assert current()?.approvals == .Consequential && guard(load()?).never
+            // Another setting that bfazai saves doesn't lose what is asked, though the file has it no more.
+            let other: Settings = current()?
+            other.theme = "dark"
+            save(other)?
+            assert load()?.approvals == .Consequential
+            let again: Judged = guard(load()?)
+            assert again.never && again.weaker.len() == 1 && again.found.approvals == .Yolo && again.found.theme == "dark" && again.use.approvals == .Consequential
+            // Where the copy can't be written the file counts no more than before.
+            std.sys.Fs.remove(agreed_path())?
+            std.sys.Fs.make_dir_all(agreed_path())?
+            let stuck: Judged = guard(yolo)
+            assert stuck.trouble != "" && stuck.use.approvals == .Consequential
+            std.sys.Fs.remove(agreed_path())?
+            assert guard(yolo).never
+            // A no ends it.
+            forget_asked()?
+            save(set(.Consequential, true))?
+            assert guard(load()?).weaker.is_empty()
         }
     }
 }
