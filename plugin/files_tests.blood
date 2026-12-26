@@ -1,0 +1,159 @@
+namespace bfazai.plugin
+
+fn link(to: str, at: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c: std.sys.Command = std.sys.command("ln")
+    c.args = ["-sfn", to.clone(), at.clone()]
+    let _ = std.sys.Process.run(c)?
+}
+
+/// A home with pictures, private pictures in them, notes and bfazai's own folder.
+fn home(dir: str) -> Reach needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    for d in ["Pics/private", "Pics/trips", "Notes", "own", "bin", ".ssh"] { std.sys.Fs.make_dir_all("$dir/$d")? }
+    for f in ["Pics/a.png", "Pics/private/p.png", "Pics/trips/t.png", "Notes/n.md", "own/settings.json", ".ssh/id"] { std.sys.write_text("$dir/$f", f)? }
+    Reach { home: dir.clone(), data: "$dir/own/data/x", protected: ["$dir/own"], programs: ["$dir/bin"] }
+}
+
+fn read(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
+    match try a.read(path) {
+        .Ok(b) => b.to_str() ?? "?",
+        .Err(e) => match e.why { .Denied => "denied", .Missing => "missing", .Failed => "failed: ${e.msg}" },
+    }
+}
+
+fn write(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Random } {
+    match try a.write(path, std.bytes.of_str("new")) {
+        .Ok(_) => "ok",
+        .Err(e) => match e.why { .Denied => "denied", .Missing => "missing", .Failed => "failed: ${e.msg}" },
+    }
+}
+
+test "a plugin reaches its data and what it was given, nothing else" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("reach")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a: Reach = home(dir)?
+        a.now = Access { grants: [Grant { path: "$dir/Pics" }, Grant { path: "$dir/Notes", write: true }, Grant { path: "$dir/bin", write: true }, Grant { path: "$dir/own", write: true }] }
+        std.test.assert_eq("a picture", read(mut a, "~/Pics/a.png"), "Pics/a.png")
+        std.test.assert_eq("through ..", read(mut a, "~/Pics/../.ssh/id"), "denied")
+        std.test.assert_eq("missing", read(mut a, "~/Pics/none"), "missing")
+        assert !a.exists("~/Pics/none/deeper")?
+        std.test.assert_eq("read only", write(mut a, "~/Pics/b.png"), "denied")
+        std.test.assert_eq("its data", write(mut a, "deep/er/state"), "ok")
+        std.test.assert_eq("its data", read(mut a, "deep/er/state"), "new")
+        assert bfazai.sys.look("$dir/own/data/x")?.mode == 0o700
+        assert bfazai.sys.look("$dir/own/data/x/deep/er/state")?.mode == 0o600
+        std.test.assert_eq("bfazai's own", write(mut a, "~/own/settings.json"), "denied")
+        std.test.assert_eq("a program", write(mut a, "~/bin/ls"), "denied")
+        // Links: inside is followed and the file behind replaced, outside never.
+        link("n.md", "$dir/Notes/same")?
+        link("$dir/.ssh/id", "$dir/Notes/key")?
+        link("../.ssh/new", "$dir/Notes/later")?
+        std.test.assert_eq("a link inside", write(mut a, "~/Notes/same"), "ok")
+        assert std.sys.Fs.read_text("$dir/Notes/n.md")? == "new"
+        assert bfazai.sys.look_link("$dir/Notes/same")?.what == .Link
+        std.test.assert_eq("a link outside", read(mut a, "~/Notes/key"), "denied")
+        std.test.assert_eq("a link outside", write(mut a, "~/Notes/key"), "denied")
+        std.test.assert_eq("a link to nothing yet", write(mut a, "~/Notes/later"), "denied")
+        assert !std.sys.Fs.exists("$dir/.ssh/new")?
+        // What leads out isn't listed, and no temporary file stays.
+        let names: Vec<str> = []
+        for f in a.list("~/Notes")? { names.push(f.name.clone()) }
+        assert names == ["n.md", "same"]
+        for e in std.sys.Fs.list("$dir/Notes")? { assert !e.name.ends_with(".tmp") }
+        a.remove("~/Notes/same")?
+        assert std.sys.Fs.exists("$dir/Notes/n.md")?
+        assert (try a.remove("~/Notes")) is .Err(_)
+        std.test.assert_eq("a folder", read(mut a, "~/Pics"), "failed: ~/Pics: it isn't a file")
+        assert a.folder("~/Pics")? == "$dir/Pics"
+        assert a.refused
+    }
+}
+
+test "what the user switched off stays off, by any way in" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("reach")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a: Reach = home(dir)?
+        a.now = Access { grants: [Grant { path: "$dir/Pics", write: true }], off: ["$dir/Pics/private"] }
+        link("private", "$dir/Pics/alias")?
+        for p in ["private/p.png", "alias/p.png", "trips/../private/p.png"] { std.test.assert_eq(p, read(mut a, "~/Pics/$p"), "denied") }
+        std.test.assert_eq("a new one", write(mut a, "~/Pics/alias/new"), "denied")
+        std.test.assert_eq("beside it", read(mut a, "~/Pics/trips/t.png"), "Pics/trips/t.png")
+        let names: Vec<str> = []
+        for f in a.list("~/Pics")? { names.push(f.name.clone()) }
+        assert names == ["a.png", "trips"]
+        assert (try a.check_opened("~/Pics/alias/p.png")) is .Err(_)
+        a.check_opened("~/Pics/a.png")?
+        // The user's own yes inside of it counts more.
+        a.now.grants.push(Grant { path: "$dir/Pics/private", from: .User, user: true, real: "$dir/Pics/private" })
+        std.test.assert_eq("allowed", read(mut a, "~/Pics/private/p.png"), "Pics/private/p.png")
+        std.test.assert_eq("only to read", write(mut a, "~/Pics/private/p.png"), "denied")
+        // Until it leads somewhere else.
+        std.sys.Fs.remove_tree("$dir/Pics/private")?
+        link("../Notes", "$dir/Pics/private")?
+        std.test.assert_eq("swapped", read(mut a, "~/Pics/private/n.md"), "denied")
+    }
+}
+
+test "one file given is that file alone, and a test stays in its home" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("reach")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let a: Reach = home(dir)?
+        a.now = Access { grants: [Grant { path: "$dir/Pics/a.png", file: true, write: true, from: .Setting, user: true, real: "$dir/Pics/a.png" }] }
+        std.test.assert_eq("the file", write(mut a, "~/Pics/a.png"), "ok")
+        std.test.assert_eq("its neighbour", read(mut a, "~/Pics/trips/t.png"), "denied")
+        std.test.assert_eq("below it", read(mut a, "~/Pics/a.png/x"), "denied")
+        std.sys.Fs.remove("$dir/Pics/a.png")?
+        link("trips/t.png", "$dir/Pics/a.png")?
+        std.test.assert_eq("a link now", read(mut a, "~/Pics/a.png"), "denied")
+        a.now = Access { grants: [Grant { path: "$dir/Notes" }] }
+        a.only = "$dir/Pics"
+        std.test.assert_eq("outside the test", read(mut a, "~/Notes/n.md"), "denied")
+    }
+}
+
+test "the user is only asked about folders a plugin can have" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("reach")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let _ = home(dir)?
+        link("$dir/.ssh", "$dir/Notes/safe")?
+        let private: Vec<str> = ["$dir/own"]
+        for bad in [dir.clone(), "/", "/tmp", "/etc", "/usr/share", "$dir/.config", "$dir/.ssh", "$dir/OWN", "$dir/own/data", "$dir/Notes/safe", "$dir/x/.Aws/y"] { match try check_user_path(dir, private, bad) {
+            .Ok(_) => std.test.assert_eq(bad, "allowed", "denied"),
+            .Err(e) => if e.why != .Denied { std.test.assert_eq(bad, e.msg, "denied") },
+        } }
+        assert check_user_path(dir, private, "$dir/Pics/")? == UserFolder { path: "$dir/Pics", real: "$dir/Pics" }
+        assert (try check_user_path(dir, private, "$dir/Pics", true)) is .Err(_)
+        assert check_user_path(dir, private, "$dir/Pics/a.png", true)?.path == "$dir/Pics/a.png"
+    }
+}
+
+test "a saved list never gives more than the user agreed to" {
+    let raw: str = "{\"id\":\"ok\",\"name\":\"n\",\"version\":\"1\",\"api\":1,\"permissions\":{\"read\":[\"~/r\"]},\"settings\":[{\"key\":\"p\",\"label\":\"P\",\"type\":\"paths\",\"access\":\"write\",\"default\":[\"~/a\",\"C:/x\"]}]}"
+    let m: Manifest = manifest(raw, false)?
+    let you: Choices = Choices {}
+    let a: Access = access_of(m, "/h", you)
+    assert a.grants.len() == 2
+    assert a.grants[1].path == "/h/a" && a.grants[1].write && !a.grants[1].user
+    you.settings = [("p", std.json.Value.parse(entries_json([Entry { path: "/h/b", real: "/h/b", access: "read" }]))?)]
+    a = access_of(m, "/h", you)
+    assert a.grants[1].path == "/h/b" && !a.grants[1].write && a.grants[1].user
+    assert access_of(m, "/h", you, true).grants[1].write
+    assert needs_more(m, "/h", you)
+    you.settings = [("p", std.json.Value.parse("[{\"path\":\"relative\",\"access\":\"read\"}]")?)]
+    assert access_of(m, "/h", you).grants[1].path == "/h/a"
+}
+
+test "text for people hides nothing" {
+    assert clean_line("a\u{202e}b\n  c\u{7}", 100) == "ab c\u{fffd}"
+    assert clean_line("abcdef", 3) == "abc… (3 more characters)"
+    assert clean_block("  a\r\n\tb ", 10) == "a\n\tb"
+    assert cut_bytes(std.text.repeat("é", 100), 100).starts_with("éé")
+    assert low("ÁBÇ") == "ábç"
+}

@@ -1,0 +1,229 @@
+/// Which folders and files a plugin may use: what plugin.json lists, what is in its settings of type
+/// paths and what the user let it have, less what the user switched off.
+namespace bfazai.plugin
+
+pub const USER_FOLDERS_MOST: u64 = 100
+
+/// Why something didn't happen. `Denied` is a refusal by permission, `Missing` a file that isn't there.
+@derive(Copy, Eq)
+pub enum Why { Denied, Missing, Failed }
+
+pub struct No {
+    pub why: Why = .Failed
+    pub msg: str
+}
+
+fn denied(msg: str) -> No { No { why: .Denied, msg: "not allowed: $msg" } }
+
+/// A folder the user let a plugin read, or with `write` also change.
+@derive(Eq)
+pub struct UserFolder {
+    pub path: str
+    /// Where that led when the user agreed; if it changes, it no longer counts.
+    pub real: str
+    pub write: bool = false
+}
+
+/// One path in the saved value of a setting. It keeps what the user agreed to, so that a new version of
+/// the plugin can't make more of it by declaring the setting differently.
+@derive(Eq)
+pub struct Entry {
+    pub path: str
+    /// "" gives no access.
+    pub real: str = ""
+    pub access: str
+    pub file: bool = false
+    /// It stayed from the default: agreed to as a permission.
+    pub fallback: bool = false
+}
+
+/// The user's own choices for one plugin.
+pub struct Choices {
+    pub folders: Vec<UserFolder> = []
+    /// Folders switched off, as full paths.
+    pub off: Vec<str> = []
+    /// Key and saved JSON.
+    pub settings: Vec<(str, std.json.Value)> = []
+}
+
+@derive(Copy, Eq)
+pub enum From { Permissions, Setting, User }
+
+pub struct Grant {
+    pub path: str
+    pub shown: str = ""
+    pub from: From = .Permissions
+    pub write: bool = false
+    /// `path` is one file, not a folder.
+    pub file: bool = false
+    /// The plugin's own folder: nothing limits it.
+    pub own: bool = false
+    /// What the user named: it counts only while it leads to `real`, and also inside a folder that is
+    /// switched off.
+    pub user: bool = false
+    pub real: str = ""
+}
+
+pub struct Access {
+    pub grants: Vec<Grant> = []
+    pub off: Vec<str> = []
+}
+
+pub fn inside(dir: str, path: str) -> bool { path == dir || path.starts_with(if dir.ends_with("/") { dir.clone() } else { "$dir/" }) }
+
+/// The full path of one written for a person or in a plugin.json; `.None` when it isn't one of this system.
+pub fn expand_home(home: str, p: str) -> Option<str> {
+    let full: str = if p.starts_with("~/") { "$home/${p[2..p.len()]}" } else { p.clone() }
+    if full.starts_with("/") { .Some(std.path.normalize(full)) } else { .None }
+}
+
+/// A path in the home folder, shortened for people.
+pub fn tilde(home: str, path: str) -> str { if home != "" && path != home && inside(home, path) { "~${path[home.len()..path.len()]}" } else { path.clone() } }
+
+fn rank(access: str) -> u64 { match access { "write" => 2, "read" => 1, _ => 0 } }
+
+fn text_of(v: std.json.Value, key: str) -> str { if v.get_view(key) is .Some(x) { x.as_str() ?? "" } else { "" } }
+
+fn flag_of(v: std.json.Value, key: str) -> bool { if v.get_view(key) is .Some(x) { x.as_bool() ?? false } else { false } }
+
+/// The list in effect: the saved one when it is good, else the default.
+pub fn Setting.entries(s: Setting, home: str, saved: Option<std.json.Value>) -> Vec<Entry> {
+    if saved is .Some(v) && v is .List { items } && items.len() <= PATHS_MOST {
+        let out: Vec<Entry> = []
+        for i in 0..items.len() {
+            let e: Entry = Entry { path: text_of(items[i], "path"), real: text_of(items[i], "real"), access: text_of(items[i], "access"), file: flag_of(items[i], "file"), fallback: flag_of(items[i], "default") }
+            if expand_home(home, e.path) is .None || !plain(e.path) || !has(["none", "read", "write"], e.access) { return s.entries(home, .None) }
+            out.push(e)
+        }
+        return out
+    }
+    let out: Vec<Entry> = []
+    if s.fallback is .Paths(list) { for p in list { if expand_home(home, p) is .Some(_) { out.push(Entry { path: p.clone(), access: s.access.clone(), file: s.files, fallback: true }) } } }
+    out
+}
+
+pub fn entries_json(list: Vec<Entry>) -> str {
+    let out: Vec<str> = []
+    for e in list { out.push("{\"path\":${std.json.encode(e.path)},\"real\":${std.json.encode(e.real)},\"access\":\"${e.access}\",\"file\":${e.file},\"default\":${e.fallback}}") }
+    "[${std.text.join(out, ",")}]"
+}
+
+pub fn Choices.saved(c: Choices, key: str) -> Option<std.json.Value> {
+    for s in c.settings { if s.0 == key { return .Some(s.1.clone()) } }
+    .None
+}
+
+/// Whether a list of the user would get more access than they agreed to: then the plugin has to be turned
+/// on again, as for a new permission.
+pub fn needs_more(m: Manifest, home: str, you: Choices) -> bool {
+    for s in m.settings {
+        if s.kind != .Paths || s.access == "none" { continue }
+        for e in s.entries(home, you.saved(s.key)) { if rank(s.access) > rank(e.access) || e.file && !s.files { return true } }
+    }
+    false
+}
+
+/// What a plugin may use. With `asked` it is what turning the plugin on would allow; otherwise a list
+/// never gives more than the user agreed to for it.
+pub fn access_of(m: Manifest, home: str, you: Choices, asked: bool = false) -> Access {
+    let a: Access = Access { off: you.off.clone() }
+    for p in m.permissions.read { if expand_home(home, p) is .Some(full) { a.grants.push(Grant { path: full.clone(), shown: tilde(home, full) }) } }
+    for p in m.permissions.write { if expand_home(home, p) is .Some(full) { a.grants.push(Grant { path: full.clone(), shown: tilde(home, full), write: true }) } }
+    for s in m.settings {
+        if s.kind != .Paths { continue }
+        for e in s.entries(home, you.saved(s.key)) {
+            let access: str = if !asked && rank(s.access) > rank(e.access) { e.access.clone() } else { s.access.clone() }
+            if access == "none" { continue }
+            let full: str = expand_home(home, e.path) ?? continue
+            a.grants.push(Grant { path: full.clone(), shown: tilde(home, full), from: .Setting, write: access == "write", file: s.files || !asked && e.file, user: !e.fallback, real: e.real.clone() })
+        }
+    }
+    for f in you.folders { a.grants.push(Grant { path: f.path.clone(), shown: tilde(home, f.path), from: .User, write: f.write, user: true, real: f.real.clone() }) }
+    a
+}
+
+/// The switched-off folder that keeps `g` from reaching `full`, or "". The user's own choices count inside
+/// one: the closest to the path decides.
+pub fn Access.blocked(a: Access, g: Grant, full: str) -> str {
+    for o in a.off { if inside(o, full) && !(g.user && inside(o, g.path)) { return o.clone() } }
+    ""
+}
+
+pub fn Access.works(a: Access, g: Grant) -> bool { a.blocked(g, g.path) == "" }
+
+/// What gives access to exactly this path, the one that may write when there are two.
+pub fn Access.at(a: Access, from: From, full: str) -> Option<Grant> {
+    let found: Option<Grant> = .None
+    for g in a.grants { if g.from == from && g.path == full && (found is .None || g.write) { found = .Some(g.clone()) } }
+    found
+}
+
+/// The switched-off folder that holds `target`, the real place of what `g` is about to open, or "".
+/// Folders are compared by what they are, so other spellings, links and mounts don't help. `dir` is the
+/// real folder of `g`.
+fn Access.off_at(a: Access, g: Grant, target: str, dir: str) -> str needs { bfazai.sys.Sys } {
+    if a.off.is_empty() || g.own || g.user && g.file { return "" }
+    let infos: Vec<Option<bfazai.sys.Info>> = []
+    for o in a.off { infos.push((try bfazai.sys.look(o)).ok()) }
+    let p: str = target.clone()
+    while !(g.user && p == dir) {
+        if try { bfazai.sys.look(p)? } is .Ok(here) { for i in 0..infos.len() { if infos[i] is .Some(o) && o.same(here) { return a.off[i].clone() } } }
+        p = std.path.parent(p) catch { std.NotFound { .. } => return "" }
+    }
+    ""
+}
+
+/// They hold the system's files, not the user's.
+const SYSTEM: [str; 24] = ["/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/nix", "/opt", "/proc", "/root", "/run", "/sbin", "/sys", "/usr", "/var", "/system", "/library", "/applications", "/private", "/cores", "/lost+found", "/snap", "/srv/www"]
+/// Too broad themselves; a folder in them is fine.
+const SHARED: [str; 8] = ["/tmp", "/private/tmp", "/mnt", "/media", "/run/media", "/volumes", "/home", "/users"]
+/// They keep keys, passwords and sessions, wherever they are.
+const SECRET: [str; 18] = [".ssh", ".gnupg", ".gpg", ".aws", ".azure", ".kube", ".docker", ".gcloud", ".oci", ".password-store", ".mozilla", ".thunderbird", ".pki", ".vault-token", ".1password", ".bitwarden", "keyrings", "kwalletd"]
+
+/// Why no plugin gets `dir`, or "". Upper case never matters: some disks ignore it.
+pub fn off_limits(home: str, private: Vec<str>, dir: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+    let d: str = low(dir)
+    let in_home: bool = false
+    for h in [low(home), low(real_path(home))] {
+        if inside(d, h) { return "is too broad: name a folder inside it" }
+        if !inside(h, d) { continue }
+        in_home = true
+        let rest: str = d[h.len() + 1..d.len()].clone()
+        if rest.starts_with(".") || rest == "snap" || rest.starts_with("snap/") { return "is where programs keep settings, sessions and keys" }
+    }
+    for p in private { for q in [low(p), low(real_path(p))] { if inside(q, d) || inside(d, q) { return "holds files of bfazai or of other programs" } } }
+    for part in d.split("/") { if has(SECRET, part) || part == "keychains" { return "is where keys or passwords are kept" } }
+    if d == "/" || has(SHARED, d) { return "is too broad: name a folder inside it" }
+    if in_home || inside("/run/media", d) || inside("/private/tmp", d) || inside("/var/home", d) { return "" }
+    for p in SYSTEM { if inside(p, d) { return "belongs to the system" } }
+    ""
+}
+
+/// Resolves the links of as much of `p` as exists.
+pub fn real_path(p: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
+    let dir: str = std.path.normalize(p)
+    let rest: str = ""
+    loop {
+        if try { bfazai.sys.look(dir)? } is .Ok(_) && try { std.sys.Fs.resolve(dir)? } is .Ok(r) { return if rest == "" { r } else { std.path.join(r, rest) } }
+        let up: str = std.path.parent(dir) catch { std.NotFound { .. } => return std.path.normalize(p) }
+        let name: str = dir[if up == "/" { 1 } else { up.len() + 1 }..dir.len()].clone()
+        rest = if rest == "" { name } else { "$name/$rest" }
+        dir = up
+    }
+}
+
+/// Decides whether the user may be asked about a folder, or with `file` a file, at all. The name and the
+/// place it really leads to both have to pass.
+pub fn check_user_path(home: str, private: Vec<str>, path: str, file: bool = false) -> UserFolder needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
+    if !path.starts_with("/") || !plain(path) || path.len() > 1024 { fail No { msg: "the path isn't valid" } }
+    let p: str = std.path.normalize(path)
+    // Before the disk is looked at: an error must not tell whether a private file exists.
+    let why: str = off_limits(home, private, p)
+    if why != "" { fail denied("${tilde(home, p)} $why") }
+    let info: bfazai.sys.Info = bfazai.sys.look(p) catch { e => fail plain_error(p, e) }
+    let real: str = std.sys.Fs.resolve(p) catch { _ => fail No { msg: "can't tell where $p leads" } }
+    why = off_limits(home, private, real)
+    if why != "" { fail denied("${tilde(home, p)} $why") }
+    if info.what != (if file { .File } else { .Folder }) { fail No { msg: "$p isn't a ${if file { "file" } else { "folder" }}" } }
+    UserFolder { path: p, real }
+}

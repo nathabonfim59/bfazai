@@ -1,0 +1,311 @@
+/// One plugin's reach on the disk. Every path is resolved against the folder that grants it and opened
+/// beneath it, so a link or a folder swapped at the last moment can't lead out of it.
+namespace bfazai.plugin
+
+pub const FILE_MOST: u64 = 8 * 1024 * 1024
+const LISTED_MOST: u64 = 10_000
+
+pub struct Reach {
+    pub home: str
+    /// Always allowed.
+    pub data: str
+    /// Readable: the plugin's own files. "" when they aren't in a folder.
+    pub code: str = ""
+    pub now: Access = Access {}
+    /// See `off_limits`.
+    pub private: Vec<str> = []
+    /// bfazai's own folders: no permission reaches them.
+    pub protected: Vec<str> = []
+    /// Folders programs are started from, and those of plugins used in place: never written to.
+    pub programs: Vec<str> = []
+    pub links: Vec<str> = []
+    /// In a test: nothing outside this folder is reached.
+    pub only: str = ""
+    /// Something was refused by permission.
+    pub refused: bool = false
+}
+
+/// A path the plugin may use: the real folder it is opened through, and the path inside it.
+struct Spot {
+    dir: str
+    rel: str
+    full: str
+    g: Grant
+}
+
+pub struct Listed {
+    pub name: str
+    pub folder: bool
+    pub size: u64
+    pub modified: i64
+}
+
+/// Keeps the reason and the path as the plugin wrote it.
+fn plain_error(path: str, e: bfazai.sys.SysError) -> No {
+    match e.code {
+        2 | 20 => No { why: .Missing, msg: "$path doesn't exist" },
+        18 | 40 => denied("$path leads out of the allowed folder"),
+        21 | 22 => No { msg: "$path: it isn't a file" },
+        39 => No { msg: "$path isn't empty" },
+        _ => No { msg: "$path: ${e.text()}" },
+    }
+}
+
+/// A path as a plugin writes it, made full: `~/` is the home folder, and what isn't full is in the
+/// plugin's data folder.
+pub fn Reach.expand(a: Reach, p: str) -> str { if p == "~" { a.home.clone() } else { expand_home(a.home, p) ?? std.path.normalize("${a.data}/$p") } }
+
+/// Finds the grant that covers `path`, the closest one first.
+fn Reach.find(mut a: Reach, path: str, write: bool) -> Spot needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    if path == "" || path.contains("\0") { fail No { msg: "the path is empty or has a NUL character" } }
+    let full: str = a.expand(path)
+    let grants: Vec<Grant> = [Grant { path: a.data.clone(), own: true, write: true }]
+    if a.code != "" { grants.push(Grant { path: a.code.clone(), own: true }) }
+    for g in a.now.grants { grants.push(g.clone()) }
+    grants = grants.filter { g => !(write && !g.write || !inside(g.path, full) || g.file && g.path != full) }
+    grants.sort_by { x, y => if x.path.len() > y.path.len() { .Less } else if x.path.len() < y.path.len() { .Greater } else { .Equal } }
+    let first: Option<No> = .None
+    for g in grants {
+        let r: Result<Spot, No> = try a.check(g, path, full, write)
+        match r {
+            .Ok(s) => return s,
+            .Err(e) => if first is .None { first = .Some(e) },
+        }
+    }
+    let no: No = first ?? denied("$path is not in a folder listed in permissions.${if write { "write" } else { "read" }}, nor one the user allowed")
+    if no.why == .Denied { a.refused = true }
+    fail no
+}
+
+/// What `g` allows, against the disk as it is now.
+fn Reach.check(a: Reach, g: Grant, path: str, full: str, write: bool) -> Spot needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let s: Spot = Spot { dir: g.path.clone(), rel: "", full: full.clone(), g: g.clone() }
+    if !g.own {
+        let o: str = a.now.blocked(g, full)
+        if o != "" { fail a.is_off(o) }
+        s.dir = real_path(g.path)
+        if g.user {
+            // It has to be the same place still.
+            if g.real != s.dir { fail denied("${g.path} leads somewhere else since you allowed it") }
+            let _ = check_user_path(a.home, a.private, g.path, g.file)?
+        }
+        a.check_grant(g.path, s.dir)?
+    }
+    if g.file {
+        // A link here would lead to another file next to it.
+        if try { bfazai.sys.look_link(s.dir)? } is .Ok(i) && i.what != .File { fail denied("$path isn't a file any more") }
+        let up: str = std.path.parent(s.dir) ?? "/"
+        s.rel = s.dir[if up == "/" { 1 } else { up.len() + 1 }..s.dir.len()].clone()
+        s.dir = up
+    } else {
+        let rest: str = full[g.path.len()..full.len()].clone()
+        s.rel = if rest.starts_with("/") { rest[1..rest.len()].clone() } else { rest }
+        if s.rel == "" { s.rel = "." }
+    }
+    let target: str = std.path.join(s.dir, s.rel)
+    let o: str = a.now.off_at(g, real_path(target), s.dir)
+    if o != "" { fail a.is_off(o) }
+    if write { a.check_target(target)? }
+    s
+}
+
+fn Reach.is_off(a: Reach, o: str) -> No { denied("the user switched off ${tilde(a.home, o)} for this plugin") }
+
+/// Refuses a folder whose real place holds, or is in, bfazai's own folders or the whole home folder: a
+/// plugin that could write there could give itself any permission.
+pub fn Reach.check_grant(a: Reach, grant: str, dir: str) needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
+    if a.only != "" && !inside(real_path(a.only), dir) { fail denied("a test reaches no files outside its own home folder, and $grant is") }
+    if inside(dir, real_path(a.home)) { fail denied("$grant holds the whole home folder") }
+    for p in a.protected {
+        let q: str = real_path(p)
+        if inside(dir, q) || inside(q, dir) { fail denied("$grant holds bfazai's own files") }
+    }
+}
+
+/// Keeps a plugin from writing what would then run with more rights than its own: a program in a folder of
+/// PATH, or the code of a plugin that is used in place.
+pub fn Reach.check_target(a: Reach, target: str) needs { std.sys.Fs, bfazai.sys.Sys } fails { No } {
+    if inside(a.data, target) { return }
+    let real: str = low(real_path(target))
+    for d in a.programs { if inside(low(real_path(d)), real) { fail denied("programs are started from the folder of $target") } }
+    for d in a.links { if inside(low(real_path(d)), real) { fail denied("$target belongs to the code of a plugin") } }
+}
+
+/// Refuses to open a file of a switched-off folder in its app for the plugin. Nothing else is checked: the
+/// user is told about the file, and the plugin doesn't get what is in it.
+pub fn Reach.check_opened(a: Reach, path: str) needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    if path == "" { return }
+    let full: str = a.expand(path)
+    let real: str = real_path(full)
+    for g in a.now.grants { if g.user && inside(g.path, full) && a.now.blocked(g, full) == "" && a.now.off_at(g, real, real_path(g.path)) == "" { return } }
+    let g: Grant = Grant { path: full.clone() }
+    let o: str = a.now.blocked(g, full)
+    if o == "" { o = a.now.off_at(g, real, "") }
+    if o != "" { fail a.is_off(o) }
+}
+
+/// `find`, with the folder opened. The caller closes it.
+fn Reach.open(mut a: Reach, path: str, write: bool) -> (bfazai.sys.Root, Spot) needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let s: Spot = a.find(path, write)?
+    if write {
+        if s.dir == a.data { a.make_data()? } else { std.sys.Fs.make_dir_all(s.dir) catch { _ => fail No { msg: "can't make the folder of $path" } } }
+    }
+    (bfazai.sys.root(s.dir) catch { e => fail plain_error(path, e) }, s)
+}
+
+/// Makes the data folder, only for the user's eyes.
+pub fn Reach.make_data(a: Reach) needs { std.sys.Fs } fails { No } {
+    if std.sys.Fs.exists(a.data) ?? false { return }
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(a.data) ?? "/")?
+        std.sys.Fs.create_dir_mode(a.data, 0o700)?
+    } catch { _ => fail No { msg: "can't make the plugin's data folder" } }
+}
+
+pub fn Reach.read(mut a: Reach, path: str, most: u64 = FILE_MOST) -> std.bytes.Bytes needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let (root, s) = a.open(path, false)?
+    let got: Result<Option<std.bytes.Bytes>, bfazai.sys.SysError> = try {
+        let fd: i32 = root.read(s.rel)?
+        let all: Result<Option<std.bytes.Bytes>, bfazai.sys.SysError> = try bfazai.sys.read_all(fd, most)
+        bfazai.sys.close(fd)
+        all?
+    }
+    root.close()
+    match got {
+        .Ok(b) => b ?? fail No { msg: "$path is larger than ${most / 1048576} MB" },
+        .Err(e) => fail plain_error(path, e),
+    }
+}
+
+/// Replaces a file with what `fill` writes to the descriptor it gets, through a temporary file next to it,
+/// so a failure never leaves half a file. The file's permissions are kept. `fill` answers why it failed, or
+/// "". The answer is the full path.
+pub fn Reach.write_with(mut a: Reach, path: str, fill: |i32| -> str) -> str needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Random } fails { No } {
+    let (root, s) = a.open(path, true)?
+    let done: Result<str, No> = try a.replace(root, s, path, fill)
+    root.close()
+    if done is .Err(e) && e.why == .Denied { a.refused = true }
+    done?
+}
+
+fn Reach.replace(mut a: Reach, root: bfazai.sys.Root, s: Spot, path: str, fill: |i32| -> str) -> str needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Random } fails { No } {
+    let rel: str = s.rel.clone()
+    if rel == "." { fail No { msg: "$path is a folder" } }
+    let mode: u32 = if s.dir == a.data { 0o600 } else { 0o644 }
+    // A link inside the folder is followed there: the file it names is the one replaced.
+    let hops: u64 = 0
+    loop {
+        let r: Result<bfazai.sys.Info, bfazai.sys.SysError> = try root.info(rel, false)
+        let i: bfazai.sys.Info = match r {
+            .Ok(i) => i,
+            .Err(e) => if e.code == bfazai.sys.ENOENT { break } else { fail plain_error(path, e) },
+        }
+        if i.what == .File {
+            mode = i.mode
+            break
+        }
+        if i.what != .Link || hops == 8 { fail No { msg: "$path isn't a file" } }
+        hops += 1
+        let to: str = root.read_link(rel) catch { e => fail plain_error(path, e) }
+        let up: str = std.path.parent(rel) ?? ""
+        rel = std.path.normalize(if up == "" || up == "." { to.clone() } else { "$up/$to" })
+        if to.starts_with("/") || rel == ".." || rel.starts_with("../") { fail denied("$path leads out of the allowed folder") }
+        let real: str = std.path.join(s.dir, rel)
+        a.check_target(real)?
+        // `find` can't follow a link to a file that isn't there yet.
+        if a.now.off_at(s.g, real_path(real), s.dir) != "" { fail denied("$path leads into a folder the user switched off") }
+    }
+    let up: str = std.path.parent(rel) ?? "."
+    if up == "" { up = "." }
+    let random: Vec<u8> = std.sys.Random.bytes(12) catch { _ => fail No { msg: "no random numbers" } }
+    let tmp: str = "$up/.bfazai-${std.enc.hex_str(random)}.tmp"
+    let fd: i32 = try {
+        root.make_dirs(up)?
+        root.create(tmp)?
+    } catch { bfazai.sys.SysError { code, what } => fail plain_error(path, bfazai.sys.SysError { code, what }) }
+    let why: str = fill(fd)
+    let r: Result<(), bfazai.sys.SysError> = try bfazai.sys.chmod_fd(fd, mode)
+    bfazai.sys.close(fd)
+    if why == "" && r is .Err(e) { why = e.text() }
+    if why == "" {
+        // The user can take a folder back while a download runs.
+        let now: Result<Spot, No> = try a.find(path, true)
+        match now {
+            .Ok(n) => if n.dir != s.dir { why = "$path leads somewhere else now" },
+            .Err(e) => {
+                let _ = try root.remove(tmp)
+                fail e
+            },
+        }
+    }
+    if why == "" && try { root.rename(tmp, rel)? } is .Err(e) { why = e.text() }
+    if why != "" {
+        let _ = try root.remove(tmp)
+        fail No { msg: "$path: $why" }
+    }
+    std.path.join(s.dir, rel)
+}
+
+pub fn Reach.write(mut a: Reach, path: str, bytes: [u8]) -> str needs { bfazai.sys.Sys, std.sys.Fs, std.sys.Random } fails { No } {
+    if bytes.len() > FILE_MOST { fail No { msg: "the text is larger than ${FILE_MOST / 1048576} MB" } }
+    a.write_with(path, { fd => try { bfazai.sys.write_all(fd, bytes)?; "" } catch { e => e.text() } })?
+}
+
+pub fn Reach.stat(mut a: Reach, path: str) -> Listed needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let (root, s) = a.open(path, false)?
+    let r: Result<bfazai.sys.Info, bfazai.sys.SysError> = try root.info(s.rel)
+    root.close()
+    let i: bfazai.sys.Info = match r {
+        .Ok(i) => i,
+        .Err(e) => fail plain_error(path, e),
+    }
+    Listed { name: std.path.file_name_in(std.path.host_flavor(), s.full) ?? "/", folder: i.what == .Folder, size: i.size, modified: i.modified }
+}
+
+pub fn Reach.list(mut a: Reach, path: str) -> Vec<Listed> needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let (root, s) = a.open(path, false)?
+    let names: Result<Vec<str>, bfazai.sys.SysError> = try root.names(s.rel)
+    let out: Vec<Listed> = []
+    if names is .Ok(list) {
+        if list.len() > LISTED_MOST {
+            root.close()
+            fail No { msg: "$path has more than $LISTED_MOST files" }
+        }
+        for n in list {
+            // Through the root: a link that leads out isn't followed, and is left out.
+            let at: str = if s.rel == "." { n.clone() } else { "${s.rel}/$n" }
+            let .Ok(i) = try root.info(at) else { continue }
+            if !a.now.off.is_empty() && !s.g.own {
+                // What is switched off is left out too, and a link to it.
+                let link: bool = if try { root.info(at, false)? } is .Ok(l) { l.what == .Link } else { true }
+                if a.now.blocked(s.g, std.path.join(s.full, n)) != "" || (i.what == .Folder || link) && a.now.off_at(s.g, real_path(std.path.join(s.dir, at)), s.dir) != "" { continue }
+            }
+            out.push(Listed { name: n.clone(), folder: i.what == .Folder, size: i.size, modified: i.modified })
+        }
+    }
+    root.close()
+    if names is .Err(e) { fail plain_error(path, e) }
+    out
+}
+
+pub fn Reach.exists(mut a: Reach, path: str) -> bool needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    try {
+        let _ = a.stat(path)?
+        true
+    } catch { No { why, msg } => if why == .Missing { false } else { fail No { why, msg } } }
+}
+
+pub fn Reach.remove(mut a: Reach, path: str) needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    let (root, s) = a.open(path, true)?
+    let r: Result<(), bfazai.sys.SysError> = if s.rel == "." { .Ok(()) } else { try root.remove(s.rel) }
+    root.close()
+    if s.rel == "." { fail denied("$path is the folder the permission is for") }
+    if r is .Err(e) { fail plain_error(path, e) }
+}
+
+/// Checks that a program may run in `path` and answers the real folder.
+pub fn Reach.folder(mut a: Reach, path: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } fails { No } {
+    if !a.stat(path)?.folder { fail No { msg: "$path isn't a folder" } }
+    let s: Spot = a.find(path, false)?
+    std.path.normalize("${s.dir}/${s.rel}")
+}

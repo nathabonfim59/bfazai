@@ -1,0 +1,51 @@
+namespace bfazai.sys
+
+fn link(to: str, at: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let c: std.sys.Command = std.sys.command("ln")
+    c.args = ["-s", to.clone(), at.clone()]
+    let _ = std.sys.Process.run(c)?
+}
+
+fn code_of(r: Result<Info, SysError>) -> i32 { match r { .Ok(_) => 0, .Err(e) => e.code } }
+
+test "nothing leads out of a root" {
+    provide { Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("beneath")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        std.sys.Fs.make_dir_all("$dir/in/sub")?
+        std.sys.write_text("$dir/secret", "s")?
+        std.sys.write_text("$dir/in/a", "hello")?
+        for l in [("$dir/secret", "out"), ("../secret", "up"), ("a", "here"), ("sub", "folder"), ("..", "above")] { link(l.0, "$dir/in/${l.1}")? }
+        let r: Root = root("$dir/in")?
+        assert r.info("a")?.size == 5
+        assert r.info("a")?.what == .File
+        assert r.info("here")?.same(r.info("a")?)
+        assert r.info("here", false)?.what == .Link
+        assert r.info("folder/..")?.what == .Folder
+        assert r.read_link("here")? == "a"
+        for bad in ["out", "up", "../secret", "above/secret", "/etc/passwd", "folder/../../secret"] { std.test.assert_eq(bad, code_of(try r.info(bad)), EXDEV) }
+        std.test.assert_eq("missing", code_of(try r.info("nothing")), ENOENT)
+        r.make_dirs("x/y/z")?
+        r.make_dirs("x/y/z")?
+        let fd: i32 = r.create("x/y/z/new")?
+        write_all(fd, std.bytes.of_str("text"))?
+        chmod_fd(fd, 0o640)?
+        close(fd)
+        r.rename("x/y/z/new", "x/y/z/old")?
+        assert std.sys.Fs.read_text("$dir/in/x/y/z/old")? == "text"
+        assert r.info("x/y/z/old")?.mode == 0o640
+        assert (try r.make_dirs("above/evil")) is .Err(_)
+        assert !std.sys.Fs.exists("$dir/evil")?
+        r.remove("x/y/z/old")?
+        r.remove("x/y/z")?
+        r.remove("out")?
+        assert std.sys.Fs.exists("$dir/secret")?
+        assert r.names(".")? == ["a", "above", "folder", "here", "sub", "up", "x"]
+        let a: i32 = r.read("a")?
+        assert read_all(a, 5)?.is_some()
+        close(a)
+        assert (try r.read("sub")) is .Err(_)
+        r.close()
+    }
+}

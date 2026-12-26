@@ -1,0 +1,200 @@
+/// A folder whose files are opened by paths that can't lead out of it: not by `..`, not by a link, and
+/// not by one that is swapped in at the last moment. The kernel checks every step (openat2, Linux 5.6).
+namespace bfazai.sys
+
+const O_PATH: i32 = 0x200000
+const O_WRONLY: i32 = 1
+const O_CREAT: i32 = 0x40
+const O_EXCL: i32 = 0x80
+const AT_EMPTY_PATH: i32 = 0x1000
+const AT_NOFOLLOW: i32 = 0x100
+const AT_REMOVEDIR: i32 = 0x200
+const AT_FDCWD: i32 = -100
+const OPENAT2: i64 = 437
+/// RESOLVE_NO_MAGICLINKS | RESOLVE_BENEATH
+const BENEATH: u64 = 10
+
+pub const ENOENT: i32 = 2
+pub const EEXIST: i32 = 17
+/// What a path that leads out of the folder fails with.
+pub const EXDEV: i32 = 18
+pub const ENOTDIR: i32 = 20
+const EISDIR: i32 = 21
+const EINVAL: i32 = 22
+
+fn arm() -> bool { std.os.host_arch_raw() is .Some(a) && a == .Aarch64 }
+
+/// These two differ between the architectures.
+fn o_directory() -> i32 { if arm() { 0x4000 } else { 0x10000 } }
+fn o_nofollow() -> i32 { if arm() { 0x8000 } else { 0x20000 } }
+
+@derive(Copy, Eq)
+pub enum What { File, Folder, Link, Other }
+
+@derive(Copy)
+pub struct Info {
+    pub what: What
+    pub size: u64
+    /// Seconds since 1970.
+    pub modified: i64
+    pub mode: u32
+    pub uid: u32
+    pub gid: u32
+    pub dev: u64
+    pub ino: u64
+}
+
+pub fn Info.same(a: Info, b: Info) -> bool { a.ino == b.ino && a.dev == b.dev }
+
+fn info_at(dir: i32, path: str, flags: i32) -> Info needs { Sys } fails { SysError } {
+    let x: StatX = StatX { words: [0; 32] }
+    // STATX_BASIC_STATS
+    let _ = Sys.statx(dir, cstr(path), flags, 0x7ff, mut x) catch { std.os.Errno { code } => fail SysError { code, what: "look at the file" } }
+    let mode: u32 = (x.words[3] >> 32 & 0xffff).to_u32()
+    let what: What = match mode & 0o170000 { 0o100000 => .File, 0o040000 => .Folder, 0o120000 => .Link, _ => .Other }
+    Info { what, size: x.words[5], modified: if x.words[14] >> 63 == 0 { x.words[14].to_i64() } else { 0 }, mode: mode & 0o7777, uid: (x.words[2] >> 32).to_u32(), gid: (x.words[3] & 0xffff_ffff).to_u32(), dev: x.words[17], ino: x.words[4] }
+}
+
+/// What is at `path`, following links.
+pub fn look(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, 0)? }
+
+/// What is at `path` itself.
+pub fn look_link(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, AT_NOFOLLOW)? }
+
+pub fn look_fd(fd: i32) -> Info needs { Sys } fails { SysError } { info_at(fd, "", AT_EMPTY_PATH)? }
+
+@derive(Copy)
+pub struct Root {
+    pub fd: i32
+}
+
+pub fn Root.close(r: Root) needs { Sys } { close(r.fd) }
+
+/// Opens the folder `path`, whose links are already resolved.
+pub fn root(path: str) -> Root needs { Sys } fails { SysError } {
+    Root { fd: Sys.open(cstr(path), O_PATH | o_directory() | o_nofollow() | O_CLOEXEC, 0) catch { std.os.Errno { code } => fail SysError { code, what: "open the folder" } } }
+}
+
+fn Root.at(r: Root, rel: str, flags: i32, mode: u32 = 0) -> i32 needs { Sys } fails { SysError } {
+    let how: OpenHow = OpenHow { flags: (flags | O_CLOEXEC).to_u64(), mode: mode.to_u64(), resolve: BENEATH }
+    // The kernel answers EAGAIN when something was renamed under it.
+    for _ in 0..8 {
+        let code: i32 = try { return Sys.openat2(OPENAT2, r.fd.to_i64(), cstr(rel), how, 24)?.to_i32() } catch { std.os.Errno { code } => code }
+        if code != EAGAIN && code != EINTR { fail SysError { code, what: "open" } }
+    }
+    fail SysError { code: EAGAIN, what: "open" }
+}
+
+/// Opens a regular file for reading.
+pub fn Root.read(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } {
+    let fd: i32 = r.at(rel, O_RDONLY | O_NONBLOCK)?
+    let what: What = try { look_fd(fd)?.what } catch { SysError { .. } => .Other }
+    if what == .File { return fd }
+    close(fd)
+    fail SysError { code: if what == .Folder { EISDIR } else { EINVAL }, what: "open" }
+}
+
+/// Creates a file only the user can read; one already there is refused.
+pub fn Root.create(r: Root, rel: str) -> i32 needs { Sys } fails { SysError } { r.at(rel, O_WRONLY | O_CREAT | O_EXCL | o_nofollow(), 0o600)? }
+
+pub fn Root.info(r: Root, rel: str, follow: bool = true) -> Info needs { Sys } fails { SysError } {
+    let fd: i32 = r.at(rel, if follow { O_PATH } else { O_PATH | o_nofollow() })?
+    let i: Result<Info, SysError> = try look_fd(fd)
+    close(fd)
+    i?
+}
+
+pub fn Root.read_link(r: Root, rel: str) -> str needs { Sys } fails { SysError } {
+    let fd: i32 = r.at(rel, O_PATH | o_nofollow())?
+    let b: std.bytes.Bytes = std.bytes.Bytes.zeroed(4096)
+    let n: i64 = Sys.readlinkat(fd, cstr(""), mut b.slice_mut(0, 4096), 4096) catch { std.os.Errno { .. } => -1 }
+    close(fd)
+    if n < 0 { fail SysError { code: EINVAL, what: "read the link" } }
+    b.truncate(n.to_u64())
+    b.to_str() catch { std.Malformed { .. } => fail SysError { code: EINVAL, what: "read the link" } }
+}
+
+fn split(rel: str) -> (str, str) {
+    let at: u64 = try { std.text.rfind(rel, "/")? } catch { std.NotFound { .. } => return (".", rel.clone()) }
+    (rel[0..at].clone(), rel[at + 1..rel.len()].clone())
+}
+
+/// Runs `f` with the folder `rel` is in and its name there.
+fn Root.beside(r: Root, rel: str, f: |i32, str| -> Option<i32>) needs { Sys } fails { SysError } {
+    let (dir, name) = split(rel)
+    let fd: i32 = r.at(dir, O_PATH | o_directory())?
+    let failed: Option<i32> = f(fd, name)
+    close(fd)
+    if failed is .Some(code) { fail SysError { code, what: "change the folder" } }
+}
+
+/// Makes the folder `rel` and those above it.
+pub fn Root.make_dirs(r: Root, rel: str) needs { Sys } fails { SysError } {
+    let at: str = ""
+    for part in rel.split("/") {
+        if part == "." || part == "" { continue }
+        at = if at == "" { part.clone() } else { "$at/$part" }
+        try { r.beside(at, { fd, name =>
+            try {
+                let _ = Sys.mkdirat(fd, cstr(name), 0o755)?
+                .None
+            } catch { std.os.Errno { code } => .Some(code) }
+        })? } catch { SysError { code, what } => { if code != EEXIST { fail SysError { code, what } } } }
+    }
+}
+
+/// Removes a file, a link or an empty folder.
+pub fn Root.remove(r: Root, rel: str) needs { Sys } fails { SysError } {
+    let flags: i32 = if r.info(rel, false)?.what == .Folder { AT_REMOVEDIR } else { 0 }
+    r.beside(rel, { fd, name =>
+        try {
+            let _ = Sys.unlinkat(fd, cstr(name), flags)?
+            .None
+        } catch { std.os.Errno { code } => .Some(code) }
+    })?
+}
+
+/// Puts the file `from` at `to`, in the same folder.
+pub fn Root.rename(r: Root, from: str, to: str) needs { Sys } fails { SysError } {
+    let to_name: str = split(to).1
+    r.beside(from, { fd, name =>
+        try {
+            let _ = Sys.renameat(fd, cstr(name), fd, cstr(to_name))?
+            .None
+        } catch { std.os.Errno { code } => .Some(code) }
+    })?
+}
+
+/// The names in the folder `rel`, sorted.
+pub fn Root.names(r: Root, rel: str) -> Vec<str> needs { Sys, std.sys.Fs } fails { SysError } {
+    let fd: i32 = r.at(rel, O_RDONLY | o_directory())?
+    let out: Vec<str> = []
+    let got: Result<Vec<std.sys.DirEntry>, std.sys.IoError> = try std.sys.Fs.list("/proc/self/fd/$fd")
+    close(fd)
+    let .Ok(list) = got else { fail SysError { code: 5, what: "list the folder" } }
+    for e in list { out.push(e.name.clone()) }
+    out
+}
+
+pub fn chmod_fd(fd: i32, mode: u32) needs { Sys } fails { SysError } { let _ = Sys.fchmod(fd, mode) catch { std.os.Errno { code } => fail SysError { code, what: "set the file's permissions" } } }
+
+/// Everything of an open file, or `.None` past `most` bytes.
+pub fn read_all(fd: i32, most: u64) -> Option<std.bytes.Bytes> needs { Sys } fails { SysError } {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let start: u64 = out.len()
+        out.resize(start + 65536, 0)
+        let n: i64 = Sys.read(fd, mut out.slice_mut(start, start + 65536)) catch { std.os.Errno { code } => if code == EINTR { -1 } else { fail SysError { code, what: "read the file" } } }
+        out.truncate(start + if n > 0 { n.to_u64() } else { 0 })
+        if n == 0 { return .Some(out) }
+        if out.len() > most { return .None }
+    }
+}
+
+pub fn write_all(fd: i32, bytes: [u8]) needs { Sys } fails { SysError } {
+    let done: u64 = 0
+    while done < bytes.len() {
+        let n: i64 = Sys.write(fd, bytes[done..bytes.len()]) catch { std.os.Errno { code } => if code == EINTR { 0 } else { fail SysError { code, what: "write the file" } } }
+        done += n.to_u64()
+    }
+}

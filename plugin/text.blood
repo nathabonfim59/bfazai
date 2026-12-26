@@ -1,0 +1,43 @@
+/// Text from a plugin made safe to show.
+namespace bfazai.plugin
+
+/// Without control characters and those that change how a text reads unseen, which could make an approval
+/// say something else than what runs.
+pub fn clean(s: str, lines: bool) -> str {
+    let out: str = ""
+    for c in s.replace("\r\n", "\n").chars() {
+        if (c == '\n' || c == '\t') && lines { out.push_scalar(c) } else if c == '\t' || c == '\n' || c == '\r' || c == 0x2028 || c == 0x2029 { out.push(" ") } else if c < 0x20 || c >= 0x7f && c < 0xa0 { out.push("\u{fffd}") } else if !is_hidden(c) || c == 0x200c || c == 0x200d { out.push_scalar(c) }
+    }
+    out
+}
+
+/// At most `most` characters, saying how many are missing.
+pub fn cut(s: str, most: u64) -> str {
+    let n: u64 = std.text.char_count(s)
+    if n <= most { return s.clone() }
+    let at: u64 = 0
+    for _ in 0..most { at += std.text.decode_char(s, at).len }
+    "${s[0..at]}… (${n - most} more characters)"
+}
+
+/// At most `most` bytes, with a note for the reader in them.
+pub fn cut_bytes(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let at: u64 = s.floor_char_boundary(most - 48)
+    "${s[0..at]}\n[${s.len() - at} more bytes left out]"
+}
+
+pub fn clean_line(s: str, most: u64) -> str {
+    let words: Vec<str> = []
+    for w in clean(s, false).split(" ") { if w != "" { words.push(w.clone()) } }
+    cut(std.text.join(words, " "), most)
+}
+
+pub fn clean_block(s: str, most: u64) -> str { cut(clean(s, true).trim().clone(), most) }
+
+/// In lower case, for comparing paths.
+pub fn low(s: str) -> str {
+    let out: str = ""
+    for c in s.chars() { out.push_scalar(lower(c)) }
+    out
+}
