@@ -1,0 +1,29 @@
+namespace bfazai.a11y
+
+test "what a control on macOS is called and allows" {
+    let edit: Item = Item { f: bfazai.sys.Facts { role: "AXTextField", known: true }, name: "Name", value: "x", can_type: true, can_focus: true }
+    assert edit.role() == "entry" && edit.states() == ["focusable", "editable"] && edit.worth() && edit.shown() == "x"
+    // One that doesn't say whether it holds a password does.
+    edit.f.known = false
+    assert edit.secure() && edit.shown() == ""
+    let secret: Item = Item { f: bfazai.sys.Facts { role: "AXTextField", subrole: "AXSecureTextField", known: true }, value: "hunter2" }
+    assert secret.secure() && secret.role() == "password text" && secret.shown() == "" && secret.states().contains("read-only")
+    let check: Item = Item { f: bfazai.sys.Facts { role: "AXCheckBox", known: true }, number: .Some(1.0), value: "1", acts: ["AXPress", "AXShowMenu", "Name:own"] }
+    assert check.states() == ["checked"] && check.offers() == ["click", "show menu"] && check.shown() == ""
+    let row: Item = Item { f: bfazai.sys.Facts { role: "AXRow", subrole: "AXOutlineRow", known: true, disclosing: .Some(false), enabled: .Some(false) }, can_pick: true, fold: "AXDisclosing" }
+    assert row.role() == "tree item" && row.offers() == ["select", "expand"] && row.states() == ["selectable", "collapsed", "disabled"]
+    let group: Item = Item { f: bfazai.sys.Facts { role: "AXGroup", known: true }, acts: ["AXShowMenu"] }
+    assert !group.worth() && Item { f: bfazai.sys.Facts { role: "AXFancy", kind: "Ribbon " } }.role() == "ribbon"
+    assert !Item { f: bfazai.sys.Facts { role: "AXMenuItem" } }.worth() && Item { f: bfazai.sys.Facts { role: "AXMenu" } }.hidden(.None, true)
+    let other: Item = Item { f: bfazai.sys.Facts { role: "AXTextField", known: true }, name: "Name", can_type: false }
+    edit.f.known = true
+    assert other.key() != edit.key()
+}
+
+test "what is certain after an action on macOS" {
+    assert (try mac_done(0, "click", "x")).is_ok()
+    for (code, sure) in [(bfazai.sys.AX_NO_ACTION, true), (bfazai.sys.AX_BUSY, false), (bfazai.sys.AX_GONE, false)] {
+        let why: str = try { mac_done(code, "click", "button")?; "" } catch { bfazai.Fail { msg } => msg }
+        assert why.contains(UNSURE) != sure
+    }
+}

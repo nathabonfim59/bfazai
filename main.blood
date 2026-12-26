@@ -82,7 +82,7 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
             for m in bfazai.agent.models(bfazai.agent.kind(k))? { std.sys.Stdio.write_out("$m\n")? }
         },
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
-        "a11y-helper" => bfazai.a11y.serve()?,
+        "a11y-helper" => if std.os.macos() { bfazai.a11y.serve_mac()? } else { bfazai.a11y.serve()? },
         "voice-room" => if std.os.macos() { bfazai.speech.voice_room_on_mac()? },
         "choose-room" => if std.os.macos() && rest.len() == 2 { bfazai.plugin.choose_room_on_mac(rest[0] == "files", rest[1])? },
         "plugin" => bfazai.plugin.command(rest)?,

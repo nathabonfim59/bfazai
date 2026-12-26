@@ -1,0 +1,294 @@
+/// The controls of other applications on macOS, over its Accessibility interface. Every question is one
+/// bounded exchange with the application, and what it answers may be anything. Only the short process that
+/// reads them uses this, so nothing is given back before that ends.
+namespace bfazai.sys
+
+/// What macOS answers: the element is gone; the application didn't answer in time, or went away; the element
+/// has no such attribute, no such action, no value; the call was refused.
+pub const AX_GONE: i32 = -25202
+pub const AX_BUSY: i32 = -25204
+pub const AX_NONE: i32 = -25205
+pub const AX_NO_ACTION: i32 = -25206
+pub const AX_NO_VALUE: i32 = -25212
+pub const AX_REFUSED: i32 = -25201
+pub const AX_NOT_ALLOWED: i32 = -25211
+const AX_FAILED: i32 = -25200
+
+/// How much of a text is asked for.
+const TEXT_UNITS: i64 = 1024
+
+/// What one exchange tells about an element. Its value isn't part of it.
+pub struct Facts {
+    pub role: str = ""
+    pub subrole: str = ""
+    /// macOS' own word for what it is.
+    pub kind: str = ""
+    pub title: str = ""
+    pub about: str = ""
+    pub help: str = ""
+    pub hint: str = ""
+    /// Whether it said if it holds a password, and that it does.
+    pub known: bool = false
+    pub guarded: bool = false
+    /// `.None` for what it doesn't have.
+    pub enabled: Option<bool> = .None
+    pub focused: Option<bool> = .None
+    pub selected: Option<bool> = .None
+    pub minimized: Option<bool> = .None
+    pub disclosing: Option<bool> = .None
+    pub expanded: Option<bool> = .None
+    /// In bfazai's pixels: from the left, the top, how wide and how high.
+    pub at: Option<(f64, f64, f64, f64)> = .None
+}
+
+pub enum Reading {
+    Guarded
+    Nothing
+    Words(str)
+    Number(f64)
+}
+
+/// No exchange takes longer than a second.
+pub fn reach_begin() needs { Sys } { if std.os.target() is .MacOs { let _ = Sys.ax_patience(Sys.ax_all(), 1.0) } }
+
+/// An application that quit answers like one that is stuck.
+fn told_apart(e: u64, code: i32) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs {
+        let pid: Vec<i32> = [0]
+        if code == AX_BUSY && Sys.ax_pid(e, mut pid.items.slice_mut(0, 1)) == 0 && pid[0] > 0 {
+            let there: bool = try { let _ = Sys.kill(pid[0], 0)?; true } catch { std.os.Errno { code: n } => n != ESRCH }
+            if !there { return AX_GONE }
+        }
+    }
+    code
+}
+
+fn is_element(o: u64) -> bool needs { Sys } {
+    if std.os.target() is .MacOs {
+        if o == 0 || Sys.cf_kind(o) != Sys.ax_kind() { return false }
+        // Those of bfazai itself are nobody's to use.
+        let pid: Vec<i32> = [0]
+        return Sys.ax_pid(o, mut pid.items.slice_mut(0, 1)) == 0 && pid[0] > 0 && !mac_ours(pid[0])
+    }
+    false
+}
+
+fn is_a(o: u64, class: str) -> bool needs { Sys } { o != 0 && msg1(o, "isKindOfClass:", ns(class)) & 255 != 0 }
+
+/// What could not be read in a group of answers is a value that holds the error.
+fn slot_error(o: u64) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs {
+        if o == 0 || is_a(o, "NSNull") { return AX_NO_VALUE }
+        if Sys.cf_kind(o) == Sys.ax_value_kind() && Sys.ax_value_type(o) == 5 {
+            let code: Vec<i32> = [AX_FAILED]
+            let _ = Sys.ax_value_error(o, 5, mut code.items.slice_mut(0, 1))
+            return code[0]
+        }
+    }
+    0
+}
+
+fn slot_words(o: u64) -> str needs { Sys } {
+    if is_a(o, "NSAttributedString") { return said_if(msg(o, "string")) }
+    if is_a(o, "NSURL") { return said_if(msg(o, "absoluteString")) }
+    said_if(o)
+}
+
+fn slot_flag(o: u64) -> Option<bool> needs { Sys } { if slot_error(o) == 0 && is_a(o, "NSNumber") { .Some(is_so(o, "boolValue")) } else { .None } }
+
+fn slot_pair(o: u64, kind: u32) -> Option<(f64, f64)> needs { Sys } {
+    if std.os.target() is .MacOs {
+        if slot_error(o) != 0 || Sys.cf_kind(o) != Sys.ax_value_kind() { return .None }
+        let v: Vec<f64> = [0.0, 0.0]
+        if Sys.ax_value_pair(o, kind, mut v.items.slice_mut(0, 2)) == 0 { return .None }
+        // Neither nonsense nor endless.
+        if v[0].abs() < 1000000.0 && v[1].abs() < 1000000.0 { return .Some((v[0], v[1])) }
+    }
+    .None
+}
+
+/// Several attributes in one exchange.
+fn many(e: u64, names: Vec<str>) -> Result<Vec<u64>, i32> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let list: u64 = msg(ns("NSMutableArray"), "array")
+        for n in names { let _ = msg1(list, "addObject:", words(n)) }
+        let got: Vec<u64> = [0]
+        let code: i32 = Sys.ax_many(e, list, 0, mut got.items.slice_mut(0, 1))
+        if code != 0 { return .Err(told_apart(e, code)) }
+        if msg(got[0], "count") != names.len() { return .Err(AX_FAILED) }
+        let out: Vec<u64> = []
+        for i in 0..names.len() { out.push(msg1(got[0], "objectAtIndex:", i)) }
+        // Some applications answer for a dead element with an error in every place.
+        let first: i32 = slot_error(out[0])
+        if first == AX_GONE || first == AX_BUSY { return .Err(told_apart(e, first)) }
+        return .Ok(out)
+    }
+    .Err(AX_FAILED)
+}
+
+/// Whether the element said what it is: a subrole, or that it has none.
+fn subrole_known(o: u64) -> bool needs { Sys } {
+    let code: i32 = slot_error(o)
+    code == 0 && is_a(o, "NSString") || code == AX_NONE || code == AX_NO_VALUE
+}
+
+pub fn reach_facts(e: u64) -> Result<Facts, i32> needs { Sys } {
+    match many(e, [
+        "AXRole", "AXSubrole", "AXRoleDescription", "AXTitle", "AXDescription", "AXHelp", "AXPlaceholderValue", "AXContainsProtectedContent",
+        "AXEnabled", "AXFocused", "AXSelected", "AXMinimized", "AXDisclosing", "AXExpanded", "AXPosition", "AXSize",
+    ]) {
+        .Err(code) => .Err(code),
+        .Ok(v) => {
+            let f: Facts = Facts {
+                role: slot_words(v[0]), subrole: slot_words(v[1]), kind: slot_words(v[2]), title: slot_words(v[3]), about: slot_words(v[4]), help: slot_words(v[5]), hint: slot_words(v[6]),
+                known: subrole_known(v[1]), guarded: slot_flag(v[7]) ?? false, enabled: slot_flag(v[8]), focused: slot_flag(v[9]), selected: slot_flag(v[10]),
+                minimized: slot_flag(v[11]), disclosing: slot_flag(v[12]), expanded: slot_flag(v[13]),
+            }
+            let s: f64 = fineness()
+            if slot_pair(v[14], 1) is .Some(p) && slot_pair(v[15], 2) is .Some(z) && z.0 > 0.0 && z.1 > 0.0 { f.at = .Some((p.0 * s, p.1 * s, z.0 * s, z.1 * s)) }
+            .Ok(f)
+        },
+    }
+}
+
+/// The element that labels it, or 0.
+pub fn reach_label(e: u64) -> Result<u64, i32> needs { Sys } { reach_one(e, "AXTitleUIElement") }
+
+fn reach_one(e: u64, name: str) -> Result<u64, i32> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let got: Vec<u64> = [0]
+        let code: i32 = Sys.ax_copy(e, words(name), mut got.items.slice_mut(0, 1))
+        if code != 0 { return .Err(told_apart(e, code)) }
+        return .Ok(if is_element(got[0]) { got[0] } else { 0 })
+    }
+    .Err(AX_FAILED)
+}
+
+/// The names of its actions that are macOS' own; an application's have any text for a name.
+pub fn reach_actions(e: u64) -> Result<Vec<str>, i32> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let got: Vec<u64> = [0]
+        let code: i32 = Sys.ax_acts(e, mut got.items.slice_mut(0, 1))
+        if code != 0 { return .Err(told_apart(e, code)) }
+        let out: Vec<str> = []
+        for i in 0..std.num.min(msg(got[0], "count"), 100) {
+            let s: str = said_if(msg1(got[0], "objectAtIndex:", i))
+            if s.starts_with("AX") && s.len() < 40 { out.push(s) }
+        }
+        return .Ok(out)
+    }
+    .Err(AX_FAILED)
+}
+
+pub fn reach_settable(e: u64, name: str) -> Result<bool, i32> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let got: Vec<u8> = [0]
+        let code: i32 = Sys.ax_settable(e, words(name), mut got.items.slice_mut(0, 1))
+        if code != 0 { return .Err(told_apart(e, code)) }
+        return .Ok(got[0] != 0)
+    }
+    .Err(AX_FAILED)
+}
+
+/// Asks whether it holds a password now, and whether it is a text of many lines. One that doesn't say does.
+fn guarded_now(e: u64) -> Result<(bool, bool), i32> needs { Sys } {
+    match many(e, ["AXRole", "AXSubrole", "AXContainsProtectedContent"]) {
+        .Err(code) => .Err(code),
+        .Ok(v) => .Ok((!subrole_known(v[1]) || slot_words(v[0]) == "AXSecureTextField" || slot_words(v[1]) == "AXSecureTextField" || (slot_flag(v[2]) ?? false), slot_words(v[0]) == "AXTextArea")),
+    }
+}
+
+/// Its value, asked for between two looks at whether it is a password.
+pub fn reach_value(e: u64) -> Result<Reading, i32> needs { Sys } {
+    if std.os.target() is .MacOs {
+        let area: bool = false
+        match guarded_now(e) {
+            .Err(code) => return .Err(code),
+            .Ok(g) => {
+                if g.0 { return .Ok(.Guarded) }
+                area = g.1
+            },
+        }
+        let got: Vec<u64> = [0]
+        let many_letters: bool = false
+        // It can hold a whole document, of which only the beginning is asked for.
+        if area && Sys.ax_copy(e, words("AXNumberOfCharacters"), mut got.items.slice_mut(0, 1)) == 0 && is_a(got[0], "NSNumber") { many_letters = msg(got[0], "longLongValue").cast_signed() > TEXT_UNITS }
+        got = [0]
+        let code: i32 = if many_letters {
+            let range: Vec<u64> = [0, TEXT_UNITS.to_u64()]
+            Sys.ax_asked(e, words("AXStringForRange"), Sys.ax_value_new(4, range), mut got.items.slice_mut(0, 1))
+        } else { Sys.ax_copy(e, words("AXValue"), mut got.items.slice_mut(0, 1)) }
+        if code != 0 { return .Err(told_apart(e, code)) }
+        match guarded_now(e) {
+            .Err(c) => return .Err(c),
+            .Ok(g) => if g.0 { return .Ok(.Guarded) },
+        }
+        if is_a(got[0], "NSNumber") { return .Ok(.Number(real_of(got[0], "doubleValue"))) }
+        let s: str = slot_words(got[0])
+        return .Ok(if s == "" { .Nothing } else { .Words(s) })
+    }
+    .Err(AX_FAILED)
+}
+
+pub fn reach_kids(e: u64, name: str, most: u64) -> Result<Vec<u64>, i32> needs { Sys } {
+    let out: Vec<u64> = []
+    if std.os.target() is .MacOs {
+        let got: Vec<u64> = [0]
+        let code: i32 = Sys.ax_some(e, words(name), 0, most.to_i64(), mut got.items.slice_mut(0, 1))
+        // An empty list has no first place.
+        if code == AX_REFUSED || code == AX_NO_VALUE { return .Ok(out) }
+        if code != 0 { return .Err(told_apart(e, code)) }
+        for i in 0..std.num.min(msg(got[0], "count"), most) {
+            let k: u64 = msg1(got[0], "objectAtIndex:", i)
+            if is_element(k) { out.push(k) }
+        }
+    }
+    .Ok(out)
+}
+
+fn reach_app(pid: i64) -> u64 needs { Sys } {
+    if std.os.target() is .MacOs { if pid > 0 && pid < 0x7fff_ffff && !mac_ours(pid.to_i32()) { return Sys.ax_app(pid.to_i32()) } }
+    0
+}
+
+/// The window's element, by the number that the list of windows has for it.
+pub fn reach_window(pid: i64, win: u64) -> Result<u64, i32> needs { Sys } {
+    let app: u64 = reach_app(pid)
+    if app == 0 { return .Err(AX_REFUSED) }
+    match reach_kids(app, "AXWindows", 64) {
+        .Err(code) => .Err(code),
+        .Ok(all) => {
+            for w in all { if ax_window_id(w) == win { return .Ok(w) } }
+            .Ok(0)
+        },
+    }
+}
+
+/// The application's menu bar, or 0.
+pub fn reach_menu(pid: i64) -> u64 needs { Sys } {
+    let app: u64 = reach_app(pid)
+    if app == 0 { 0 } else { match reach_one(app, "AXMenuBar") { .Ok(o) => o, .Err(_) => 0 } }
+}
+
+/// Changes something in the other application, which gets longer for it. Answers 0 when it said that it did.
+pub fn reach_do(e: u64, action: str) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs {
+        if !is_element(e) { return AX_REFUSED }
+        let _ = Sys.ax_patience(e, 2.0)
+        return told_apart(e, Sys.ax_do(e, words(action)))
+    }
+    AX_FAILED
+}
+
+pub fn reach_set(e: u64, name: str, on: bool) -> i32 needs { Sys } { reach_put(e, name, msg1(ns("NSNumber"), "numberWithBool:", if on { 1 } else { 0 })) }
+
+pub fn reach_write(e: u64, text: str) -> i32 needs { Sys } { reach_put(e, "AXValue", words(text)) }
+
+fn reach_put(e: u64, name: str, v: u64) -> i32 needs { Sys } {
+    if std.os.target() is .MacOs {
+        if !is_element(e) || v == 0 { return AX_REFUSED }
+        let _ = Sys.ax_patience(e, 2.0)
+        return told_apart(e, Sys.ax_set(e, words(name), v))
+    }
+    AX_FAILED
+}

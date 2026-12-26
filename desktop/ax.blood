@@ -1,0 +1,389 @@
+/// The same reading and using of an application's controls on macOS, over Accessibility. An element is found
+/// again by its way down from the window, or from the menu bar, and must still be what it was.
+namespace bfazai.a11y
+
+/// What macOS calls the kinds, and the words that Linux has for them.
+const MAC_ROLES: [(str, str); 48] = [
+    ("AXApplication", "application"), ("AXBrowser", "table"), ("AXButton", "push button"), ("AXCell", "table cell"), ("AXCheckBox", "check box"),
+    ("AXColorWell", "push button"), ("AXColumn", "table column"), ("AXComboBox", "combo box"), ("AXDateField", "entry"),
+    ("AXDisclosureTriangle", "toggle button"), ("AXDrawer", "panel"), ("AXGrid", "table"), ("AXGroup", "grouping"), ("AXHeading", "heading"),
+    ("AXHelpTag", "tool tip"), ("AXImage", "image"), ("AXIncrementor", "spin button"), ("AXLevelIndicator", "level bar"), ("AXLink", "link"),
+    ("AXList", "list"), ("AXMenu", "menu"), ("AXMenuBar", "menu bar"), ("AXMenuBarItem", "menu item"), ("AXMenuButton", "push button menu"),
+    ("AXMenuItem", "menu item"), ("AXOutline", "tree"), ("AXPopUpButton", "combo box"), ("AXPopover", "panel"), ("AXProgressIndicator", "progress bar"),
+    ("AXRadioButton", "radio button"), ("AXRadioGroup", "grouping"), ("AXRow", "table row"), ("AXSecureTextField", "password text"),
+    ("AXScrollArea", "scroll pane"), ("AXScrollBar", "scroll bar"), ("AXSheet", "dialog"), ("AXSlider", "slider"), ("AXSplitGroup", "split pane"),
+    ("AXSplitter", "separator"), ("AXStaticText", "label"), ("AXTabGroup", "page tab list"), ("AXTable", "table"), ("AXTextArea", "entry"),
+    ("AXTextField", "entry"), ("AXTimeField", "entry"), ("AXToolbar", "tool bar"), ("AXWebArea", "document"), ("AXWindow", "frame"),
+]
+/// These go before the role.
+const MAC_SUBROLES: [(str, str); 8] = [
+    ("AXDialog", "dialog"), ("AXSystemDialog", "dialog"), ("AXOutlineRow", "tree item"), ("AXSecureTextField", "password text"), ("AXSwitch", "switch"),
+    ("AXTabButton", "page tab"), ("AXToggle", "toggle button"), ("AXApplicationDialog", "dialog"),
+]
+/// Always shown; shown when they say something; holding text that is typed.
+const MAC_USED: [str; 18] = ["AXButton", "AXCheckBox", "AXColorWell", "AXComboBox", "AXDateField", "AXDisclosureTriangle", "AXIncrementor", "AXLink", "AXMenuBarItem", "AXMenuButton", "AXMenuItem", "AXPopUpButton", "AXRadioButton", "AXSecureTextField", "AXSlider", "AXTextArea", "AXTextField", "AXTimeField"]
+const MAC_SAYING: [str; 7] = ["AXHeading", "AXHelpTag", "AXImage", "AXLevelIndicator", "AXProgressIndicator", "AXStaticText", "AXWebArea"]
+const MAC_TYPED: [str; 4] = ["AXComboBox", "AXSecureTextField", "AXTextArea", "AXTextField"]
+/// With a value worth reading. The others are never asked for one.
+const MAC_VALUED: [str; 15] = ["AXCheckBox", "AXComboBox", "AXDateField", "AXDisclosureTriangle", "AXIncrementor", "AXLevelIndicator", "AXPopUpButton", "AXProgressIndicator", "AXRadioButton", "AXSlider", "AXStaticText", "AXTextArea", "AXTextField", "AXTimeField", "AXSwitch"]
+/// They offer nothing worth another question: layout, and plain text, where a web page repeats the actions of what is around it.
+const MAC_INERT: [str; 10] = ["AXApplication", "AXMenuBar", "AXScrollArea", "AXSheet", "AXSplitGroup", "AXStaticText", "AXToolbar", "AXUnknown", "AXWebArea", "AXWindow"]
+const MAC_FOCUS: [str; 8] = ["AXComboBox", "AXList", "AXOutline", "AXSecureTextField", "AXTable", "AXTextArea", "AXTextField", "AXWebArea"]
+const MAC_FOLDS: [str; 5] = ["AXButton", "AXComboBox", "AXDisclosureTriangle", "AXGroup", "AXPopUpButton"]
+/// macOS' actions and the names that the agent has for them, the one that a click means first.
+const MAC_ACTS: [(str, str); 8] = [("AXPress", "click"), ("AXPick", "pick"), ("AXOpen", "open"), ("AXConfirm", "confirm"), ("AXCancel", "cancel"), ("AXIncrement", "increment"), ("AXDecrement", "decrement"), ("AXShowMenu", "show menu")]
+/// So many questions without an answer mean that the application is stuck.
+const BUSY_MOST: u64 = 2
+
+struct Item {
+    f: bfazai.sys.Facts
+    name: str = ""
+    value: str = ""
+    number: Option<f64> = .None
+    acts: Vec<str> = []
+    can_type: bool = false
+    can_pick: bool = false
+    can_focus: bool = false
+    /// The attribute that opens or closes it, "" without one.
+    fold: str = ""
+}
+
+fn has(list: [str], role: str) -> bool { list.any({ x => x == role }) }
+
+fn Item.secure(n: Item) -> bool { n.f.guarded || n.f.role == "AXSecureTextField" || n.f.subrole == "AXSecureTextField" || !n.f.known && has(MAC_TYPED, n.f.role) }
+
+/// Whether its value is on or off rather than something to show.
+fn Item.checks(n: Item) -> bool { has(["AXCheckBox", "AXRadioButton", "AXDisclosureTriangle"], n.f.role) || n.f.subrole == "AXSwitch" || n.f.subrole == "AXToggle" }
+
+fn Item.opened(n: Item) -> bool { (if n.fold == "AXDisclosing" { n.f.disclosing } else { n.f.expanded }) ?? false }
+
+fn Item.role(n: Item) -> str {
+    if MAC_SUBROLES.find_index({ r => r.0 == n.f.subrole }) is .Some(i) { return MAC_SUBROLES[i].1.clone() }
+    if MAC_ROLES.find_index({ r => r.0 == n.f.role }) is .Some(i) { return MAC_ROLES[i].1.clone() }
+    let own: str = std.text.ascii_lower_str(clean(n.f.kind, 40))
+    if own == "" { "unknown" } else { own }
+}
+
+fn Item.offers(n: Item) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in MAC_ACTS { if n.acts.any({ x => x == a.0 }) { out.push(a.1.clone()) } }
+    if n.can_pick { out.push("select") }
+    if n.fold != "" { out.push(if n.opened() { "collapse" } else { "expand" }) }
+    out
+}
+
+fn Item.states(n: Item) -> Vec<str> {
+    let out: Vec<str> = []
+    let text: bool = has(MAC_TYPED, n.f.role)
+    let set: f64 = if n.checks() { n.number ?? 0.0 } else { 0.0 }
+    for (is, word) in [
+        (n.f.focused ?? false, "focused"), (n.can_focus, "focusable"), (set == 1.0, "checked"), (set != 0.0 && set != 1.0, "indeterminate"), (n.can_pick, "selectable"),
+        (n.f.selected ?? false, "selected"), (n.fold != "" && n.opened(), "expanded"), (n.fold != "" && !n.opened(), "collapsed"), (text, "editable"),
+        (text && !n.can_type, "read-only"), (!(n.f.enabled ?? true), "disabled"),
+    ] { if is { out.push(word.clone()) } }
+    out
+}
+
+/// Never a password, and no number that a state tells already.
+fn Item.shown(n: Item) -> str {
+    if n.secure() || n.checks() { return "" }
+    let v: str = clean(n.value, TEXT_LIMIT)
+    if v == clean(n.name, TEXT_LIMIT) { "" } else { v }
+}
+
+fn Item.worth(n: Item) -> bool {
+    // A line between items.
+    if n.f.role == "AXMenuItem" && n.name == "" { return false }
+    if has(MAC_USED, n.f.role) || (n.f.focused ?? false) || n.can_pick || n.fold != "" { return true }
+    if has(MAC_SAYING, n.f.role) { return n.name != "" || n.shown() != "" }
+    // Almost everything has a menu.
+    n.offers().any({ a => a != "show menu" })
+}
+
+fn Item.key(n: Item) -> str { key_of([n.f.role.clone(), n.f.subrole.clone(), n.name.clone(), if n.secure() { "secret" } else { "" }, if n.can_type { "typed" } else { "" }, std.text.join(n.offers(), ",")]) }
+
+fn Item.rect(n: Item) -> Option<bfazai.Rect> { if n.f.at is .Some(r) { .Some(bfazai.Rect { x: r.0, y: r.1, w: r.2, h: r.3 }) } else { .None } }
+
+struct Stroll {
+    until: u64
+    max: u64 = 150
+    visits_most: u64 = MAX_VISITS
+    filter: str = ""
+    visits: u64 = 0
+    busy: u64 = 0
+    cut: bool = false
+    out: Vec<str> = []
+}
+
+fn Stroll.stuck(s: Stroll) -> bool { s.busy >= BUSY_MOST }
+
+/// A question that may fail; one that the application had no answer for counts.
+fn Stroll.soft<T>(mut s: Stroll, move r: Result<T, i32>, move fallback: T) -> T {
+    match r {
+        .Ok(x) => x,
+        .Err(code) => {
+            if code == bfazai.sys.AX_BUSY { s.busy += 1 }
+            fallback
+        },
+    }
+}
+
+fn first_of(all: Vec<str>) -> str {
+    for s in all { if s.trim() != "" { return s.clone() } }
+    ""
+}
+
+/// What is shown of an element and what it can do, or `.None` when it is gone. A failed answer never allows
+/// more.
+fn Stroll.load(mut s: Stroll, e: u64) -> Option<Item> needs { bfazai.sys.Sys } {
+    let got: Result<bfazai.sys.Facts, i32> = bfazai.sys.reach_facts(e)
+    if got is .Err(code) {
+        if code == bfazai.sys.AX_BUSY { s.busy += 1 }
+        return .None
+    }
+    let .Ok(f) = got else { return .None }
+    let n: Item = Item { f: f.clone() }
+    let role: str = f.role.clone()
+    if !has(MAC_INERT, role) { n.acts = s.soft(bfazai.sys.reach_actions(e), []) }
+    if has(MAC_TYPED, role) { n.can_type = s.soft(bfazai.sys.reach_settable(e, "AXValue"), false) }
+    if has(MAC_FOCUS, role) { n.can_focus = s.soft(bfazai.sys.reach_settable(e, "AXFocused"), false) }
+    if role == "AXRow" || role == "AXCell" { n.can_pick = s.soft(bfazai.sys.reach_settable(e, "AXSelected"), false) }
+    let fold: str = if role == "AXRow" && f.disclosing.is_some() { "AXDisclosing" } else if f.expanded.is_some() && has(MAC_FOLDS, role) { "AXExpanded" } else { "" }
+    if fold != "" && s.soft(bfazai.sys.reach_settable(e, fold), false) { n.fold = fold }
+    if (has(MAC_VALUED, role) || n.checks()) && !n.secure() {
+        match s.soft(bfazai.sys.reach_value(e), .Nothing) {
+            .Guarded => n.f.guarded = true,
+            .Nothing => {},
+            .Words(w) => n.value = w.clone(),
+            .Number(x) => {
+                n.number = .Some(x)
+                n.value = "$x"
+            },
+        }
+    }
+    n.name = first_of([f.title.clone(), f.about.clone()])
+    if n.name == "" && role == "AXStaticText" { n.name = n.value.clone() }
+    if n.name == "" && role != "AXStaticText" {
+        if has(MAC_USED, role) { n.name = s.label(e) }
+        if n.name == "" { n.name = first_of([f.hint.clone(), f.help.clone()]) }
+        // "close button"
+        if n.name == "" && role == "AXButton" && f.subrole != "" { n.name = f.kind.clone() }
+    }
+    .Some(n)
+}
+
+/// What the element that labels it says.
+fn Stroll.label(mut s: Stroll, e: u64) -> str needs { bfazai.sys.Sys } {
+    let l: u64 = s.soft(bfazai.sys.reach_label(e), 0)
+    if l == 0 { return "" }
+    let f: bfazai.sys.Facts = s.soft(bfazai.sys.reach_facts(l), bfazai.sys.Facts {})
+    if f.title != "" || f.role != "AXStaticText" { return f.title.clone() }
+    if s.soft(bfazai.sys.reach_value(l), .Nothing) is .Words(w) { w } else { "" }
+}
+
+/// What is in it. A long list hands out only what is scrolled into view.
+fn Stroll.kids(mut s: Stroll, e: u64, role: str) -> Vec<u64> needs { bfazai.sys.Sys } {
+    let first: str = if role == "AXTable" || role == "AXOutline" { "AXVisibleRows" } else if role == "AXList" { "AXVisibleChildren" } else { "" }
+    if first != "" {
+        let some: Vec<u64> = s.soft(bfazai.sys.reach_kids(e, first, KIDS_MOST), [])
+        if !some.is_empty() { return some }
+    }
+    s.soft(bfazai.sys.reach_kids(e, "AXChildren", KIDS_MOST), [])
+}
+
+fn Stroll.emit(mut s: Stroll, n: Item, way: str, depth: u64, parent: i64, clip: Option<bfazai.Rect>) -> i64 {
+    let at: i64 = s.out.len().to_i64()
+    let o: bfazai.Obj = bfazai.obj()
+    o.raw("ref", "$at")
+    o.raw("parent", "$parent")
+    o.raw("depth", "$depth")
+    o.text("role", n.role())
+    o.text("name", clean(n.name, TEXT_LIMIT))
+    o.text("value", n.shown())
+    o.raw("states", words(n.states()))
+    o.raw("actions", words(n.offers()))
+    if cut_to(n.rect(), clip) is .Some(r) { o.raw("bounds", rect_json(r)) }
+    o.text("path", way)
+    o.text("name_key", n.key())
+    s.out.push(o.end())
+    at
+}
+
+/// Out of sight with all that is in it: scrolled away, or a menu that isn't open. One without a place stays,
+/// for what holds a web page has none.
+fn Item.hidden(n: Item, clip: Option<bfazai.Rect>, free: bool) -> bool {
+    if n.f.role == "AXMenu" { return n.f.at.is_none() }
+    !free && n.f.at.is_some() && cut_to(n.rect(), clip).is_none()
+}
+
+/// `clip` is what the parents leave to be seen; inside a menu, which is `free`, there is none.
+fn Stroll.visit(mut s: Stroll, e: u64, n: Item, way: str, depth: u64, parent: i64, clip: Option<bfazai.Rect>, free: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
+    let at: i64 = parent
+    let fits: bool = s.filter == "" || [n.name.clone(), n.role(), n.shown()].any({ x => std.text.ascii_lower_str(x).contains(s.filter) })
+    if depth == 0 || n.worth() && fits { at = s.emit(n, way, depth, parent, if free { .None } else { clip }) }
+    // What is in a password's field would be its text; a closed menu has nothing to show.
+    if n.secure() || depth >= MAX_DEPTH || s.stuck() || n.f.role == "AXMenuBarItem" && !(n.f.selected ?? false) { return }
+    let inner: Option<bfazai.Rect> = if n.f.role == "AXScrollArea" && !free && n.f.at.is_some() { cut_to(n.rect(), clip) } else { clip }
+    let all: Vec<u64> = s.kids(e, n.f.role)
+    for i in 0..all.len() {
+        if s.out.len() >= s.max || s.visits >= s.visits_most || std.sys.Clock.now() >= s.until || s.stuck() {
+            s.cut = true
+            return
+        }
+        s.visits += 1
+        if s.load(all[i]) is .Some(k) {
+            let loose: bool = free || k.f.role == "AXMenu"
+            if !k.hidden(inner, loose) { s.visit(all[i], k, "$way/$i", depth + 1, at, inner, loose) }
+        }
+    }
+}
+
+const MAC_NO_WINDOW: str = "Accessibility doesn't list this window; it may be on another Space or be a background tab"
+
+/// The answer of an application, as the agent reads it.
+fn mac_trouble(code: i32) -> str {
+    if code == bfazai.sys.AX_NOT_ALLOWED { return "macOS hasn't allowed bfazai to use Accessibility (System Settings, Privacy & Security, Accessibility)" }
+    if code == bfazai.sys.AX_BUSY { return "the application did not answer" }
+    if code == bfazai.sys.AX_GONE { return "the element is no longer available" }
+    if code == bfazai.sys.AX_NONE || code == bfazai.sys.AX_NO_ACTION { return "the element does not support this" }
+    "macOS answered $code"
+}
+
+fn mac_window(pid: i64, win: u64) -> u64 needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    if !bfazai.sys.mac_allows("input", false) { fail bfazai.Fail { msg: mac_trouble(bfazai.sys.AX_NOT_ALLOWED) } }
+    bfazai.sys.reach_begin()
+    match bfazai.sys.reach_window(pid, win) {
+        .Err(code) => fail bfazai.Fail { msg: mac_trouble(code) },
+        .Ok(e) => {
+            if e == 0 { fail bfazai.Fail { msg: MAC_NO_WINDOW.clone() } }
+            e
+        },
+    }
+}
+
+fn mac_snapshot(q: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let pid: i64 = number(q, "pid")
+    let own: Vec<bfazai.windows.Window> = bfazai.desk.win_windows().filter { x => if pid == 0 { x.focused } else { x.pid == pid } }
+    if own.is_empty() { fail bfazai.Fail { msg: if pid == 0 { "no window has focus; focus one or pass a pid" } else { "process $pid has no window on the desktop" } } }
+    let win: bfazai.windows.Window = own.find { x => x.focused } ?? own[0].clone()
+    let max: i64 = number(q, "max")
+    let most: u64 = if max <= 0 { DEFAULT_NODES } else { std.num.min(max.to_u64(), MAX_NODES) }
+    let s: Stroll = Stroll { until: std.sys.Clock.now() + SNAPSHOT_TIME * bfazai.MS, filter: std.text.ascii_lower_str(arg(q, "filter").trim()) }
+    let handle: u64 = bfazai.desk.window_of(win.id)
+    let root: u64 = mac_window(win.pid, handle)?
+    let .Some(n) = s.load(root) else { fail bfazai.Fail { msg: "the window closed or did not answer while it was read; try again" } }
+    if n.f.minimized ?? false { fail bfazai.Fail { msg: "the window is minimized; focus it first" } }
+    // Some places are kept for the menu bar, and more while a menu is open: the user looks at that one.
+    let bar: u64 = bfazai.sys.reach_menu(win.pid)
+    let open: bool = false
+    if bar != 0 { for k in s.kids(bar, "AXMenuBar") { if !s.stuck() && (s.soft(bfazai.sys.reach_facts(k), bfazai.sys.Facts {}).selected ?? false) { open = true } } }
+    s.max = most - if bar == 0 { 0 } else if open { most / 2 } else { std.num.min(20, most / 4) }
+    s.visit(root, n, "$handle", 0, -1, if n.f.at.is_some() { n.rect() } else { win.bounds }, false)
+    if bar != 0 && !s.stuck() && s.out.len() < most {
+        s.max = most
+        // A large window must not hide it.
+        s.visits_most += KIDS_MOST
+        if s.load(bar) is .Some(b) { s.visit(bar, b, "$handle/m", 0, -1, .None, true) }
+    }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("bus", "${win.pid}")
+    o.text("app", win.app)
+    o.text("window", clean(win.title, TEXT_LIMIT))
+    o.raw("pid", "${win.pid}")
+    o.flag("cut", s.cut)
+    o.raw("nodes", bfazai.list(s.out))
+    o.end()
+}
+
+/// Goes the way down to an element again.
+fn Stroll.find(mut s: Stroll, way: str, pid: i64, root: u64) -> u64 needs { bfazai.sys.Sys } {
+    let e: u64 = root
+    let steps: Vec<str> = way.split("/")
+    for i in 1..steps.len() {
+        if steps[i] == "m" {
+            e = bfazai.sys.reach_menu(pid)
+        } else {
+            let all: Vec<u64> = s.kids(e, s.soft(bfazai.sys.reach_facts(e), bfazai.sys.Facts {}).role)
+            let k: u64 = std.num.parse_u64(steps[i]) ?? std.u64.MAX
+            e = if k < all.len() { all[k] } else { 0 }
+        }
+        if e == 0 { return 0 }
+    }
+    e
+}
+
+fn mac_act(q: std.json.Value) -> str needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    let .Some(raw) = q.get_view("target") else { fail bfazai.Fail { msg: "no target" } }
+    let t: std.json.Value = raw.to_owned()
+    let what: str = describe(t)
+    let pid: i64 = std.num.parse_i64(arg(q, "bus")) ?? -1
+    let way: str = arg(t, "path")
+    let root: u64 = mac_window(pid, std.num.parse_u64(way.split("/")[0]) ?? 0)?
+    let s: Stroll = Stroll { until: std.sys.Clock.now() + SNAPSHOT_TIME * bfazai.MS }
+    let e: u64 = s.find(way, pid, root)
+    let found: Option<Item> = if e == 0 { .None } else { s.load(e) }
+    if s.busy > 0 { fail bfazai.Fail { msg: "the application did not answer" } }
+    let .Some(now) = found else { fail bfazai.Fail { msg: "stale snapshot: the $what is gone; call elements again" } }
+    if now.key() != arg(t, "name_key") { fail bfazai.Fail { msg: "stale snapshot: the $what changed; call elements again" } }
+    if !(now.f.enabled ?? true) { fail bfazai.Fail { msg: "the $what is disabled" } }
+    let top: bfazai.sys.Facts = s.soft(bfazai.sys.reach_facts(root), bfazai.sys.Facts {})
+    if top.minimized ?? false { fail bfazai.Fail { msg: "the window is minimized; focus it and take a new snapshot" } }
+    let menu: bool = way.contains("/m")
+    if !menu && now.f.role != "AXMenuItem" && top.at.is_some() && now.hidden(Item { f: top }.rect(), false) { fail bfazai.Fail { msg: "the $what is not visible; scroll it into view and take a new snapshot" } }
+    let want: str = if arg(q, "op") == "set" { "set" } else { std.text.ascii_lower_str(arg(q, "action").trim()) }
+    if want == "set" { return mac_write(e, now, what, arg(q, "text"))? }
+    if want == "focus" {
+        if !now.can_focus { fail bfazai.Fail { msg: "the $what cannot take keyboard focus" } }
+        mac_done(bfazai.sys.reach_set(e, "AXFocused", true), want, what)?
+        for _ in 0..7 {
+            if bfazai.sys.reach_facts(e) is .Ok(f) && (f.focused ?? false) { return "{}" }
+            std.sys.Clock.sleep(std.time.millis(50))
+        }
+        fail bfazai.Fail { msg: "the $what did not take focus" }
+    }
+    if !now.offers().contains(want) { fail bfazai.Fail { msg: "the $what has no action ${bfazai.quote(want)}; its actions: ${std.text.join(now.offers(), ", ")}" } }
+    let code: i32 = if want == "select" { bfazai.sys.reach_set(e, "AXSelected", true) } else if want == "expand" || want == "collapse" { bfazai.sys.reach_set(e, now.fold, want == "expand") } else {
+        let i: u64 = MAC_ACTS.find_index({ a => a.1 == want }) ?? 0
+        bfazai.sys.reach_do(e, MAC_ACTS[i].0)
+    }
+    mac_done(code, want, what)?
+    "{}"
+}
+
+/// Only an answer that means "I don't do that" is certain. After any other the application may have done it,
+/// also when the element is gone: a button that closes its own window ends like that.
+fn mac_done(code: i32, want: str, what: str) fails { bfazai.Fail } {
+    if code == 0 { return }
+    if [bfazai.sys.AX_NONE, bfazai.sys.AX_NO_ACTION, bfazai.sys.AX_REFUSED, bfazai.sys.AX_NOT_ALLOWED].any({ c => c == code }) { fail bfazai.Fail { msg: "$want on the $what: ${mac_trouble(code)}" } }
+    fail bfazai.Fail { msg: "$UNSURE ($what)" }
+}
+
+/// Replaces a text. Some applications take a new one and ignore it, so it is read again, except a password.
+fn mac_write(e: u64, now: Item, what: str, text: str) -> str needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
+    if !now.can_type { fail bfazai.Fail { msg: "the $what is not an editable text field" } }
+    if text.contains("\0") || text.len() > 65536 { fail bfazai.Fail { msg: "that text is too long, or has a NUL character" } }
+    mac_done(bfazai.sys.reach_write(e, text), "set", what)?
+    // Nothing to compare with.
+    if now.secure() || now.value == text || now.value.len() >= 1000 { return "{}" }
+    for _ in 0..7 {
+        match bfazai.sys.reach_value(e) {
+            .Ok(.Guarded) => return "{}",
+            .Ok(.Words(w)) => if w != now.value { return "{}" },
+            .Ok(.Nothing) => if text == "" { return "{}" },
+            .Ok(.Number(_)) => return "{}",
+            .Err(_) => fail bfazai.Fail { msg: "$UNSURE ($what)" },
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    fail bfazai.Fail { msg: "$UNSURE (the $what still shows its old text, or none)" }
+}
+
+/// The helper on macOS: one JSON request on stdin, one JSON answer on stdout.
+pub fn serve_mac() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, std.sys.IoError } {
+    let input: std.bytes.Bytes = std.bytes.Bytes.new()
+    while std.sys.Stdio.read_in(mut input)? > 0 {}
+    let q: std.json.Value = std.json.Value.parse_bytes(input.view_of()) catch { std.json.Bad { .. } => fail bfazai.Fail { msg: "malformed request" } }
+    let p: u64 = bfazai.sys.pool()
+    defer bfazai.sys.drained(p)
+    std.sys.Stdio.write_out(if arg(q, "op") == "snapshot" { mac_snapshot(q)? } else { mac_act(q)? })?
+}
