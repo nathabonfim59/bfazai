@@ -1,0 +1,152 @@
+/// The manager with real plugin processes: the test starts itself again as each.
+namespace bfazai.plugin
+
+fn managed(dir: str, own: bool = false) -> Plugins needs { std.sys.Host } {
+    plugins(Setup { dir: "$dir/plugins", home: "$dir/home", argv: pretend(), program: bfazai.sys.own_program(), env: bfazai.tools.clean_env(), own })
+}
+
+/// Moves the plugins along until `ready`, at most ten seconds.
+fn Plugins.until(mut p: Plugins, ready: |Plugins| -> bool) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let end: u64 = std.sys.Clock.now() + 10 * SECOND
+    while std.sys.Clock.now() < end {
+        p.tick(std.sys.Clock.now())
+        if ready(p) { return true }
+        let fds: Vec<bfazai.sys.PollFd> = []
+        p.watch(mut fds)
+        let _ = bfazai.sys.wait(mut fds, 20)
+    }
+    false
+}
+
+fn Plugins.wait_for(mut p: Plugins, n: u64) -> Done needs { bfazai.sys.Sys, std.sys.Host } {
+    let _ = p.until({ q => q.done.any({ d => d.n == n }) })
+    p.take(n) ?? Done { n, error: "no answer" }
+}
+
+fn Plugins.used(mut p: Plugins, tool: str, args: str) -> str needs { bfazai.sys.Sys, std.sys.Host } {
+    let n: u64 = p.use_tool(tool, args, false) catch { No { msg, .. } => return "error: $msg" }
+    let d: Done = p.wait_for(n)
+    if d.error != "" { "error: ${d.error}" } else { text_of(d.v, "text") }
+}
+
+fn Plugins.end(mut p: Plugins) needs { bfazai.sys.Sys, std.sys.Host } {
+    p.close()
+    let _ = p.until({ q => q.idle() })
+}
+
+const SOME: str = """
+    fazai.guidance("Use some_echo.")
+    fazai.tool { name = "echo", description = "Echoes.", params = { a = { type = "string", description = "d" } }, run = function(t) return t.a .. fazai.settings.get("word") end }
+    fazai.tool { name = "send", description = "Sends.", approval = "always", params = { a = { type = "string", description = "d" } }, title = function(t) return "Sending " .. t.a end, detail = function(t) return "To " .. t.a end, run = function(t) return "sent" end }
+    fazai.tool { name = "wait", description = "Waits.", run = function() fazai.sleep(20) return "over" end }
+    fazai.tool { name = "ask", description = "Calls.", run = function() local ok, e = pcall(fazai.call, "windows") return e.kind .. e.message end }
+    fazai.tool { name = "home", description = "Reads.", run = function() return fazai.read("~/notes/a.txt") end }
+    fazai.phrase { match = { "say {word}" }, run = function(c) return "You said " .. c.word end }
+    fazai.phrase { match = { "say {word}" }, when = "view", run = function(c) return "In view " .. c.word end }
+    fazai.context(function(t) return "ctx " .. t end)
+    fazai.on("message", function(m) return "got " .. m.text end)
+    fazai.on("turn_done", function(e) fazai.store.set("last", e.request) end)
+"""
+
+const SOME_JSON: str = "{\"id\":\"some\",\"name\":\"Some\",\"version\":\"1\",\"description\":\"For a test.\",\"api\":1,\"permissions\":{\"tools\":[\"windows\"],\"read\":[\"~/notes\"]},\"settings\":[{\"key\":\"word\",\"type\":\"text\",\"label\":\"Word\",\"default\":\"!\"}]}"
+
+/// Puts a plugin in place that the user agreed to.
+fn agreed_to(dir: str, link: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No, std.sys.IoError, bfazai.sys.SysError } {
+    std.sys.Fs.make_dir_all("$dir/home/notes")?
+    std.sys.write_text("$dir/home/notes/a.txt", "a note")?
+    let b: Bundle = bundle([file("plugin.json", SOME_JSON), file("main.lua", SOME)], false)?
+    let k: Kept = Kept { id: "some", there: true, enabled: true, granted: b.manifest.keys(), hash: b.hash.clone(), link: link.clone() }
+    let real: str = real_path("$dir/home/notes")
+    k.you.places = [Place { path: "$dir/home/notes", real, id: place_id(real, false) }]
+    let d: Disk = Disk { dir: "$dir/plugins" }
+    if link != "" {
+        write_tree(link, b.files)?
+        let _ = d.folder("")?
+        d.save(State { plugins: [k] })?
+    } else { d.put(b, State { plugins: [k] })? }
+}
+
+test "plugins run, and their tools, phrases and context can be used" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-plugins")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        agreed_to(dir, "")?
+        let p: Plugins = managed(dir)
+        p.open(true)
+        defer p.end()
+        assert p.trouble == ""
+        assert p.until({ q => !q.tools().is_empty() && q.matched("say hi") is .Some(_) })
+        assert p.revision == 2 && p.guidance() == "## Some plugin\nUse some_echo." && p.owner("some_echo") == "some" && p.owner("echo") == ""
+        assert p.used("some_echo", "{\"a\":\"hey\"}") == "hey!"
+        assert p.used("some_echo", "{\"b\":1}").starts_with("error: ")
+        assert p.used("some_home", "{}") == "a note"
+        assert p.used("other", "{}").contains("isn't running")
+        // What the user sees first, with bfazai's own line under it.
+        let first: Done = p.wait_for(p.use_tool("some_send", "{\"a\":\"Ana\"}", true)?)
+        assert text_of(first.v, "title") == "Sending Ana" && text_of(first.v, "detail").starts_with("To Ana\n\n(some_send, from the plugin Some")
+        // A phrase of a view only counts while it is open, and then before the others.
+        let m: Matched = p.matched("Say HI there!") ?? return
+        assert text_of(p.wait_for(p.phrase(m, "Say HI there!")?).v, "say") == "You said HI there"
+        p.view_is(m.key, "main")
+        let v: Matched = p.matched("say hi") ?? return
+        assert text_of(p.wait_for(p.phrase(v, "say hi")?).v, "say") == "In view hi"
+        p.view_is(m.key, "")
+        assert p.matched("say") is .None && p.opened.is_empty()
+        let c: Vec<(u64, str)> = p.context("do it")
+        assert c.len() == 1 && c[0].1 == "Some" && text_of(p.wait_for(c[0].0).v, "text") == "ctx do it"
+        assert text_of(p.wait_for(p.message("some", "x")?).v, "text") == "got x"
+        assert (try p.message("none", "x")) is .Err(_)
+        // It asks for another tool, and gets the answer.
+        let n: u64 = p.use_tool("some_ask", "{}", false)?
+        assert p.until({ q => !q.wants.is_empty() })
+        let w: Want = p.wants.remove(0)?
+        assert w.op == "call" && w.id == "some" && text_of(w.v, "tool") == "windows"
+        p.answer(w.key, "\"text\":\"no\",\"kind\":\"refused\"")
+        assert text_of(p.wait_for(n).v, "text") == "refusedno"
+        // A tool that waits is stopped, and the plugin goes on.
+        let long: u64 = p.use_tool("some_wait", "{}", false)?
+        p.tick(std.sys.Clock.now())
+        p.forget(long, true)
+        assert p.used("some_echo", "{\"a\":\"b\"}") == "b!"
+        p.event("turn_done", "{\"request\":\"r\",\"reply\":\"\",\"cancelled\":false}")
+        assert p.until({ q => (std.sys.Fs.read_text("$dir/plugins/store/some.json") ?? "").contains("\"r\"") })
+        // Only one bfazai at a time.
+        let other: Plugins = managed(dir)
+        other.open(true)
+        assert other.trouble.contains("is running") && other.tools().is_empty()
+    }
+}
+
+test "a plugin that isn't what the user agreed to doesn't run, one that crashes says why" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if stood_in() { return }
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-plugins")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        agreed_to(dir, "")?
+        std.sys.write_text("$dir/plugins/installed/some/main.lua", "x = 1")?
+        let p: Plugins = managed(dir)
+        p.open(true)
+        assert p.records[0].live.is_empty() && p.records[0].problem == OTHER_FILES
+        p.end()
+        // Used in place: it loads again by itself, and an error is told.
+        std.sys.Fs.remove_tree("$dir/plugins")?
+        agreed_to(dir, "$dir/dev")?
+        let q: Plugins = managed(dir)
+        q.open(true)
+        defer q.end()
+        assert q.until({ x => !x.tools().is_empty() })
+        let key: u64 = q.records[0].live[0].key
+        std.sys.write_text("$dir/dev/main.lua", "error('broken here')")?
+        assert q.until({ x => x.records[0].problem.contains("broken here") })
+        assert q.tools().is_empty()
+        std.sys.write_text("$dir/dev/main.lua", "fazai.tool { name = 'two', description = 'd', run = function() os.exit() end }")?
+        assert q.until({ x => x.owner("some_two") == "some" }) && q.records[0].live[0].key != key && q.records[0].problem == ""
+        // Killed from outside.
+        let n: u64 = q.use_tool("some_two", "{}", false)?
+        let _ = q.records[0].live[0].child.kill_group()
+        assert q.wait_for(n).error.contains("the plugin stopped") || q.records[0].live.is_empty()
+    }
+}

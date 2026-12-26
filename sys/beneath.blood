@@ -37,6 +37,7 @@ pub struct Info {
     pub size: u64
     /// Seconds since 1970.
     pub modified: i64
+    pub nanos: u32
     pub mode: u32
     pub uid: u32
     pub gid: u32
@@ -52,7 +53,7 @@ fn info_at(dir: i32, path: str, flags: i32) -> Info needs { Sys } fails { SysErr
     let _ = Sys.statx(dir, cstr(path), flags, 0x7ff, mut x) catch { std.os.Errno { code } => fail SysError { code, what: "look at the file" } }
     let mode: u32 = (x.words[3] >> 32 & 0xffff).to_u32()
     let what: What = match mode & 0o170000 { 0o100000 => .File, 0o040000 => .Folder, 0o120000 => .Link, _ => .Other }
-    Info { what, size: x.words[5], modified: if x.words[14] >> 63 == 0 { x.words[14].to_i64() } else { 0 }, mode: mode & 0o7777, uid: (x.words[2] >> 32).to_u32(), gid: (x.words[3] & 0xffff_ffff).to_u32(), dev: x.words[17], ino: x.words[4] }
+    Info { what, size: x.words[5], modified: if x.words[14] >> 63 == 0 { x.words[14].to_i64() } else { 0 }, nanos: (x.words[15] & 0xffff_ffff).to_u32(), mode: mode & 0o7777, uid: (x.words[2] >> 32).to_u32(), gid: (x.words[3] & 0xffff_ffff).to_u32(), dev: x.words[17], ino: x.words[4] }
 }
 
 /// What is at `path`, following links.

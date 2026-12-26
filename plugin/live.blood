@@ -1,0 +1,159 @@
+/// A plugin's process as the daemon sees it: what it registered, what it was asked to do, and since when
+/// it owes an answer. Nothing here waits.
+namespace bfazai.plugin
+
+/// How long a process may take to load, and to answer anything but a tool or a phrase, before it is ended.
+/// Whoever waits gives up much sooner; this is for one that is stuck.
+const STUCK: u64 = 15 * SECOND
+/// After it was told to stop.
+const GRACE: u64 = 2 * SECOND
+const ERRANDS_MOST: u64 = 256
+
+/// A tool as the plugin registered it.
+pub struct Offer {
+    pub name: str
+    pub description: str
+    /// JSON.
+    pub schema: str
+    /// always, or never.
+    pub approval: str
+    pub title: str
+    pub html: bool = false
+}
+
+struct Listen {
+    index: u64
+    pattern: Pattern
+    view: bool
+}
+
+struct Errand {
+    n: u64
+    /// A tool or phrase may take its time.
+    slow: bool
+    /// When the process is ended, 0 while others are before it.
+    due: u64 = 0
+    stopped: bool = false
+}
+
+/// What came of an errand.
+pub struct Done {
+    pub n: u64
+    pub v: std.json.Value = .Null
+    /// Why it failed, or "".
+    pub error: str = ""
+}
+
+/// Something the plugin wants of bfazai: `op` is call, allow, show, close, post, ask or notify.
+pub struct Want {
+    pub key: u64
+    pub id: str
+    pub op: str
+    pub v: std.json.Value
+}
+
+pub struct Live {
+    /// Never reused, unlike the plugin's id.
+    key: u64
+    child: bfazai.sys.Child
+    link: bfazai.sys.Lines
+    mark: str
+    loaded: bool = false
+    due: u64
+    offers: Vec<Offer> = []
+    guidance: str = ""
+    context: bool = false
+    events: Vec<str> = []
+    listens: Vec<Listen> = []
+    errands: Vec<Errand> = []
+    /// Why it has to go, once it does.
+    dead: str = ""
+}
+
+fn Live.tell(mut l: Live, line: str) needs { bfazai.sys.Sys } {
+    if l.dead != "" { return }
+    l.link.put(line)
+    if !l.link.flush(l.child.stdin) { l.dead = "it stopped by itself" }
+    if l.link.unsent() > LINE_MOST { l.dead = "it doesn't listen any more" }
+}
+
+/// Asks for something that is answered with `done`.
+fn Live.send(mut l: Live, n: u64, slow: bool, op: str, fields: str, now: u64) needs { bfazai.sys.Sys } {
+    l.errands.push(Errand { n, slow })
+    l.head(now)
+    l.tell("{\"op\":\"$op\",\"n\":$n$fields}")
+}
+
+/// The time of the first one runs.
+fn Live.head(mut l: Live, now: u64) { if !l.errands.is_empty() && !l.errands[0].slow && l.errands[0].due == 0 { l.errands[0].due = now + STUCK } }
+
+/// Tells the plugin to stop an errand; one that doesn't is ended with its process.
+fn Live.stop(mut l: Live, n: u64, now: u64) needs { bfazai.sys.Sys } {
+    let .Some(i) = l.errands.find_index({ e => e.n == n }) else { return }
+    if l.errands[i].stopped { return }
+    l.errands[i].stopped = true
+    l.errands[i].due = now + GRACE
+    l.tell("{\"op\":\"cancel\",\"n\":$n}")
+}
+
+fn Live.next_due(l: Live) -> u64 {
+    let at: u64 = if l.loaded { 0 } else { l.due }
+    for e in l.errands { if e.due != 0 && (at == 0 || e.due < at) { at = e.due } }
+    at
+}
+
+fn Live.watch(l: Live, mut fds: Vec<bfazai.sys.PollFd>) {
+    for fd in [l.child.stdout, l.child.stderr] { if fd >= 0 { fds.push(bfazai.sys.PollFd { fd, events: bfazai.sys.POLLIN, revents: 0 }) } }
+    if l.link.pending() { fds.push(bfazai.sys.PollFd { fd: l.child.stdin, events: bfazai.sys.POLLOUT, revents: 0 }) }
+}
+
+/// Reads what the process said. `.0` is what it wants or tells, for the manager; `.1` what is done.
+fn Live.pump(mut l: Live, id: str, now: u64) -> (Vec<Want>, Vec<Done>) needs { bfazai.sys.Sys } {
+    let wants: Vec<Want> = []
+    let done: Vec<Done> = []
+    if l.link.pending() && !l.link.flush(l.child.stdin) { l.dead = "it stopped by itself" }
+    // Nothing should come there; read, so that it never fills up.
+    if l.child.stderr >= 0 {
+        let junk: std.bytes.Bytes = std.bytes.Bytes.new()
+        if bfazai.sys.read_some(l.child.stderr, mut junk, 4096) is .Closed {
+            bfazai.sys.close(l.child.stderr)
+            l.child.stderr = -1
+        }
+        if !junk.is_empty() { wants.push(Want { key: l.key, id: id.clone(), op: "log", v: std.json.Value.parse("{\"text\":${json_text(clean_line(std.text.from_utf8_lossy(junk.view_of()), 2000))}}") ?? .Null }) }
+    }
+    l.link.fill(l.child.stdout)
+    while l.link.next() is .Some(line) {
+        let v: std.json.Value = std.json.Value.parse_bytes(line) catch { _ => continue }
+        let op: str = text_of(v, "op")
+        match op {
+            "loaded" => {
+                l.loaded = true
+                l.guidance = text_of(v, "guidance")
+                l.context = flag_of(v, "context")
+                l.events = list_of(v, "events")
+                for t in list_in(v, "tools") { l.offers.push(Offer { name: text_of(t, "name"), description: text_of(t, "description"), schema: if t.get_view("schema") is .Some(s) { s.encode() } else { "{}" }, approval: text_of(t, "approval"), title: text_of(t, "title"), html: flag_of(t, "html") }) }
+                wants.push(Want { key: l.key, id: id.clone(), op, v: .Null })
+            },
+            "phrases" => {
+                l.listens = []
+                for p in list_in(v, "list") { if try { pattern(text_of(p, "text"))? } is .Ok(x) { l.listens.push(Listen { index: number_in(p, "n").to_u64(), pattern: x, view: flag_of(p, "view") }) } }
+                wants.push(Want { key: l.key, id: id.clone(), op, v: .Null })
+            },
+            "failed" => l.dead = text_of(v, "msg"),
+            "done" => {
+                let n: u64 = number_in(v, "n").to_u64()
+                l.errands.retain { e => e.n != n }
+                l.head(now)
+                done.push(Done { n, error: text_of(v, "error"), v })
+            },
+            _ => wants.push(Want { key: l.key, id: id.clone(), op, v }),
+        }
+    }
+    if l.dead == "" {
+        if l.link.too_long { l.dead = "it said too much at once" } else if l.link.ended { l.dead = "it stopped by itself" }
+        let due: u64 = l.next_due()
+        if due != 0 && now >= due { l.dead = if l.loaded { "it was stuck and had to be stopped" } else { "main.lua took too long" } }
+    }
+    if l.dead != "" { for e in std.mem.take(mut l.errands) { done.push(Done { n: e.n, error: "the plugin stopped: ${l.dead}" }) } }
+    (wants, done)
+}

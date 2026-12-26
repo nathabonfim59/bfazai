@@ -1,0 +1,571 @@
+/// The plugins of this bfazai: which there are, which run, and what they add. The brain moves it along
+/// with everything else and carries out what plugins want.
+namespace bfazai.plugin
+
+const LINKS_EVERY: u64 = 2 * SECOND
+const LOG_LINES: u64 = 100
+const NOT_AGREED: str = "it asks for more than you agreed to; turn it on again to agree"
+const OTHER_FILES: str = "its files changed since you turned it on; turn it on again if that was you"
+
+/// Where a manager lives and what it starts.
+pub struct Setup {
+    pub dir: str
+    pub home: str
+    /// Folders of other bfazai and fazai parts, and of the user's secrets, see `off_limits`.
+    pub private: Vec<str> = []
+    pub protected: Vec<str> = []
+    /// Starts a plugin's process.
+    pub argv: Vec<str>
+    pub program: str
+    pub env: Vec<str>
+    pub language: str = "en"
+    /// Why pages can't be shown, "" when they can.
+    pub html_off: str = ""
+    /// In a test: plugins reach nothing outside this folder.
+    pub only: str = ""
+    /// The plugins that come with bfazai, by default all.
+    pub own: bool = true
+}
+
+pub struct Record {
+    pub id: str
+    /// It comes with bfazai.
+    pub own: bool
+    pub m: Option<Manifest> = .None
+    raw: str = ""
+    code: Vec<(str, str)> = []
+    pub hash: str = ""
+    pub kept: Kept
+    pub enabled: bool
+    /// Why it doesn't run although it is on, or can't be read.
+    pub problem: str = ""
+    /// None or one.
+    live: Vec<Live> = []
+    stamp: str = ""
+    pub log: Vec<str> = []
+    /// What the user was last shown, which is what turning it on agrees to.
+    seen_hash: str = ""
+    seen: Option<Vec<Place>> = .None
+}
+
+/// A phrase that fits what the user said.
+pub struct Matched {
+    pub key: u64
+    pub id: str
+    pub index: u64
+    pub captures: Vec<(str, str)>
+    /// For the step: the "next" phrase of Gallery.
+    pub title: str
+}
+
+/// The view a plugin has open.
+pub struct Opened {
+    pub key: u64
+    pub id: str
+    pub view: str
+    pub seq: u64
+}
+
+pub struct Plugins {
+    pub setup: Setup
+    disk: Disk
+    pub records: Vec<Record> = []
+    /// Why there are no plugins, or not as the user left them.
+    pub trouble: str = ""
+    /// Goes up when the tools or the guidance change: agents have to hear of it.
+    pub revision: u64 = 1
+    sum: str = ""
+    /// Tools of bfazai's own; no plugin gets such a name.
+    pub reserved: Vec<str> = []
+    pub wants: Vec<Want> = []
+    done: Vec<Done> = []
+    pub opened: Vec<Opened> = []
+    seq: u64 = 0
+    leaving: Vec<(bfazai.sys.Child, u64)> = []
+    running: i32 = -1
+    next_look: u64 = 0
+    /// Started and over marks, for whoever keeps `bfazai.origin.Commands`: mark, name, pid (0: over).
+    pub marks: Vec<(str, str, i32)> = []
+}
+
+pub fn plugins(move setup: Setup) -> Plugins { Plugins { disk: Disk { dir: setup.dir.clone() }, setup } }
+
+pub fn Manifest.shown_name(m: Manifest) -> str { clean_line(m.name, 60) }
+
+pub fn Record.name(r: Record) -> str { if r.m is .Some(m) { m.shown_name() } else { r.id.clone() } }
+
+/// Says why a plugin that is on may not run: it isn't what the user said yes to.
+fn Record.disagrees(r: Record, home: str) -> str {
+    let .Some(m) = r.m else { return r.problem.clone() }
+    if r.own { return "" }
+    if !covered(r.kept.granted, m.keys()) || needs_more(m, home, r.kept.you) { return NOT_AGREED }
+    if r.kept.link == "" && r.kept.hash != r.hash { return OTHER_FILES }
+    ""
+}
+
+/// The files of a plugin that comes with bfazai.
+pub fn own_files(id: str) -> Vec<File> {
+    let out: Vec<File> = []
+    for f in BUNDLED { if f.0.starts_with("$id/") { out.push(File { name: f.0[id.len() + 1..f.0.len()].clone(), data: std.bytes.of_str(f.1) }) } }
+    out.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    out
+}
+
+pub fn own_ids() -> Vec<str> {
+    let out: Vec<str> = []
+    for f in BUNDLED { if f.0.ends_with("/plugin.json") { out.push(f.0[0..f.0.len() - 12].clone()) } }
+    out
+}
+
+fn Record.take(mut r: Record, move b: Bundle) {
+    r.hash = b.hash.clone()
+    r.raw = b.raw.clone()
+    for f in b.files { if f.name.ends_with(".lua") { r.code.push((f.name.clone(), std.text.from_utf8_lossy(f.data.view_of()))) } }
+    r.m = .Some(b.manifest)
+}
+
+fn Plugins.read(p: Plugins, st: State, id: str) -> Record needs { bfazai.sys.Sys, std.sys.Host } {
+    let k: Kept = st.of(id)
+    if p.setup.own && own_ids().contains(id) {
+        let r: Record = Record { id: id.clone(), own: true, enabled: !k.off, kept: k }
+        // Their Lua is checked when bfazai is built.
+        let files: Vec<File> = own_files(id)
+        let raw: str = ""
+        for f in files { if f.name == "plugin.json" { raw = std.text.from_utf8_lossy(f.data.view_of()) } }
+        match try manifest(raw, true) {
+            .Ok(m) => r.take(Bundle { manifest: m, raw, hash: hash_of(files), files }),
+            .Err(e) => r.problem = e.msg.clone(),
+        }
+        return r
+    }
+    let r: Record = Record { id: id.clone(), own: false, enabled: k.enabled, kept: k }
+    if r.kept.link != "" { r.stamp = folder_stamp(r.kept.link) }
+    match try p.disk.source(r.kept) {
+        .Ok(b) => r.take(b),
+        .Err(e) => r.problem = e.msg.clone(),
+    }
+    r
+}
+
+/// Reads which plugins there are. `running`: this is the daemon, which has the folder to itself.
+pub fn Plugins.open(mut p: Plugins, running: bool) needs { bfazai.sys.Sys, std.sys.Host } {
+    if running {
+        p.running = p.disk.occupy(false) catch { No { msg, .. } => {
+            p.trouble = msg
+            return
+        } }
+        p.disk.recover()
+    }
+    let st: State = try { p.disk.compare()?.st } catch { No { msg, .. } => {
+        p.trouble = msg
+        p.disk.sure()
+    } }
+    let ids: Vec<str> = if p.setup.own { own_ids() } else { [] }
+    for k in st.plugins { if k.there && !ids.contains(k.id) { ids.push(k.id.clone()) } }
+    for e in std.sys.Fs.list(p.disk.at("installed")) ?? [] { if id_problem(e.name) == "" && !ids.contains(e.name) { ids.push(e.name.clone()) } }
+    p.records = []
+    for id in ids {
+        let r: Record = p.read(st, id)
+        p.records.push(r)
+    }
+    p.order()
+    if running { for id in p.records.map({ r => r.id.clone() }) { p.launch(id) } }
+    p.publish()
+}
+
+/// Those that come with bfazai first.
+fn Plugins.order(mut p: Plugins) { p.records.sort_by { a, b => if a.own != b.own { if a.own { .Less } else { .Greater } } else { std.text.cmp(a.id, b.id) } } }
+
+pub fn Plugins.find(p: Plugins, id: str) -> Option<u64> { p.records.find_index({ r => r.id == id }) }
+
+fn Plugins.at_key(p: Plugins, key: u64) -> Option<u64> { p.records.find_index({ r => !r.live.is_empty() && r.live[0].key == key }) }
+
+/// Changes when a file in `dir` does.
+fn folder_stamp(dir: str) -> str needs { bfazai.sys.Sys, std.sys.Fs } {
+    let h: std.crypto.Sha256 = std.crypto.Sha256.new()
+    let left: Vec<str> = [dir.clone()]
+    let n: u64 = 0
+    while !left.is_empty() && n < 2 * FILES_MOST {
+        let at: str = left.pop() ?? ""
+        for e in std.sys.Fs.list(at) ?? [] {
+            n += 1
+            if has(IGNORED, e.name) { continue }
+            let path: str = "$at/${e.name}"
+            let i: bfazai.sys.Info = bfazai.sys.look_link(path) catch { _ => continue }
+            if i.what == .Folder { left.push(path) } else { h.update(std.bytes.of_str("$path ${i.size} ${i.modified} ${i.nanos}\n")) }
+        }
+    }
+    std.enc.hex_str(h.finish())
+}
+
+/// The folder a plugin finds its own files in. The code itself always runs from memory.
+fn Plugins.code_folder(p: Plugins, r: Record) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    if r.kept.link != "" { return r.kept.link.clone() }
+    if !r.own { return p.disk.at("installed/${r.id}") }
+    let dir: str = "${p.disk.folder("builtin")?}/${r.id}"
+    if try { hash_of(sorted(read_folder(dir)?)) } is .Ok(h) && h == r.hash { return dir }
+    let new: str = p.disk.tmp("new", r.id)?
+    try {
+        write_tree(new, own_files(r.id))?
+        if std.sys.Fs.exists(dir)? { std.sys.Fs.remove_tree(dir)? }
+        std.sys.Fs.rename(new, dir)?
+    } catch { std.sys.IoError { .. } => fail No { msg: "can't unpack the plugin's files" } }
+    dir
+}
+
+fn sorted(move files: Vec<File>) -> Vec<File> {
+    files.sort_by { a, b => std.text.cmp(a.name, b.name) }
+    files
+}
+
+fn Choices.saved_json(c: Choices) -> str { "{${std.text.join(c.settings.map { s => "${json_text(s.0)}:${s.1.encode()}" }, ",")}}" }
+
+/// What a plugin's settings are now, as its Lua sees them: of a list only the paths.
+fn values_now(m: Manifest, home: str, you: Choices) -> str {
+    let list: Vec<(str, Set)> = m.values(std.json.Value.parse(you.saved_json()) ?? .Null)
+    for v in mut list { for s in m.settings { if s.key == v.0 && s.kind == .Paths { v.1 = .Paths(s.entries(home, you.saved(s.key)).map { e => tilde(home, expand_home(home, e.path) ?? e.path.clone()) }) } } }
+    values_json(list)
+}
+
+fn Plugins.load_line(p: Plugins, r: Record, m: Manifest, mark: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let data: str = p.disk.folder("data/${r.id}")?
+    let _ = p.disk.folder("store")?
+    let secrets: Vec<str> = []
+    if !m.permissions.secrets.is_empty() { for s in p.disk.secrets(r.id)? { if m.permissions.secrets.contains(s.0) { secrets.push("${json_text(s.0)}:${json_text(s.1)}") } } }
+    let links: Vec<str> = p.records.filter({ o => o.kept.link != "" }).map { o => o.kept.link.clone() }
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("op", "load")
+    o.text("manifest", r.raw)
+    o.flag("own", r.own)
+    o.raw("files", "{${std.text.join(r.code.map { f => "${json_text(f.0)}:${json_text(f.1)}" }, ",")}}")
+    o.text("home", p.setup.home)
+    o.text("data", data)
+    o.text("code", p.code_folder(r)?)
+    o.text("store", p.disk.at("store/${r.id}.json"))
+    o.raw("private", json_list(p.setup.private))
+    o.raw("protected", json_list(p.setup.protected))
+    o.raw("links", json_list(links))
+    o.text("only", p.setup.only)
+    o.raw("values", values_now(m, p.setup.home, r.kept.you))
+    o.raw("secrets", "{${std.text.join(secrets, ",")}}")
+    o.text("language", p.setup.language)
+    o.text("html", p.setup.html_off)
+    o.text("mark", mark)
+    let s: str = o.end()
+    "${s[0..s.len() - 1]},${access_json(access_of(m, p.setup.home, r.kept.you))}}"
+}
+
+/// Starts a plugin that is on. What it adds is there once it said so.
+fn Plugins.launch(mut p: Plugins, id: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(i) = p.find(id) else { return }
+    if !p.records[i].enabled || !p.records[i].live.is_empty() || p.running < 0 { return }
+    let why: str = p.records[i].disagrees(p.setup.home)
+    if why != "" {
+        p.records[i].problem = why
+        return
+    }
+    let started: Result<Live, No> = try {
+        let .Some(m) = p.records[i].m.clone() else { fail No { msg: "it can't be read" } }
+        let mark: str = std.enc.hex_str(std.sys.Random.bytes(16) catch { _ => fail No { msg: "no random numbers" } })
+        let line: str = p.load_line(p.records[i], m, mark)?
+        let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv: p.setup.argv.map { a => a.clone() }, env: p.setup.env.map { e => e.clone() }, cwd: "/", stdin: true, program: p.setup.program.clone() }) catch { e => fail No { msg: "can't start it: ${e.text()}" } }
+        p.seq += 1
+        let l: Live = Live { key: p.seq, child, link: bfazai.sys.lines(LINE_MOST), mark: mark.clone(), due: std.sys.Clock.now() + STUCK }
+        p.marks.push((mark, m.shown_name(), child.pid))
+        l.tell(line)
+        l
+    }
+    match started {
+        .Ok(l) => {
+            p.records[i].problem = ""
+            p.records[i].live.push(l)
+        },
+        .Err(e) => p.records[i].problem = e.msg.clone(),
+    }
+}
+
+/// Ends the process of a plugin. Whoever waits for it hears `why`.
+fn Plugins.halt(mut p: Plugins, i: u64, why: str) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if p.records[i].live.is_empty() { return }
+    let l: Live = p.records[i].live.pop() ?? return
+    for e in l.errands { p.done.push(Done { n: e.n, error: why.clone() }) }
+    p.wants.retain { w => w.key != l.key }
+    for o in p.opened { if o.key == l.key { p.wants.push(Want { key: 0, id: o.id.clone(), op: "closed", v: .Null }) } }
+    p.opened.retain { o => o.key != l.key }
+    p.marks.push((l.mark.clone(), "", 0))
+    // It ends by itself when its input does, and takes what it runs with it.
+    l.child.close_pipes()
+    p.leaving.push((l.child, std.sys.Clock.now() + GRACE))
+}
+
+/// Reads one plugin again after a change and starts it anew.
+pub fn Plugins.refresh(mut p: Plugins, id: str, changed: str) needs { bfazai.sys.Sys, std.sys.Host } fails { No } {
+    let st: State = p.disk.compare()?.st
+    let there: bool = p.setup.own && own_ids().contains(id) || st.of(id).there || (std.sys.Fs.exists(p.disk.at("installed/$id")) ?? false)
+    let old: Option<u64> = p.find(id)
+    if old is .Some(i) { p.halt(i, "$changed changed meanwhile, so it was loaded again; try again") }
+    if there {
+        let r: Record = p.read(st, id)
+        if old is .Some(i) {
+            r.log = p.records[i].log.map { s => s.clone() }
+            r.seen_hash = p.records[i].seen_hash.clone()
+            r.seen = p.records[i].seen.clone()
+            p.records[i] = r
+        } else { p.records.push(r) }
+        p.order()
+        p.launch(id)
+    } else { p.records.retain { r => r.id != id } }
+    p.publish()
+}
+
+/// Gives a running plugin the choices just saved, without loading it again.
+fn Plugins.apply(mut p: Plugins, st: State, id: str, keys: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } {
+    let .Some(i) = p.find(id) else { return }
+    p.records[i].kept.you = st.of(id).you
+    let .Some(m) = p.records[i].m.clone() else { return }
+    if p.records[i].live.is_empty() { return }
+    let you: Choices = p.records[i].kept.you.clone()
+    p.records[i].live[0].tell("{\"op\":\"access\",${access_json(access_of(m, p.setup.home, you))}}")
+    if !keys.is_empty() { p.records[i].live[0].tell("{\"op\":\"settings\",\"keys\":${json_list(keys)},\"values\":${values_now(m, p.setup.home, you)}}") }
+}
+
+/// Sees whether agents have to hear of other tools.
+fn Plugins.publish(mut p: Plugins) {
+    let s: str = "${std.text.join(p.tools().map { t => t.raw() }, "\n")}\n${p.guidance()}\n${p.browser_off()}"
+    if s == p.sum { return }
+    if p.sum != "" { p.revision += 1 }
+    p.sum = s
+}
+
+pub fn Offer.raw(o: Offer) -> str { "{\"name\":${json_text(o.name)},\"description\":${json_text(o.description)},\"inputSchema\":${o.schema}}" }
+
+/// Whether the plugin that stands for bfazai's browser tools is off.
+pub fn Plugins.browser_off(p: Plugins) -> bool { p.records.any({ r => r.own && r.id == "browser" && !r.enabled }) }
+
+/// The tools of every plugin that runs. Of two with one name the first counts.
+pub fn Plugins.tools(p: Plugins) -> Vec<Offer> {
+    let out: Vec<Offer> = []
+    for r in p.records {
+        for l in r.live {
+            for o in l.offers {
+                if o.html && p.setup.html_off != "" || p.reserved.contains(o.name) || out.any({ t => t.name == o.name }) { continue }
+                out.push(o.clone())
+            }
+        }
+    }
+    out
+}
+
+/// The plugin whose tool this is, or "".
+pub fn Plugins.owner(p: Plugins, tool: str) -> str {
+    for r in p.records { for l in r.live { for o in l.offers { if o.name == tool && !p.reserved.contains(tool) && !(o.html && p.setup.html_off != "") { return r.id.clone() } } } }
+    ""
+}
+
+/// What the agent is told about the plugins.
+pub fn Plugins.guidance(p: Plugins) -> str {
+    let out: Vec<str> = []
+    for r in p.records { for l in r.live { if l.guidance != "" { out.push("## ${r.name()} plugin\n${l.guidance}") } } }
+    std.text.join(out, "\n\n")
+}
+
+// ---- asking plugins ----
+
+fn Plugins.send(mut p: Plugins, i: u64, slow: bool, op: str, fields: str) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } {
+    p.seq += 1
+    let n: u64 = p.seq
+    p.records[i].live[0].send(n, slow, op, fields, std.sys.Clock.now())
+    n
+}
+
+/// Uses a tool, or with `prepare` asks what to show the user first. The number is for `take`.
+pub fn Plugins.use_tool(mut p: Plugins, tool: str, args: str, prepare: bool) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    let .Some(i) = p.find(p.owner(tool)) else { fail No { msg: "the plugin with the tool ${bfazai.quote(cut(tool, 60))} isn't running" } }
+    p.send(i, !prepare, if prepare { "prepare" } else { "tool" }, ",\"tool\":${json_text(tool)},\"args\":${json_text(args)}")
+}
+
+/// The phrase that fits: one for a view that is open first, of the one opened last.
+pub fn Plugins.matched(p: Plugins, text: str) -> Option<Matched> {
+    let w: Vec<Word> = request_words(text)
+    if w.is_empty() { return .None }
+    let best: Option<Matched> = .None
+    let seq: u64 = 0
+    for view in [true, false] {
+        for r in p.records {
+            for l in r.live {
+                let open: u64 = 0
+                for o in p.opened { if o.key == l.key { open = o.seq } }
+                if view && (open == 0 || open <= seq) { continue }
+                for h in l.listens {
+                    if h.view != view { continue }
+                    if h.pattern.fits(text, w) is .Some(c) {
+                        best = .Some(Matched { key: l.key, id: r.id.clone(), index: h.index, captures: c, title: "the ${bfazai.quote(h.pattern.src)} phrase of ${r.name()}" })
+                        seq = open
+                        break
+                    }
+                }
+                if !view && best is .Some(_) { return best }
+            }
+        }
+        if best is .Some(_) { return best }
+    }
+    best
+}
+
+pub fn Plugins.phrase(mut p: Plugins, m: Matched, text: str) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    let .Some(i) = p.at_key(m.key) else { fail No { msg: "the plugin isn't running any more" } }
+    p.send(i, true, "phrase", ",\"index\":${m.index},\"captures\":{${std.text.join(m.captures.map { c => "${json_text(c.0)}:${json_text(c.1)}" }, ",")}},\"text\":${json_text(text)}")
+}
+
+/// Asks every plugin that has something to say about a request: numbers for `take`, and names.
+pub fn Plugins.context(mut p: Plugins, text: str) -> Vec<(u64, str)> needs { bfazai.sys.Sys, std.sys.Clock } {
+    let out: Vec<(u64, str)> = []
+    for i in 0..p.records.len() {
+        if p.records[i].live.is_empty() || !p.records[i].live[0].loaded || !p.records[i].live[0].context { continue }
+        let n: u64 = p.send(i, false, "context", ",\"text\":${json_text(text)}")
+        out.push((n, p.records[i].name()))
+    }
+    out
+}
+
+/// Hands a plugin a message from another program.
+pub fn Plugins.message(mut p: Plugins, id: str, text: str) -> u64 needs { bfazai.sys.Sys, std.sys.Clock } fails { No } {
+    if text.len() > MESSAGE_MOST { fail No { msg: "the message is larger than ${MESSAGE_MOST / MB} MB" } }
+    let .Some(i) = p.find(id) else { fail No { msg: "there is no plugin ${bfazai.quote(cut(id, 40))}" } }
+    let name: str = p.records[i].name()
+    if !p.records[i].enabled { fail No { msg: "$name is turned off; turn it on with: bfazai plugin on $id" } }
+    if p.records[i].live.is_empty() || !p.records[i].live[0].loaded { fail No { msg: "$name isn't running${if p.records[i].problem == "" { "" } else { ": ${p.records[i].problem}" }}" } }
+    if !p.records[i].live[0].events.contains("message") { fail No { msg: "$name doesn't take messages" } }
+    if p.records[i].live[0].errands.len() >= ERRANDS_MOST { fail No { msg: "$name is too busy" } }
+    p.send(i, false, "message", ",\"text\":${json_text(text)}")
+}
+
+/// Tells the plugins that listen for it. `fields` is a JSON object.
+pub fn Plugins.event(mut p: Plugins, name: str, fields: str) needs { bfazai.sys.Sys } {
+    for r in mut p.records { for l in mut r.live { if l.events.contains(name) { l.tell("{\"op\":\"event\",\"name\":\"$name\",\"fields\":$fields}") } } }
+}
+
+/// Tells one plugin what the user did in its view. `asks`: it may start a request for that.
+pub fn Plugins.view_event(mut p: Plugins, key: u64, fields: str, asks: bool, page: bool = false) needs { bfazai.sys.Sys } {
+    let .Some(i) = p.at_key(key) else { return }
+    p.records[i].live[0].tell("{\"op\":\"event\",\"name\":\"view\",\"may_ask\":$asks,\"page\":$page,\"fields\":$fields}")
+}
+
+/// Answers a want that waits: call, allow, show or ask. `fields` is what goes into the object.
+pub fn Plugins.answer(mut p: Plugins, key: u64, fields: str) needs { bfazai.sys.Sys } {
+    let .Some(i) = p.at_key(key) else { return }
+    p.records[i].live[0].tell("{\"op\":\"answer\",$fields}")
+}
+
+/// A plugin's view is on the screen now, or with "" gone.
+pub fn Plugins.view_is(mut p: Plugins, key: u64, view: str) needs { bfazai.sys.Sys } {
+    let .Some(i) = p.at_key(key) else { return }
+    p.opened.retain { o => o.key != key }
+    if view != "" {
+        p.seq += 1
+        p.opened.push(Opened { key, id: p.records[i].id.clone(), view: view.clone(), seq: p.seq })
+    }
+    p.records[i].live[0].tell("{\"op\":\"view\",\"id\":${json_text(view)}}")
+}
+
+/// What came of the errand `n`, given out once.
+pub fn Plugins.take(mut p: Plugins, n: u64) -> Option<Done> {
+    let .Some(i) = p.done.find_index({ d => d.n == n }) else { return .None }
+    .Some(p.done.remove(i) ?? return .None)
+}
+
+/// Nobody waits for `n` any more. With `stop` the plugin has to end it too.
+pub fn Plugins.forget(mut p: Plugins, n: u64, stop: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
+    p.done.retain { d => d.n != n }
+    for r in mut p.records { for l in mut r.live { if stop { l.stop(n, std.sys.Clock.now()) } } }
+}
+
+/// Whether pages may be shown changed.
+pub fn Plugins.set_html(mut p: Plugins, why: str) needs { bfazai.sys.Sys } {
+    if why == p.setup.html_off { return }
+    p.setup.html_off = why.clone()
+    for r in mut p.records { for l in mut r.live { l.tell("{\"op\":\"html\",\"why\":${json_text(why)}}") } }
+    p.publish()
+}
+
+pub fn Plugins.set_language(mut p: Plugins, language: str) needs { bfazai.sys.Sys } {
+    if language == p.setup.language { return }
+    p.setup.language = language.clone()
+    for r in mut p.records { for l in mut r.live { l.tell("{\"op\":\"language\",\"language\":${json_text(language)}}") } }
+}
+
+// ---- the loop's view ----
+
+pub fn Plugins.watch(p: Plugins, mut fds: Vec<bfazai.sys.PollFd>) { for r in p.records { for l in r.live { l.watch(mut fds) } } }
+
+/// When `tick` has something to do without input, 0 for never.
+pub fn Plugins.due(p: Plugins) -> u64 {
+    let at: u64 = 0
+    let all: Vec<u64> = p.leaving.map { l => std.num.min(l.1, l.1 - GRACE + 50 * bfazai.MS) }
+    if p.records.any({ r => r.kept.link != "" && r.enabled }) { all.push(p.next_look) }
+    for r in p.records { for l in r.live { all.push(l.next_due()) } }
+    for t in all { if t != 0 && (at == 0 || t < at) { at = t } }
+    at
+}
+
+pub fn Plugins.tick(mut p: Plugins, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
+    p.leaving.retain { l =>
+        if l.0.try_wait() != .Running { false } else if now >= l.1 { !l.0.kill_group() } else { true }
+    }
+    let news: bool = false
+    for i in 0..p.records.len() {
+        if p.records[i].live.is_empty() { continue }
+        let id: str = p.records[i].id.clone()
+        let (wants, done) = p.records[i].live[0].pump(id, now)
+        for d in done { p.done.push(d.clone()) }
+        for w in wants {
+            match w.op {
+                "loaded" | "phrases" => news = true,
+                "log" => {
+                    if p.records[i].log.len() >= LOG_LINES { let _ = p.records[i].log.remove(0) ?? "" }
+                    p.records[i].log.push(text_of(w.v, "text"))
+                },
+                "made" => p.made(id, w.v),
+                _ => p.wants.push(w.clone()),
+            }
+        }
+        let dead: str = p.records[i].live[0].dead.clone()
+        if dead != "" {
+            p.halt(i, "the plugin stopped: $dead")
+            p.records[i].problem = dead
+            news = true
+        }
+    }
+    if news { p.publish() }
+    if now >= p.next_look && p.running >= 0 {
+        p.next_look = now + LINKS_EVERY
+        for id in p.records.filter({ r => r.kept.link != "" && r.enabled }).map({ r => r.id.clone() }) {
+            let .Some(i) = p.find(id) else { continue }
+            if folder_stamp(p.records[i].kept.link) == p.records[i].stamp { continue }
+            // Afterwards: a tool runs.
+            if !p.records[i].live.is_empty() && !p.records[i].live[0].errands.is_empty() { continue }
+            p.refresh(id, "its files") catch { No { msg, .. } => p.records[i].problem = msg }
+        }
+    }
+}
+
+/// A folder the user agreed to before it was there exists now: from here on it is that one.
+fn Plugins.made(mut p: Plugins, id: str, v: std.json.Value) needs { bfazai.sys.Sys, std.sys.Host } {
+    let _ = try {
+        let st: State = p.disk.compare()?.st
+        let k: Kept = st.of(id)
+        for at in mut k.you.places { if at.path == text_of(v, "path") && at.real == text_of(v, "real") && at.id == text_of(v, "id") { at.id = text_of(v, "made") } }
+        st.set(k)
+        p.disk.save(st)?
+        p.apply(st, id, [])
+    }
+}
+
+/// Ends every plugin. Keep ticking until `idle` or patience runs out.
+pub fn Plugins.close(mut p: Plugins) needs { bfazai.sys.Sys, std.sys.Clock } {
+    for i in 0..p.records.len() { p.halt(i, "bfazai is shutting down") }
+    if p.running >= 0 { bfazai.sys.close(p.running) }
+    p.running = -1
+}
+
+pub fn Plugins.idle(p: Plugins) -> bool { p.leaving.is_empty() }
