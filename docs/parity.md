@@ -1,6 +1,6 @@
 # bfazai beside fazai
 
-What fazai (branch `plugins` at bb197c8) does, what bfazai 0.3.0 does, and what is left, on 26 December 2026. A feature counts when it works on Linux, Windows and macOS.
+What fazai (branch `plugins` at bb197c8) does, what bfazai 0.4.0 does, and what is left, on 26 December 2026. A feature counts when it works on Linux, Windows and macOS.
 
 ## Can Blood build for Windows and macOS?
 
