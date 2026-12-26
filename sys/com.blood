@@ -16,6 +16,7 @@ pub extern service Com {
     @indirect fn g2(f: u64, o: u64, a: u64, @ptr mut out: [u64]) -> u64;
     @indirect fn g3(f: u64, o: u64, a: u64, b: u64, @ptr mut out: [u64]) -> u64;
     @indirect fn g4(f: u64, o: u64, a: u64, b: u64, c: u64, @ptr mut out: [u64]) -> u64;
+    @indirect fn g5(f: u64, o: u64, a: u64, b: u64, c: u64, d: u64, @ptr mut out: [u64]) -> u64;
     @indirect fn i2(f: u64, o: u64, @ptr iid: [u64], @ptr mut out: [u64]) -> u64;
     @indirect fn i3(f: u64, o: u64, a: u64, @ptr iid: [u64], @ptr mut out: [u64]) -> u64;
 }
@@ -82,7 +83,8 @@ pub fn Obj.get(o: Obj, slot: u64, args: Vec<u64>, words: u64) -> Result<Vec<u64>
             0 => Com.g1(f, o.at, mut out.items.slice_mut(0, words)),
             1 => Com.g2(f, o.at, args[0], mut out.items.slice_mut(0, words)),
             2 => Com.g3(f, o.at, args[0], args[1], mut out.items.slice_mut(0, words)),
-            _ => Com.g4(f, o.at, args[0], args[1], args[2], mut out.items.slice_mut(0, words)),
+            3 => Com.g4(f, o.at, args[0], args[1], args[2], mut out.items.slice_mut(0, words)),
+            _ => Com.g5(f, o.at, args[0], args[1], args[2], args[3], mut out.items.slice_mut(0, words)),
         }) & 0xffff_ffff
     if bad(hr) { .Err(hr) } else { .Ok(out) }
 }

@@ -1,0 +1,487 @@
+/// The process that shows an HTML page on Windows. The bar, the foot and the window are those of the other
+/// views; the page is a window of WebView2's inside. It has a browser of its own, whose processes end with
+/// this one, and everything it could ask the system for is refused.
+namespace bfazai.stage
+
+const RUNTIME: str = "Microsoft\\EdgeUpdate\\ClientState\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+/// Variables and policies that make it run with other arguments, from another folder or with a debugger.
+const OVERRIDES: [str; 6] = [
+    "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", "WEBVIEW2_USER_DATA_FOLDER",
+    "WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER", "WEBVIEW2_USE_EDGE_VIEW",
+]
+const POLICIES: [str; 3] = ["AdditionalBrowserArguments", "BrowserExecutableFolder", "UserDataFolder"]
+const FOLDER_NAME: str = "bfazai-page-"
+/// Of each of the page's processes.
+const PAGE_MEMORY: u64 = 1536 * 1048576
+/// The largest file a page can have.
+const FILE_LARGEST: u64 = 512 * 1048576
+
+/// The browser's library, or why there is none that will do.
+fn browser_there() -> (str, str) needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } {
+    for n in OVERRIDES { if std.sys.Env.var(n) is .Some(v) && v != "" { return ("", "WebView2 is changed by bfazai's environment ($n)") } }
+    for n in POLICIES { for user in [true, false] { if bfazai.sys.registry_values(user, "Software\\Policies\\Microsoft\\Edge\\WebView2\\$n") { return ("", "WebView2 is changed by a policy on this computer ($n)") } } }
+    let why: str = "Microsoft Edge WebView2 Runtime isn't installed"
+    for (user, key) in [(false, "SOFTWARE\\WOW6432Node\\$RUNTIME"), (true, "Software\\$RUNTIME")] {
+        let dir: str = bfazai.sys.slashes(bfazai.sys.registry_text(user, key, "EBWebView"))
+        if !bfazai.sys.rooted(dir) { continue }
+        let name: str = dir[(dir.rfind("/") ?? 0) + 1..dir.len()].clone()
+        if (std.num.parse_u64(name.split(".")[0]) ?? 0) < 125 {
+            why = "Microsoft Edge WebView2 Runtime is too old and needs an update"
+            continue
+        }
+        let dll: str = "$dir/EBWebView/x64/EmbeddedBrowserWebView.dll"
+        if std.sys.Fs.exists(dll) ?? false { return (dll, "") }
+    }
+    ("", why)
+}
+
+struct Browser {
+    /// Shared with what WebView2 calls.
+    words: u64
+    options: u64
+    /// Starts one.
+    create: u64
+    page: Page = Page {}
+    files: Option<bfazai.sys.Root> = .None
+    /// Counts browsers: what an ended one still says is dropped.
+    run: u64 = 1
+    env: bfazai.sys.Obj = bfazai.sys.Obj {}
+    ctl: bfazai.sys.Obj = bfazai.sys.Obj {}
+    core: bfazai.sys.Obj = bfazai.sys.Obj {}
+    pid: u32 = 0
+    hook: u64 = 0
+    folder: str = ""
+    /// The window it is in.
+    home: u64 = 0
+    at: Vec<i32> = [0, 0, 0, 0]
+    shown: bool = false
+    ready: bool = false
+    light: bool = false
+    mode: str = ""
+    /// It has the keyboard of its window.
+    keys: bool = false
+}
+
+pub fn serve_edge() needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } fails { bfazai.Fail } {
+    let there: (str, str) = browser_there()
+    let why: str = there.1.clone()
+    let create: u64 = 0
+    if why == "" {
+        bfazai.sys.begin_objects()
+        if !bfazai.sys.hold_together(PAGE_MEMORY) { why = "a page's processes can't be held together on this Windows" }
+        create = bfazai.sys.library_function(there.0, c"CreateWebViewEnvironmentWithOptionsInternal")
+        if why == "" && create == 0 { why = "WebView2 can't be loaded" }
+    }
+    let r: Room = open_room()?
+    if why != "" {
+        r.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text(why)}}")
+        while r.link.pending() && bfazai.sys.wait_one(1, bfazai.sys.POLLOUT, 1000) { if !r.link.flush(1) { break } }
+        return
+    }
+    sweep_folders()
+    r.conn.hosts_pages()
+    let b: Browser = Browser { words: Lib.calloc(EDGE_WORDS, 8), options: edge_options(), create }
+    let bad: str = try { r.run_page(mut b)?; "" } catch { bfazai.Fail { msg } => msg }
+    b.end()
+    if b.files is .Some(f) { f.close() }
+    r.shut()
+    if bad != "" { fail bfazai.Fail { msg: bad } }
+}
+
+/// Removes folders left by a process that was ended before it could.
+fn sweep_folders() needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } {
+    let dir: str = std.sys.Env.var("TMPDIR") ?? return
+    let all: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir) ?? return
+    for e in all {
+        if !e.name.starts_with(FOLDER_NAME) { continue }
+        let rest: str = e.name[FOLDER_NAME.len()..e.name.len()].clone()
+        let pid: u64 = std.num.parse_u64(rest.split("-")[0]) ?? continue
+        if !bfazai.sys.runs(pid.to_u32()) { let _ = try std.sys.Fs.remove_tree("$dir/${e.name}") }
+    }
+}
+
+fn Room.run_page(mut r: Room, mut b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } fails { bfazai.Fail } {
+    loop {
+        let now: u64 = std.sys.Clock.now()
+        let next: u64 = b.page.watch(now)
+        if b.page.proving != 0 {
+            next = b.page.proving + PROOF_TIME
+            if now >= next { b.fail() }
+        } else if b.ready && b.page.loaded && b.page.state == .Working {
+            if b.page.ping(now) { b.ask() }
+            if b.page.waiting == 0 { next = b.page.heard + PING_EVERY }
+        }
+        let rest: i32 = r.rest(now)
+        if next > now { rest = std.num.min(rest, ((next - now) / bfazai.MS + 1).to_i32()) }
+        r.wait_round(if word(b.words, E_FIRST) != 0 { 0 } else { rest })?
+        while r.link.next() is .Some(line) { r.told_page(mut b, std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => continue })? }
+        if r.link.ended || r.link.too_long { return }
+        r.hear_all()?
+        while next_news(b.words) is .Some(n) { r.page_news(mut b, n) }
+        let state: PageState = b.page.state
+        if state == .Flooded && b.core.at != 0 { b.end() }
+        r.with({ s => s.set_note(state.note()) })
+        r.step(std.sys.Clock.now())?
+        r.settle_page(mut b)
+        r.tell_reader()
+        if r.scene is .Some(s) && s.closed && r.surface != 0 {
+            b.end()
+            r.drop_surface()
+        }
+    }
+}
+
+/// Something the daemon says.
+fn Room.told_page(mut r: Room, mut b: Browser, v: std.json.Value) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } fails { bfazai.Fail } {
+    match bfazai.plugin.text_of(v, "op") {
+        "show" => {
+            r.told(v)?
+            let .Some(raw) = v.get_view("view") else { return }
+            let view: bfazai.plugin.View = tidied(bfazai.plugin.view_from(raw))
+            b.mode = view.mode.clone()
+            if b.page.html == view.html && b.page.assets == view.assets { return }
+            if b.files is .Some(f) { f.close() }
+            b.files = if view.assets == "" { .None } else { (try bfazai.sys.root(view.assets)).ok() }
+            b.page.load(view.html, view.assets)
+            // A check that runs goes on, and this page comes after it.
+            if b.page.proving != 0 { return }
+            if b.ready { b.navigate() } else if b.home != 0 && b.env.at == 0 { b.begin() }
+        },
+        "post" => for m in b.page.post(bfazai.plugin.text_of(v, "data")) { b.hand(m) },
+        // The window stays, and the page with it.
+        "hide" => if bfazai.sys.out_of_captures() {
+            // Pictures leave the window out, but maybe not the lists.
+            b.veil(false)
+            r.say("{\"op\":\"done\"}")
+        } else {
+            r.hidden = true
+            b.veil(true)
+            bfazai.sys.cloak_window(r.conn.window_of(r.surface), true)
+            r.say("{\"op\":\"done\"}")
+        },
+        "back" => if r.hidden {
+            r.hidden = false
+            if r.surface == 0 { r.open_surface()? } else { bfazai.sys.cloak_window(r.conn.window_of(r.surface), false) }
+        },
+        "through" => {
+            if flag(v, "on") { b.veil(false) }
+            r.told(v)?
+        },
+        _ => r.told(v)?,
+    }
+}
+
+fn Room.page_news(mut r: Room, mut b: Browser, n: News) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } {
+    let old: bool = n.run != b.run
+    let a: bfazai.sys.Obj = bfazai.sys.Obj { at: n.a }
+    match n.kind {
+        0 => if old { a.done() } else if n.a == 0 { b.fail() } else {
+            b.env = a
+            if !b.control() { b.fail() }
+        },
+        1 => if old {
+            let _ = a.call(24, [])
+            a.done()
+        } else if n.a == 0 { b.fail() } else {
+            b.ctl = a
+            if !b.furnish() { b.fail() }
+        },
+        2 => if !old {
+            if n.a == 0 { b.fail() } else {
+                b.ready = true
+                b.navigate()
+            }
+        },
+        3 => if !old {
+            b.page.heard = std.sys.Clock.now()
+            for m in b.page.called() { b.hand(m) }
+        },
+        5 => if !old { for m in b.page.finished() { b.hand(m) } },
+        6 => if !old { b.fail() },
+        7 => {
+            let (size, text) = bfazai.sys.take_long(n.a, PAGE_MESSAGE)
+            if old { return }
+            if b.page.proving != 0 {
+                let open: Vec<str> = if text is .Some(t) && (try std.json.Value.parse(t)) is .Ok(v) { open_doors(v) } else { ["an answer that isn't the check's"] }
+                if !open.is_empty() {
+                    b.fail()
+                    r.say("{\"op\":\"cannot\",\"why\":${bfazai.plugin.json_text("a page could get out of its sandbox here (${std.text.join(open, ", ")})")}}")
+                    return
+                }
+                b.page.proving = 0
+                b.page.loaded = false
+                b.navigate()
+                return
+            }
+            if b.page.takes(std.sys.Clock.now(), size) && size > 0 && text is .Some(t) && (try std.json.Value.parse(t)) is .Ok(v) { r.say("{\"op\":\"event\",\"fields\":{\"view\":${bfazai.plugin.json_text(r.view_id())},\"kind\":\"message\",\"data\":${v.encode()}}}") }
+        },
+        8 => {
+            let later: bfazai.sys.Obj = bfazai.sys.Obj { at: n.b }
+            if !old && !b.serve(a) { b.fail() }
+            let _ = later.call(3, [])
+            later.done()
+            a.done()
+        },
+        9 => if !old { r.with({ s => s.close() }) },
+        20 => if !old { b.page.broke(PAGE_URI) },
+        21 => if !old && b.page.state != .Failed { b.page.state = .Flooded },
+        _ => {},
+    }
+}
+
+fn Room.view_id(r: Room) -> str { if r.scene is .Some(s) { s.view.id.clone() } else { "" } }
+
+/// Puts the page where its place in the window is.
+fn Room.settle_page(mut r: Room, mut b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } {
+    let .Some(s) = r.scene else { return }
+    if s.closed { return }
+    let win: u64 = r.conn.window_of(r.surface)
+    if win == 0 { return }
+    if win != b.home {
+        b.home = win
+        if b.page.html != "" { b.begin() }
+    }
+    let p: bfazai.Rect = s.port()
+    let k: f64 = r.scale()
+    let at: Vec<i32> = [(p.x * k).round().to_i32(), (p.y * k).round().to_i32(), ((p.x + p.w) * k).round().to_i32(), ((p.y + p.h) * k).round().to_i32()]
+    b.place(at)
+    b.show(!r.hidden && b.page.state == .Working && r.shown is .Some(_))
+    if s.light != b.light {
+        b.light = s.light
+        let _ = b.ground()
+    }
+    // Windows gives the keyboard to the window around it.
+    if r.front && b.ready && b.shown && b.mode != "panel" { let _ = b.ctl.call(12, [0]) }
+}
+
+// ---- the browser ----
+
+/// It didn't start or can't be held to the rules: no page is shown in it.
+fn Browser.fail(mut b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } {
+    b.end()
+    b.page.proving = 0
+    b.page.gone()
+}
+
+fn Browser.begin(mut b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } {
+    b.end()
+    let (html, assets): (str, str) = (b.page.html.clone(), b.page.assets.clone())
+    b.page.load(html, assets)
+    b.page.prove(std.sys.Clock.now())
+    let random: std.bytes.Bytes = std.bytes.Bytes.new()
+    for x in std.sys.Random.bytes(8) catch { _ => return b.page.gone() } { random.push_hex(x.to_u64(), 2, .Lower) }
+    b.folder = "${std.sys.Env.var("TMPDIR") ?? ""}/$FOLDER_NAME${bfazai.sys.my_pid()}-${random.to_str() ?? ""}"
+    std.sys.Fs.create_dir_mode(b.folder, 0o700) catch { _ => return b.page.gone() }
+    let path: u64 = bfazai.sys.give_text(b.folder.replace("/", "\\"))
+    // As Microsoft's loader calls it: whether to look for a running one, the installed kind, the folder.
+    let hr: u64 = bfazai.sys.Com.m5(b.create, 1, 0, path, b.options, hearer(b.words, b.run, K_ENV, "4e8a3389-c9d8-4bd2-b6b5-124fee6cc14d")) & 0xffff_ffff
+    bfazai.sys.drop_text(path)
+    if bfazai.sys.bad(hr) { b.fail() }
+}
+
+fn Browser.hearer(b: Browser, kind: u64, name: str, slot: u64 = 0, value: u64 = 0) -> u64 needs { Lib, Edge, std.Unsafe } { hearer(b.words, b.run, kind, name, slot, value) }
+
+/// Asks for the page's place in the window, in a private profile.
+fn Browser.control(mut b: Browser) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib, Edge } {
+    let env: bfazai.sys.Obj = b.env.with("ee0eb9df-6f12-46ce-b53f-3f47b9c928e0")
+    let how: bfazai.sys.Obj = env.object(20, [])
+    let ok: bool = !bfazai.sys.bad(how.call(6, [1])) && !bfazai.sys.bad(env.call(21, [b.home, how.at, b.hearer(K_PAGE, "6c4819f3-c9b7-4260-8127-c9f5bde7f68c")]))
+    how.done()
+    env.done()
+    ok
+}
+
+/// Has a function of `o` add somebody who hears.
+fn heard_by(o: bfazai.sys.Obj, slot: u64, h: u64) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } { o.get(slot, [h], 1).is_ok() }
+
+/// Sets everything that keeps the page in. All of it has to work before the page is loaded.
+fn Browser.furnish(mut b: Browser) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib, Edge } {
+    b.core = b.ctl.object(25, [])
+    if b.core.at == 0 { return false }
+    b.pid = (number_at(b.core, 37) & 0xffff_ffff).to_u32()
+    if b.pid == 0 { return false }
+    b.hook = bfazai.sys.watch_shown(b.pid, Edge.at_shown().raw())
+    if !b.turn_off() || !b.guard() || !b.ground() { return false }
+    let at: Vec<i32> = b.at.clone()
+    b.at = [0, 0, 0, 0]
+    b.place(at)
+    if bfazai.sys.bad(b.ctl.call(4, [if b.shown { 1 } else { 0 }])) { return false }
+    let script: u64 = bfazai.sys.give_text(whole_script(b.mode != "panel", b.light))
+    let ok: bool = !bfazai.sys.bad(b.core.call(27, [script, b.hearer(K_SCRIPT, "b99369f3-9b11-47b5-bc6f-8e7895fcea17")]))
+    bfazai.sys.drop_text(script)
+    ok
+}
+
+/// Dialogs, the status bar, developer tools, menus, objects of ours, zoom twice, error pages, the browser's
+/// own keys, passwords, forms, swiping, reports to Microsoft and title bars.
+const OFF: [u64; 14] = [8, 10, 12, 14, 16, 18, 20, 24, 26, 28, 30, 32, 36, 38]
+
+fn Browser.turn_off(b: Browser) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } {
+    let plain: bfazai.sys.Obj = b.core.object(3, [])
+    let s: bfazai.sys.Obj = plain.with("0528a73b-e92d-49f4-927a-e547dddaa37d")
+    let ok: bool = s.at != 0
+    for n in OFF { ok = ok && !bfazai.sys.bad(s.call(n, [0])) }
+    s.done()
+    plain.done()
+    ok
+}
+
+/// Answers what the page asks for, and listens to it.
+fn Browser.guard(b: Browser) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib, Edge } {
+    let start: str = "9adbe429-f36d-432b-9ddc-f8881fbd76e3"
+    let fine: bool = heard_by(b.core, 7, b.hearer(K_NAV, start))
+        // The content policy has no frames load; this has them go nowhere either.
+        && heard_by(b.core, 17, b.hearer(K_REFUSE, start, 8, 1))
+        && heard_by(b.core, 15, b.hearer(K_LOADED, "d33a35bf-1c49-4f98-93ab-006e0533fe1c"))
+        && heard_by(b.core, 44, b.hearer(K_REFUSE, "d4c185fe-c81c-4989-97af-2d3fa7ab5651", 6, 1))
+        // Denied is 2.
+        && heard_by(b.core, 23, b.hearer(K_REFUSE, "15e1c6a3-c72a-4df3-91d7-d097fbec6bfd", 7, 2))
+        && heard_by(b.core, 25, b.hearer(K_FAILED, "79e0aea4-990b-42d9-aa1d-0fcc2e5bc7f1"))
+        && heard_by(b.core, 34, b.hearer(K_MESSAGE, "57213f19-00e6-49fa-8e07-898ea01ecbd2"))
+        && heard_by(b.core, 55, b.hearer(K_REQUEST, "ab00b74c-15f1-4646-80e8-e76341d25d71"))
+        && heard_by(b.ctl, 19, b.hearer(K_KEY, "b29c7e28-fa79-41a8-8e44-65811c76dcb2"))
+    if !fine { return false }
+    // Downloads, passwords for servers, other programs, notifications and saving. The last two came later;
+    // where they are missing, permissions, the script and the content policy refuse them.
+    for (face, add, name, no, must) in [
+        ("20d02d59-6df2-42dc-bd06-f98a694b1302", 75u64, "efedc989-c396-41ca-83f7-07f845a55724", 5u64, true), ("b1690564-6f5a-4983-8e48-31d1143fecdb", 97u64, "58b4d6c2-18d4-497e-b39b-9a96533fa278", 7u64, true),
+        ("7a626017-28be-49b2-b865-3ba2b3522d90", 117u64, "74f712e0-8165-43a9-a13f-0cce597e75df", 7u64, true), ("39a7ad55-4287-5cc1-88a1-c6f458593824", 126u64, "89c5d598-8788-423b-be97-e6e01c0f9ee3", 5u64, false),
+        ("b5a86092-df50-5b4f-a17b-6c8f8b40b771", 128u64, "6baa177e-3a2e-5ccf-9a13-fad676cd0522", 4u64, false),
+    ] {
+        let o: bfazai.sys.Obj = b.core.with(face)
+        let ok: bool = if o.at == 0 { !must } else { heard_by(o, add, b.hearer(K_REFUSE, name, no, 1)) }
+        o.done()
+        if !ok { return false }
+    }
+    // Requests of every kind and of every worker, wherever they go.
+    let all: bfazai.sys.Obj = b.core.with("db75dfc7-a857-4632-a398-6969dde26c0a")
+    let any: u64 = bfazai.sys.give_text("*")
+    let ok: bool = all.at != 0 && !bfazai.sys.bad(all.call(123, [any, 0, 0xffff_ffff]))
+    bfazai.sys.drop_text(any)
+    all.done()
+    ok
+}
+
+/// The color behind the page, and which look it is to have.
+fn Browser.ground(b: Browser) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib, Edge } {
+    if b.core.at == 0 { return true }
+    let core: bfazai.sys.Obj = b.core.with("f75f09a8-667e-4983-88d6-c8773f315e84")
+    let profile: bfazai.sys.Obj = core.object(105, [])
+    let ok: bool = !bfazai.sys.bad(profile.call(9, [if b.light { 1 } else { 2 }]))
+    profile.done()
+    core.done()
+    let c: u64 = shades(b.mode, b.light).base.to_u64()
+    let ctl: bfazai.sys.Obj = b.ctl.with("c979903e-d4ca-4228-92eb-47ee3fa96eab")
+    ok = ok && !bfazai.sys.bad(ctl.call(27, [0xff | (c >> 16 & 255) << 8 | (c >> 8 & 255) << 16 | (c & 255) << 24]))
+    ctl.done()
+    ok
+}
+
+fn Browser.navigate(mut b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } {
+    set_word(b.words, E_WANTED, b.run)
+    let uri: u64 = bfazai.sys.give_text(PAGE_URI)
+    let hr: u64 = b.core.call(5, [uri])
+    bfazai.sys.drop_text(uri)
+    if bfazai.sys.bad(hr) { b.fail() }
+}
+
+/// Hands JSON to the page.
+fn Browser.hand(b: Browser, data: str) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib, Edge } {
+    let text: u64 = bfazai.sys.give_text(data)
+    let _ = b.core.call(33, [text])
+    bfazai.sys.drop_text(text)
+    b.ask()
+}
+
+/// Has the page's process answer once it is through with all before.
+fn Browser.ask(b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib, Edge } {
+    let zero: u64 = bfazai.sys.give_text("0")
+    let _ = b.core.call(29, [zero, b.hearer(K_CALLED, "49511172-cc67-4bca-9923-137112f4c4cc")])
+    bfazai.sys.drop_text(zero)
+}
+
+/// Gives the page what it may have. Without an answer a request of its own scheme fails. Answers whether a
+/// refusal got through.
+fn Browser.serve(b: Browser, args: bfazai.sys.Obj) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib } {
+    let q: bfazai.sys.Obj = args.object(3, [])
+    let (uri, method): (str, str) = (text_at(q, 3), text_at(q, 5))
+    q.done()
+    // Made by the page itself.
+    if uri.starts_with("data:") || uri.starts_with("blob:") { return true }
+    if !uri.starts_with(PAGE_URI) { return b.answer(args, [], 403, "text/plain") }
+    let path: str = "/${uri[PAGE_URI.len()..uri.len()]}"
+    for c in ["?", "#"] { if path.contains(c) { path = path.split(c)[0].clone() } }
+    match b.page.gives(method, path) {
+        .Itself => b.answer(args, std.bytes.of_str(if b.page.proving != 0 { PROOF.clone() } else { b.page.html.clone() }), 200, "text/html; charset=utf-8"),
+        .File(name) => {
+            if b.page.proving != 0 { return true }
+            let .Some(r) = b.files else { return true }
+            let fd: i32 = r.read(name) catch { bfazai.sys.SysError { .. } => return true }
+            let got: Result<Option<std.bytes.Bytes>, bfazai.sys.SysError> = try bfazai.sys.read_all(fd, FILE_LARGEST)
+            bfazai.sys.close(fd)
+            if got is .Ok(x) && x is .Some(d) { let _ = b.answer(args, d.view_of(), 200, kind_of(name)) }
+            true
+        },
+        .No => true,
+    }
+}
+
+fn Browser.answer(b: Browser, args: bfazai.sys.Obj, body: [u8], code: u64, kind: str) -> bool needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } {
+    let head: u64 = bfazai.sys.give_text("Cache-Control: no-store\r\nContent-Security-Policy: $POLICY\r\nContent-Type: $kind")
+    let word: u64 = bfazai.sys.give_text(if code == 200 { "OK" } else { "Forbidden" })
+    let stream: bfazai.sys.Obj = bfazai.sys.Obj { at: if code == 200 { bfazai.sys.stream_of(body) } else { 0 } }
+    let answer: bfazai.sys.Obj = b.env.object(4, [stream.at, code, word, head])
+    let ok: bool = answer.at != 0 && !bfazai.sys.bad(args.call(5, [answer.at]))
+    answer.done()
+    stream.done()
+    bfazai.sys.drop_text(head)
+    bfazai.sys.drop_text(word)
+    ok
+}
+
+fn Browser.place(mut b: Browser, at: Vec<i32>) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, Lib } {
+    if b.at == at { return }
+    b.at = at.clone()
+    if b.core.at == 0 { return }
+    // A RECT, given by its address.
+    let r: u64 = Lib.calloc(2, 8)
+    for i in 0..4u64 { std.ffi.MutPtr.from_raw<i32>(r + 4 * i).write(at[i]) }
+    let _ = b.ctl.call(6, [r])
+    Lib.free(r)
+}
+
+fn Browser.show(mut b: Browser, on: bool) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } {
+    if on == b.shown { return }
+    b.shown = on
+    if b.core.at != 0 { let _ = b.ctl.call(4, [if on { 1 } else { 0 }]) }
+}
+
+/// Closes the lists a page has open, and with `all` the page too. A browser that doesn't let go of one ends.
+fn Browser.veil(mut b: Browser, all: bool) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe, Lib, Edge } {
+    if all { b.show(false) }
+    if b.pid != 0 && !bfazai.sys.hide_popups(b.pid) { b.fail() }
+}
+
+/// Closes the browser and sees that it is gone, whether it answers or not. Its folder goes with it.
+fn Browser.end(mut b: Browser) needs { bfazai.sys.Sys, bfazai.sys.Com, std.sys.Host, std.Unsafe } {
+    b.run += 1
+    b.ready = false
+    bfazai.sys.unwatch_shown(b.hook)
+    b.hook = 0
+    if b.ctl.at != 0 { let _ = b.ctl.call(24, []) }
+    b.core.done()
+    b.ctl.done()
+    b.env.done()
+    b.core = bfazai.sys.Obj {}
+    b.ctl = bfazai.sys.Obj {}
+    b.env = bfazai.sys.Obj {}
+    if b.pid != 0 { bfazai.sys.see_off(b.pid, 500) }
+    b.pid = 0
+    if b.folder == "" { return }
+    // Its last helpers hold files for a moment. What stays goes when the next page is shown.
+    for _ in 0..10 {
+        if (try std.sys.Fs.remove_tree(b.folder)) is .Ok(_) { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    b.folder = ""
+}

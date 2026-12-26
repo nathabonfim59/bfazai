@@ -90,6 +90,8 @@ pub struct Scene {
     /// What the user did, as the fields of an event.
     pub events: Vec<str> = []
     pub closed: bool = false
+    /// What is said where an HTML page isn't shown.
+    note: str = ""
 }
 
 pub fn scene(v: bfazai.plugin.View) -> Scene {
@@ -140,6 +142,12 @@ pub fn Scene.set_low(mut s: Scene, low: bool) {
 
 // ---- layout ----
 
+fn Scene.set_note(mut s: Scene, note: str) {
+    if s.note == note { return }
+    s.note = note.clone()
+    s.stale = true
+}
+
 fn Scene.port(s: Scene) -> bfazai.Rect { boxed(0.0, s.m.bar, s.w, (s.h - s.m.bar - s.foot).max(1.0)) }
 
 /// The room of one slide.
@@ -189,11 +197,12 @@ fn Scene.lay_body(mut s: Scene, t: bfazai.paint.Type) {
     s.cols = 1
     let pad: f64 = s.m.pad
     if v.items.is_empty() {
-        let h: f64 = if v.mode == "panel" { 96.0 } else { s.port().h }
+        let h: f64 = if v.html != "" && v.mode == "panel" { PANEL_PAGE_H } else if v.mode == "panel" { 96.0 } else { s.port().h }
+        let words: str = if v.html == "" { EMPTY.clone() } else { s.note.clone() }
         let f: bfazai.theme.Style = Voice { full }.caption()
-        let w: f64 = t.width(EMPTY, f).ceil()
+        let w: f64 = t.width(words, f).ceil()
         let muted: u32 = b.c.muted
-        let _ = b.lines(t, EMPTY, f, muted, ((s.w - w) / 2.0).floor(), (h - f.line) / 2.0, w + 1.0)
+        let _ = b.lines(t, words, f, muted, ((s.w - w) / 2.0).floor(), (h - f.line) / 2.0, w + 1.0)
         b.out.h = h
     } else if v.layout != "slides" {
         let l: Listed = if v.layout == "grid" { b.grid(t, v.items, s.w, pad, s.m.card_min, v.index, full) } else { b.stack(t, v.items, s.w, pad, full) }

@@ -100,6 +100,8 @@ struct Glass {
     /// Who had the keyboard before one of ours took it.
     before: u64 = 0
     /// Something changed since the screen was last waited for.
+    /// Its windows have a page of Windows' browser inside.
+    hosts: bool = false
     changed: bool = false
 }
 
@@ -146,6 +148,12 @@ pub fn Conn.dots(c: Conn, surface: u32) -> f64 needs { bfazai.sys.Sys } {
     let home: bfazai.sys.Room = if c.g.panes[i].framed && c.g.panes[i].shown { bfazai.sys.room_with(c.g.panes[i].win) } else { c.g.panes[i].home }
     home.dpi.to_f64() / 96.0
 }
+
+/// From now on windows are such that a page can be put inside.
+pub fn Conn.hosts_pages(mut c: Conn) { c.g.hosts = true }
+
+/// The window of a surface; 0 when there is none.
+pub fn Conn.window_of(c: Conn, surface: u32) -> u64 { if c.pane_at(surface) is .Some(i) { c.g.panes[i].win } else { 0 } }
 
 /// The monitor a surface is on, or for 0 where the user is.
 pub fn Conn.home_of(c: Conn, surface: u32) -> bfazai.sys.Box needs { bfazai.sys.Sys } {
@@ -421,7 +429,7 @@ fn Conn.commit(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
     if c.g.panes[i].role == 0 { return }
     let at: bfazai.sys.Box = place(c.g.panes[i], scale)
     if c.g.panes[i].win == 0 {
-        c.g.panes[i].win = bfazai.sys.new_window(false, if c.g.panes[i].low { "bfazai-view" } else { "bfazai" }, at)
+        c.g.panes[i].win = bfazai.sys.new_window(false, if c.g.panes[i].low { "bfazai-view" } else { "bfazai" }, at, c.g.hosts)
         if c.g.panes[i].win == 0 {
             c.dead = "Windows refused a window"
             return
@@ -449,7 +457,11 @@ fn Conn.commit(mut c: Conn, i: u64) needs { bfazai.sys.Sys } {
     if c.g.panes[i].sheet.w > 0 && (new || c.g.panes[i].shown) {
         let s: bfazai.sys.Sheet = c.g.panes[i].sheet
         // A started unit at the edge would reach onto the next monitor.
-        bfazai.sys.show_glass(win, s, std.num.min(s.w, at.w), std.num.min(s.h, at.h), at.x, at.y)
+        let (sw, sh): (i32, i32) = (std.num.min(s.w, at.w), std.num.min(s.h, at.h))
+        if c.g.hosts {
+            let round: f64 = if c.g.panes[i].over_bars { 0.0 } else { bfazai.theme.CAPSULE_R * scale }
+            bfazai.sys.show_host(win, s, bfazai.sys.Box { x: at.x, y: at.y, w: sw, h: sh }, round.round().to_i32())
+        } else { bfazai.sys.show_glass(win, s, sw, sh, at.x, at.y) }
         c.g.changed = true
         if c.g.panes[i].low && !c.g.panes[i].shown { bfazai.sys.lift_glass() }
         c.g.panes[i].shown = true

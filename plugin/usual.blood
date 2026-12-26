@@ -4,7 +4,7 @@ namespace bfazai.plugin
 const PRIVATE_KEYS: [str; 7] = ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "GNUPGHOME", "PASSWORD_STORE_DIR"]
 
 /// Why pages can't be shown with these settings, or "".
-pub fn pages_off(s: bfazai.config.Settings) -> str needs { std.sys.Env, std.sys.Fs } { if s.allow_html { bfazai.stage.pages_missing() } else { "they are turned off in bfazai's settings" } }
+pub fn pages_off(s: bfazai.config.Settings) -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } { if s.allow_html { bfazai.stage.pages_missing() } else { "they are turned off in bfazai's settings" } }
 
 /// The user's language: of the settings, else of the environment.
 pub fn language_of(s: bfazai.config.Settings) -> str needs { std.sys.Env } {
@@ -14,7 +14,7 @@ pub fn language_of(s: bfazai.config.Settings) -> str needs { std.sys.Env } {
 }
 
 /// The setup of the user's own plugins.
-pub fn usual(exe: str, s: bfazai.config.Settings) -> Setup needs { std.sys.Host } {
+pub fn usual(exe: str, s: bfazai.config.Settings) -> Setup needs { bfazai.sys.Sys, std.sys.Host } {
     let state: str = "${bfazai.config.base("XDG_STATE_HOME", ".local/state")}/bfazai"
     let own: Vec<str> = [state.clone(), "${bfazai.config.base("XDG_CONFIG_HOME", ".config")}/bfazai"]
     let private: Vec<str> = []

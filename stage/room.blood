@@ -75,7 +75,7 @@ struct Placed {
     low: bool = false
 }
 
-pub fn serve() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+fn open_room() -> Room needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     bfazai.sys.ignore_sigpipe()
     let faces: Vec<bfazai.font.Font> = bfazai.font.load()
     if faces.is_empty() { fail bfazai.Fail { msg: "no TrueType font found (fc-match knows none)" } }
@@ -90,46 +90,69 @@ pub fn serve() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     r.conn.send(bfazai.wl.DISPLAY, 1, bfazai.wl.args().u32(r.registry))
     r.round()?
     r.round()?
-    let why: str = try { r.run()?; "" } catch { bfazai.Fail { msg } => msg }
+    r
+}
+
+fn Room.shut(mut r: Room) needs { bfazai.sys.Sys } {
     r.reader.close()
     r.shelf.close()
     r.conn.close()
+}
+
+pub fn serve() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let r: Room = open_room()?
+    let why: str = try { r.run()?; "" } catch { bfazai.Fail { msg } => msg }
+    r.shut()
     if why != "" { fail bfazai.Fail { msg: why } }
 }
 
 fn Room.run(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     loop {
-        r.conn.flush()?
-        let _ = r.link.flush(1)
-        let now: u64 = std.sys.Clock.now()
-        let fds: Vec<bfazai.sys.PollFd> = [
-            bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
-            bfazai.sys.PollFd { fd: r.conn.fd, events: bfazai.sys.POLLIN, revents: 0 },
-        ]
-        if r.link.pending() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
-        r.scheme.watch(mut fds)
-        r.reader.watch(mut fds)
-        let _ = bfazai.sys.wait(mut fds, r.rest(now))
-        r.link.fill(0)
+        let rest: i32 = r.rest(std.sys.Clock.now())
+        r.wait_round(rest)?
         while r.link.next() is .Some(line) { r.told(std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => continue })? }
         if r.link.ended || r.link.too_long { return }
-        let _ = r.scheme.pump()
-        let _ = r.conn.fill(0)
-        while r.conn.next() is .Some(m) {
-            let e: bfazai.wl.Msg = m.clone()
-            r.event(mut e, std.sys.Clock.now())
-        }
-        r.conn.check()?
+        r.hear_all()?
         r.step(std.sys.Clock.now())?
-        r.reader.pump()
-        if r.reader.on() && r.scene is .Some(s) && r.shown is .Some(_) {
-            let words: bfazai.spoken.Scene = s.spoken(r.front)
-            r.reader.tell(.Some(words))
-        }
+        r.tell_reader()
         if r.scene is .Some(s) && s.closed {
             // Whoever told it to is told; the daemon then closes the input.
             r.drop_surface()
         }
+    }
+}
+
+/// Sends what there is to send and waits for something to happen.
+fn Room.wait_round(mut r: Room, rest: i32) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    r.conn.flush()?
+    let _ = r.link.flush(1)
+    let fds: Vec<bfazai.sys.PollFd> = [
+        bfazai.sys.PollFd { fd: 0, events: bfazai.sys.POLLIN, revents: 0 },
+        bfazai.sys.PollFd { fd: r.conn.fd, events: bfazai.sys.POLLIN, revents: 0 },
+    ]
+    if r.link.pending() { fds.push(bfazai.sys.PollFd { fd: 1, events: bfazai.sys.POLLOUT, revents: 0 }) }
+    r.scheme.watch(mut fds)
+    r.reader.watch(mut fds)
+    let _ = bfazai.sys.wait(mut fds, rest)
+    r.link.fill(0)
+}
+
+/// Takes in what the desktop says.
+fn Room.hear_all(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let _ = r.scheme.pump()
+    let _ = r.conn.fill(0)
+    while r.conn.next() is .Some(m) {
+        let e: bfazai.wl.Msg = m.clone()
+        r.event(mut e, std.sys.Clock.now())
+    }
+    r.conn.check()?
+}
+
+fn Room.tell_reader(mut r: Room) needs { bfazai.sys.Sys, std.sys.Host } {
+    r.reader.pump()
+    if r.reader.on() && r.scene is .Some(s) && r.shown is .Some(_) {
+        let words: bfazai.spoken.Scene = s.spoken(r.front)
+        r.reader.tell(.Some(words))
     }
 }
 

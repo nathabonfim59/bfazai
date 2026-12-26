@@ -63,7 +63,7 @@ test "views that answer are hidden at once" {
         let s: Stages = stand_in(dir, POLITE)?
         defer s.close()
         s.show(1, sample("a", "fullscreen")?)?
-        s.hide()
+        s.hide(false)
         assert !s.all[0].waits && !s.all[0].dead
         s.back()
         s.pass_through(true)
@@ -80,7 +80,7 @@ test "a view that doesn't hide is ended before the picture is taken" {
         defer s.close()
         s.show(7, sample("a", "fullscreen")?)?
         let from: u64 = std.sys.Clock.now()
-        s.hide()
+        s.hide(false)
         let took: u64 = std.sys.Clock.now() - from
         assert took >= PATIENCE && took < 2 * PATIENCE
         assert s.all[0].child.try_wait() != .Running

@@ -546,6 +546,20 @@ fn w_job() -> u64 needs { Sys } {
     0
 }
 
+/// Puts this process and all it will start in a job: none may use more memory than `most`, and none lives
+/// on after it.
+pub fn hold_together(most: u64) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let job: u64 = Sys.w_create_job(0, 0)
+        let limits: Vec<u64> = std.Vec.filled(18, 0u64)
+        // KILL_ON_JOB_CLOSE and PROCESS_MEMORY. The handle stays open as long as this process lives.
+        limits[2] = 0x2100
+        limits[14] = most
+        return job != 0 && Sys.w_set_job(job, 9, limits, 144) != 0 && Sys.w_assign_job(job, 0xffff_ffff_ffff_ffff) != 0
+    }
+    false
+}
+
 /// The processes of a job, 0 being the one this process is in.
 fn w_members(job: u64) -> Option<Vec<i32>> needs { Sys } {
     if std.os.target() is .Windows {

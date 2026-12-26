@@ -16,7 +16,8 @@ const SCHEME_TIME: u64 = 300 * bfazai.MS
 const PAINT_TIME: u64 = 300 * bfazai.MS
 
 /// Why pages can't be shown on this computer, or "". It only looks for files.
-pub fn pages_missing() -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn pages_missing() -> str needs { bfazai.sys.Sys, std.sys.Env, std.sys.Fs } {
+    if std.os.windows() { return browser_there().1 }
     if std.sys.Env.var(NO_SANDBOX) is .Some(v) && v != "" && v != "0" { return "WebKit's sandbox is turned off in bfazai's environment ($NO_SANDBOX)" }
     if !library(WEBKIT) { return "WebKitGTK 6 isn't installed (package webkitgtk-6.0)" }
     if !library(LAYER_SHELL) { return "gtk4-layer-shell isn't installed" }

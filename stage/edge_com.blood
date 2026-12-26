@@ -1,0 +1,305 @@
+/// The objects bfazai gives to WebView2, the web engine of Windows. An object is some memory outside of
+/// Blood's: the address of a table of functions, and what those need to know.
+namespace bfazai.stage
+
+const FINE: u64 = 0
+const NO_POINTER: u64 = 0x8000_4003
+const NO_FACE: u64 = 0x8000_4002
+const NOT_MADE: u64 = 0x8000_4001
+
+/// The words that what is called and the loop share.
+const E_FIRST: u64 = 0
+const E_LAST: u64 = 1
+const E_COUNT: u64 = 2
+/// The page may go to its address once.
+const E_WANTED: u64 = 3
+/// The number of the load of ours.
+const E_NAV: u64 = 4
+/// No list or menu of the page may be open now.
+const E_HELD: u64 = 5
+const E_TABLE: u64 = 6
+const EDGE_WORDS: u64 = 8
+
+/// What an answering object is for. Those before `Refuse` only leave a note.
+const K_ENV: u64 = 0
+const K_PAGE: u64 = 1
+const K_SCRIPT: u64 = 2
+const K_CALLED: u64 = 3
+const K_NAV: u64 = 4
+const K_LOADED: u64 = 5
+const K_FAILED: u64 = 6
+const K_MESSAGE: u64 = 7
+const K_REQUEST: u64 = 8
+const K_KEY: u64 = 9
+const K_NOTHING: u64 = 10
+/// Calls the function at the place after it with the value after that.
+const K_REFUSE: u64 = 11
+/// Notes that aren't an object's own.
+const N_LOAD_FAILED: u64 = 20
+const N_FLOOD: u64 = 21
+
+extern service Edge {
+    @c_symbol("bfazai_edge_ask") fn at_ask() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_one") fn at_one() -> std.ffi.CFn<fn(u64) -> u64>;
+    @c_symbol("bfazai_edge_invoke") fn at_invoke() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_args") fn at_args() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_version") fn at_version() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_scheme") fn at_scheme() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_schemes") fn at_schemes() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_origins") fn at_origins() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_none") fn at_nothing() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_yes") fn at_true() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_no") fn at_false() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_put") fn at_put() -> std.ffi.CFn<fn(u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_put_many") fn at_put_many() -> std.ffi.CFn<fn(u64, u64, u64) -> u64>;
+    @c_symbol("bfazai_edge_shown") fn at_shown() -> std.ffi.CFn<fn(u64, u32, u64, i32, i32, u32, u32) -> ()>;
+}
+
+/// The network is closed for good, whatever a page finds to ask it with: every request goes to a port nobody
+/// can listen on, no name is ever looked up, and calls between browsers may use nothing but that same proxy.
+/// The rest keeps the browser itself quiet.
+const ARGUMENTS: str = "--proxy-server=\"http://127.0.0.1:1\" --proxy-bypass-list=\"<-loopback>\" --host-resolver-rules=\"MAP * ~NOTFOUND\" --force-webrtc-ip-handling-policy=disable_non_proxied_udp --webrtc-ip-handling-policy=disable_non_proxied_udp --no-pings --disable-background-networking --disable-component-update --disable-domain-reliability --disable-sync --disable-gpu-shader-disk-cache --no-first-run --disable-default-apps --disable-features=msSmartScreenProtection,OptimizationHints,MediaRouter,Translate,AutofillServerCommunication,WebBluetooth,WebUSB"
+/// The oldest one that can answer requests of every kind.
+const OLDEST: str = "125.0.2535.41"
+
+const OPTION_FACES: [str; 6] = [
+    "2fde08a8-1e9a-4766-8c05-95a9ceb9d1c5", "ff85c98a-1ba7-4a6b-90c8-2b752c89e9e2", "4a5c436e-a9e3-4a2e-89c3-910d3513f5cc",
+    "ac52d13f-0d38-475a-9dca-876580d6793e", "0ae35d64-c47f-4464-814e-259c345d1501", "57d29cc3-c84f-42a0-b0e2-effbd5e179de",
+]
+const SCHEME_FACE: str = "d60ac92c-37a6-4b26-a39e-95cfe59047bb"
+const ANY_FACE: str = "00000000-0000-0000-c000-000000000046"
+
+fn table(fs: Vec<u64>) -> u64 needs { Lib, std.Unsafe } {
+    let at: u64 = Lib.calloc(fs.len(), 8)
+    for i in 0..fs.len() { set_word(at, i, fs[i]) }
+    at
+}
+
+/// An object that answers the same every time and stays. Its memory: for each face the address of its table
+/// and where all begins, then their names, with the number of faces before.
+fn fixed(names: Vec<str>, tables: Vec<Vec<u64>>, extra: u64) -> u64 needs { Lib, Edge, std.Unsafe } {
+    let n: u64 = names.len()
+    let at: u64 = Lib.calloc(2 + 4 * n, 8)
+    set_word(at, 0, n)
+    set_word(at, 1, extra)
+    for i in 0..n {
+        let fs: Vec<u64> = [Edge.at_ask().raw(), Edge.at_one().raw(), Edge.at_one().raw()]
+        for f in tables[i] { fs.push(f) }
+        set_word(at, 2 + 2 * i, table(fs))
+        set_word(at, 3 + 2 * i, at)
+        let id: Vec<u64> = bfazai.sys.guid(names[i])
+        set_word(at, 2 + 2 * n + 2 * i, id[0])
+        set_word(at, 3 + 2 * n + 2 * i, id[1])
+    }
+    at + 16
+}
+
+/// What WebView2 starts with.
+fn edge_options() -> u64 needs { Lib, Edge, std.Unsafe } {
+    let (yes, no, put, nothing): (u64, u64, u64, u64) = (Edge.at_true().raw(), Edge.at_false().raw(), Edge.at_put().raw(), Edge.at_nothing().raw())
+    // Secure, asked for by no other origin, and with a host in its addresses.
+    let scheme: u64 = fixed([SCHEME_FACE.clone()], [[Edge.at_scheme().raw(), yes, put, Edge.at_origins().raw(), Edge.at_put_many().raw(), yes, put]], 0)
+    let names: Vec<str> = []
+    for x in OPTION_FACES { names.push(x.clone()) }
+    fixed(names, [
+        // The system's language, the oldest browser that will do, and no signing in with the user's account.
+        [Edge.at_args().raw(), put, nothing, put, Edge.at_version().raw(), put, no, put],
+        // The folder is this browser's alone.
+        [yes, put],
+        // Crashes aren't sent to Microsoft.
+        [yes, put],
+        [Edge.at_schemes().raw(), Edge.at_put_many().raw()],
+        // Tracking prevention needs lists from the network.
+        [no, put],
+        // No extensions.
+        [no, put],
+    ], scheme)
+}
+
+/// An object that hears of something once or often. It is counted, and starts with one user.
+fn hearer(words: u64, run: u64, kind: u64, name: str, slot: u64 = 0, value: u64 = 0) -> u64 needs { Lib, Edge, std.Unsafe } {
+    if word(words, E_TABLE) == 0 { set_word(words, E_TABLE, table([Edge.at_ask().raw(), Edge.at_one().raw(), Edge.at_one().raw(), Edge.at_invoke().raw()])) }
+    // As `fixed` with one face, and then its own. A page has few, so they stay until the process ends.
+    let at: u64 = Lib.calloc(11, 8)
+    let id: Vec<u64> = bfazai.sys.guid(name)
+    let w: Vec<u64> = [1, 0, word(words, E_TABLE), at, id[0], id[1], words, run, kind, slot, value]
+    for i in 0..w.len() { set_word(at, i, w[i]) }
+    at + 16
+}
+
+struct News { kind: u64, run: u64, a: u64, b: u64 }
+
+/// Leaves a note for the loop.
+fn leave_note(words: u64, n: News) needs { Lib, std.Unsafe } {
+    let at: u64 = Lib.calloc(5, 8)
+    for p in [(0u64, n.kind), (1u64, n.run), (2u64, n.a), (3u64, n.b)] { set_word(at, p.0, p.1) }
+    if word(words, E_LAST) == 0 { set_word(words, E_FIRST, at) } else { set_word(word(words, E_LAST), 4, at) }
+    set_word(words, E_LAST, at)
+    set_word(words, E_COUNT, word(words, E_COUNT) + 1)
+}
+
+fn next_news(words: u64) -> Option<News> needs { Lib, std.Unsafe } {
+    let at: u64 = word(words, E_FIRST)
+    if at == 0 { return .None }
+    let n: News = News { kind: word(at, 0), run: word(at, 1), a: word(at, 2), b: word(at, 3) }
+    set_word(words, E_FIRST, word(at, 4))
+    if word(at, 4) == 0 { set_word(words, E_LAST, 0) }
+    set_word(words, E_COUNT, word(words, E_COUNT) - 1)
+    Lib.free(at)
+    .Some(n)
+}
+
+/// A text of an object's.
+fn text_at(o: bfazai.sys.Obj, slot: u64) -> str needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } { if o.get(slot, [], 1) is .Ok(w) { bfazai.sys.take_words(w[0]) } else { "" } }
+
+fn number_at(o: bfazai.sys.Obj, slot: u64) -> u64 needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe } { if o.get(slot, [], 1) is .Ok(w) { w[0] } else { 0 } }
+
+// ---- what it calls ----
+
+/// Whether the object has a face, and which address that has.
+@c_fn("bfazai_edge_ask")
+pub fn edge_ask(this: u64, id: u64, out: u64) -> u64 {
+    if id == 0 || out == 0 { return NO_POINTER }
+    let answer: u64 = NO_FACE
+    provide { std.Unsafe } {
+        let at: u64 = word(this, 1)
+        let n: u64 = word(at, 0)
+        let u: Vec<u64> = bfazai.sys.guid(ANY_FACE)
+        set_word(out, 0, 0)
+        for i in 0..n {
+            let same: bool = word(id, 0) == word(at, 2 + 2 * n + 2 * i) && word(id, 1) == word(at, 3 + 2 * n + 2 * i)
+            if answer == NO_FACE && (same || i == 0 && word(id, 0) == u[0] && word(id, 1) == u[1]) {
+                set_word(out, 0, at + 16 + 16 * i)
+                answer = FINE
+            }
+        }
+    }
+    answer
+}
+
+@c_fn("bfazai_edge_one")
+pub fn edge_one(_this: u64) -> u64 { 1 }
+
+/// A copy of a text in memory that the caller frees.
+fn hand_text(s: str, out: u64) -> u64 needs { bfazai.sys.Sys, std.Unsafe } {
+    if out == 0 { return NO_POINTER }
+    set_word(out, 0, bfazai.sys.words_for(s))
+    FINE
+}
+
+fn hand_flag(on: u32, out: u64) -> u64 needs { std.Unsafe } {
+    if out == 0 { return NO_POINTER }
+    std.ffi.MutPtr.from_raw<u32>(out).write(on)
+    FINE
+}
+
+@c_fn("bfazai_edge_args")
+pub fn edge_args(_this: u64, out: u64) -> u64 { provide { std.Unsafe, bfazai.sys.Sys } { hand_text(ARGUMENTS, out) } }
+
+@c_fn("bfazai_edge_version")
+pub fn edge_version(_this: u64, out: u64) -> u64 { provide { std.Unsafe, bfazai.sys.Sys } { hand_text(OLDEST, out) } }
+
+@c_fn("bfazai_edge_scheme")
+pub fn edge_scheme(_this: u64, out: u64) -> u64 { provide { std.Unsafe, bfazai.sys.Sys } { hand_text(SCHEME, out) } }
+
+@c_fn("bfazai_edge_schemes")
+pub fn edge_schemes(this: u64, count: u64, list: u64) -> u64 {
+    if count == 0 || list == 0 { return NO_POINTER }
+    provide { std.Unsafe } { provide { bfazai.sys.Sys } {
+        let one: u64 = bfazai.sys.shared_memory(8)
+        set_word(one, 0, word(word(this, 1), 1))
+        std.ffi.MutPtr.from_raw<u32>(count).write(1)
+        set_word(list, 0, one)
+    } }
+    FINE
+}
+
+@c_fn("bfazai_edge_origins")
+pub fn edge_origins(_this: u64, count: u64, list: u64) -> u64 {
+    if count == 0 || list == 0 { return NO_POINTER }
+    provide { std.Unsafe } {
+        std.ffi.MutPtr.from_raw<u32>(count).write(0)
+        set_word(list, 0, 0)
+    }
+    FINE
+}
+
+@c_fn("bfazai_edge_none")
+pub fn edge_none(_this: u64, out: u64) -> u64 {
+    if out == 0 { return NO_POINTER }
+    provide { std.Unsafe } { set_word(out, 0, 0) }
+    FINE
+}
+
+@c_fn("bfazai_edge_yes")
+pub fn edge_yes(_this: u64, out: u64) -> u64 { provide { std.Unsafe } { hand_flag(1, out) } }
+
+@c_fn("bfazai_edge_no")
+pub fn edge_no(_this: u64, out: u64) -> u64 { provide { std.Unsafe } { hand_flag(0, out) } }
+
+@c_fn("bfazai_edge_put")
+pub fn edge_put(_this: u64, _a: u64) -> u64 { NOT_MADE }
+
+@c_fn("bfazai_edge_put_many")
+pub fn edge_put_many(_this: u64, _a: u64, _b: u64) -> u64 { NOT_MADE }
+
+/// Something happened. What can't wait is decided here, the rest is left to the loop.
+@c_fn("bfazai_edge_invoke")
+pub fn edge_invoke(this: u64, a: u64, b: u64) -> u64 {
+    provide { std.Unsafe } { provide { bfazai.sys.Sys, bfazai.sys.Com, Lib } {
+        let at: u64 = word(this, 1)
+        let (words, run, kind): (u64, u64, u64) = (word(at, 6), word(at, 7), word(at, 8))
+        let o: bfazai.sys.Obj = bfazai.sys.Obj { at: b }
+        match kind {
+            // A result and an object, which stays with us.
+            0 | 1 => {
+                let ok: bool = !bfazai.sys.bad(a) && b != 0
+                if ok { let _ = o.call(1, []) }
+                leave_note(words, News { kind, run, a: if ok { b } else { 0 }, b: a & 0xffff_ffff })
+            },
+            2 | 3 => leave_note(words, News { kind, run, a: if bfazai.sys.bad(a) { 0 } else { 1 }, b: 0 }),
+            // By the page or by us: one load of ours, and then nowhere, not even to itself.
+            4 => {
+                if word(words, E_WANTED) == run && text_at(o, 3) == PAGE_URI {
+                    set_word(words, E_WANTED, 0)
+                    set_word(words, E_NAV, number_at(o, 9))
+                } else if bfazai.sys.bad(o.call(8, [1])) { leave_note(words, News { kind: K_FAILED, run, a: 0, b: 0 }) }
+            },
+            5 => if number_at(o, 5) == word(words, E_NAV) { leave_note(words, News { kind: if number_at(o, 3) & 0xffff_ffff != 0 { K_LOADED } else { N_LOAD_FAILED }, run, a: 0, b: 0 }) },
+            // The browser, the page or a frame of it. Its helpers are started again.
+            6 => {
+                let which: u64 = number_at(o, 3) & 0xffff_ffff
+                if which == 0 || which == 1 || which == 3 { leave_note(words, News { kind, run, a: 0, b: 0 }) }
+            },
+            7 => {
+                let waiting: u64 = word(words, E_COUNT)
+                if waiting == NOTES_MOST { leave_note(words, News { kind: N_FLOOD, run, a: 0, b: 0 }) }
+                if waiting < NOTES_MOST && text_at(o, 3).starts_with(PAGE_URI) { leave_note(words, News { kind, run, a: number_at(o, 5), b: 0 }) }
+            },
+            // It waits for an answer until its second object is told that there is one.
+            8 => {
+                let later: bfazai.sys.Obj = o.object(6, [])
+                if later.at != 0 {
+                    let _ = o.call(1, [])
+                    leave_note(words, News { kind, run, a: b, b: later.at })
+                }
+            },
+            // Esc is ours; the other keys are the page's.
+            9 => if number_at(o, 4) & 0xffff_ffff == 27 {
+                let _ = o.call(8, [1])
+                if number_at(o, 3) & 0xffff_ffff == 0 { leave_note(words, News { kind, run, a: 0, b: 0 }) }
+            },
+            11 => if bfazai.sys.bad(o.call(word(at, 9), [word(at, 10)])) { leave_note(words, News { kind: K_FAILED, run, a: 0, b: 0 }) },
+            _ => {},
+        }
+    } }
+    FINE
+}
+
+/// Where `edge_shown` looks for what may be open: it is told of windows only.
+const HELD_NAME: str = "bfazai-held"
+
+/// A window of the browser's own came up, such as the list of a choice. It belongs over the page and under
+/// the capsule. A tooltip could lie over the capsule with the page's words.
+@c_fn("bfazai_edge_shown")
+pub fn edge_shown(_hook: u64, _event: u32, win: u64, what: i32, _child: i32, _thread: u32, _time: u32) { if what == 0 && win != 0 { provide { bfazai.sys.Sys } { bfazai.sys.settle_popup(win) } } }

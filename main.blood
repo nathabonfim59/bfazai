@@ -39,7 +39,7 @@ pub fn main() -> u8 {
         }
         if std.os.windows() && !args.is_empty() && OBJECT_ROOMS.any({ r => r == args[0] }) {
             // Windows' own objects are reached only here, for the same reason.
-            let why: str = provide { std.Unsafe } { provide { bfazai.sys.Com } { try { objects(args)?; "" } catch { Fail { msg } => msg, std.sys.IoError { .. } => "can't write the output" } } }
+            let why: str = provide { std.Unsafe } { provide { bfazai.sys.Com, bfazai.stage.Lib, bfazai.stage.Edge } { try { objects(args)?; "" } catch { Fail { msg } => msg, std.sys.IoError { .. } => "can't write the output" } } }
             if why == "" { return 0 }
             std.sys.Stdio.eprintln("bfazai: $why")
             return 1
@@ -55,11 +55,12 @@ pub fn main() -> u8 {
 }
 
 /// The processes that use Windows' own objects.
-const OBJECT_ROOMS: [str; 3] = ["a11y-helper", "voice-room", "choose-room"]
+const OBJECT_ROOMS: [str; 4] = ["a11y-helper", "voice-room", "choose-room", "web-room"]
 
-fn objects(args: Vec<str>) needs { bfazai.sys.Sys, bfazai.sys.Com, std.Unsafe, std.sys.Host } fails { Fail, std.sys.IoError } {
+fn objects(args: Vec<str>) needs { bfazai.sys.Sys, bfazai.sys.Com, bfazai.stage.Lib, bfazai.stage.Edge, std.Unsafe, std.sys.Host } fails { Fail, std.sys.IoError } {
     match args[0] {
         "a11y-helper" => if args.len() == 2 { std.sys.Stdio.write_out(if bfazai.a11y.works_there() { "ok" } else { "no" })? } else { bfazai.a11y.serve_there()? },
+        "web-room" => bfazai.stage.serve_edge()?,
         "voice-room" => bfazai.speech.voice_room()?,
         "choose-room" => if args.len() == 3 { bfazai.plugin.choose_room(args[1] == "files", args[2])? },
         _ => {},

@@ -1,0 +1,126 @@
+/// What showing a page of WebView2 needs of Windows.
+namespace bfazai.sys
+
+/// Memory that whoever gets it gives back to Windows.
+pub fn shared_memory(n: u64) -> u64 needs { Sys } { if std.os.target() is .Windows { Sys.o_alloc(n) } else { 0 } }
+
+/// A text in such memory.
+pub fn words_for(s: str) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        let b: Vec<u16> = wide(s)
+        let raw: std.bytes.Bytes = std.bytes.Bytes.new()
+        for x in b { raw.push_u16_le(x) }
+        let at: u64 = Sys.o_alloc(raw.len())
+        if at != 0 { let _ = Sys.u_poke(at, raw.view_of(), raw.len()) }
+        return at
+    }
+    0
+}
+
+/// Reads a text in such memory and gives it back: how many units it has, and the text unless it has more
+/// than `most`.
+pub fn take_long(at: u64, most: u64) -> (u64, Option<str>) needs { Sys } {
+    if std.os.target() is .Windows {
+        if at == 0 { return (0, .None) }
+        let n: u64 = Sys.o_words(at)
+        let out: Option<str> = .None
+        if n <= most {
+            let b: Vec<u16> = std.Vec.filled(n + 1, 0u16)
+            if n > 0 { let _ = Sys.u_peek(mut b.items.slice_mut(0, n), at, n * 2) }
+            out = .Some(narrow(b))
+        }
+        Sys.o_free(at)
+        return (n, out)
+    }
+    (0, .None)
+}
+
+/// A stream object with a copy of these bytes; 0 when there is no room.
+pub fn stream_of(b: [u8]) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        let at: u64 = Sys.o_alloc(b.len + 1)
+        if at == 0 { return 0 }
+        let _ = Sys.u_poke(at, b, b.len)
+        let s: u64 = Sys.o_stream(at, b.len.to_u32())
+        Sys.o_free(at)
+        return s
+    }
+    0
+}
+
+/// A function of a library, by the library's full path; 0 when it can't be had.
+pub fn library_function(path: str, name: std.ffi.CStr) -> u64 needs { Sys } {
+    if std.os.target() is .Windows {
+        // What it needs is looked for beside it first.
+        let lib: u64 = Sys.w_library(wide(path.replace("/", "\\")), 0, 8)
+        return if lib == 0 { 0 } else { Sys.w_function(lib, name) }
+    }
+    0
+}
+
+/// Whether a window is one of its own and not inside of another.
+fn is_root(win: u64) -> bool needs { Sys } { if std.os.target() is .Windows { Sys.u_root_of(win, 2) == win } else { false } }
+
+/// Puts a window that a page opened between the page and the capsule, or takes a tooltip away.
+pub fn settle_popup(win: u64) needs { Sys } { if std.os.target() is .Windows {
+    if !is_root(win) { return }
+    let kind: Vec<u16> = std.Vec.filled(64, 0u16)
+    let _ = Sys.u_kind_of(win, mut kind.items.slice_mut(0, 64), 64)
+    if narrow(kind) == "tooltips_class32" {
+        let _ = Sys.u_show_soon(win, 0)
+        return
+    }
+    let _ = Sys.u_set_pos(win, 0xffff_ffff_ffff_ffff, 0, 0, 0, 0, 0x4013)
+    lift_glass()
+} }
+
+/// Has `f` called for each window that a process shows from now on. Answers what ends it.
+pub fn watch_shown(pid: u32, f: u64) -> u64 needs { Sys } { if std.os.target() is .Windows { Sys.u_watch_shown(0x8002, 0x8002, 0, f, pid, 0, 0) } else { 0 } }
+
+pub fn unwatch_shown(hook: u64) needs { Sys } { if std.os.target() is .Windows { if hook != 0 { let _ = Sys.u_unwatch(hook) } } }
+
+/// Takes away what a process has open beside our window. Answers whether nothing is left.
+pub fn hide_popups(pid: u32) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        for turn in 0..60 {
+            let left: bool = false
+            let win: u64 = 0
+            for _ in 0..16384 {
+                win = Sys.u_find_window(0, win, 0, 0)
+                if win == 0 { break }
+                let of: Vec<u32> = [0]
+                let _ = Sys.u_owner_of(win, mut of.items.slice_mut(0, 1))
+                if of[0] != pid || Sys.u_is_visible(win) == 0 { continue }
+                left = true
+                if turn == 0 { let _ = Sys.u_show_soon(win, 0) }
+            }
+            if !left { return true }
+            Sys.w_sleep(5)
+        }
+        return false
+    }
+    true
+}
+
+/// Waits for a process to end, and ends it when it takes longer.
+pub fn see_off(pid: u32, ms: u32) needs { Sys } { if std.os.target() is .Windows {
+    let h: u64 = Sys.w_open_process(0x10_0001, 0, pid)
+    if h == 0 { return }
+    if Sys.w_wait_for(h, ms) != 0 {
+        let _ = Sys.w_end_process(h, 1)
+        let _ = Sys.w_wait_for(h, 1000)
+    }
+    let _ = Sys.w_close_handle(h)
+} }
+
+/// Whether a process with this number runs.
+pub fn runs(pid: u32) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let h: u64 = Sys.w_open_process(0x10_0000, 0, pid)
+        if h == 0 { return false }
+        let on: bool = Sys.w_wait_for(h, 0) != 0
+        let _ = Sys.w_close_handle(h)
+        return on
+    }
+    false
+}

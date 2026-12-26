@@ -252,6 +252,17 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_shell() -> u64 = "GetShellWindow";
     @target(os: "windows") fn u_relative(win: u64, what: u32) -> u64 = "GetWindow";
     @target(os: "windows") fn u_get_long(win: u64, at: i32) -> u64 = "GetWindowLongPtrW";
+    @target(os: "windows") fn o_alloc(n: u64) -> u64 = "CoTaskMemAlloc";
+    @target(os: "windows") fn o_stream(at: u64, n: u32) -> u64 = "SHCreateMemStream";
+    @target(os: "windows") fn o_words(at: u64) -> u64 = "wcslen";
+    @target(os: "windows") fn w_library(@ptr path: [u16], none: u64, how: u32) -> u64 = "LoadLibraryExW";
+    @target(os: "windows") fn w_function(lib: u64, name: std.ffi.CStr) -> u64 = "GetProcAddress";
+    @target(os: "windows") fn u_watch_shown(first: u32, last: u32, lib: u64, f: u64, pid: u32, thread: u32, how: u32) -> u64 = "SetWinEventHook";
+    @target(os: "windows") fn u_unwatch(hook: u64) -> i32 = "UnhookWinEvent";
+    @target(os: "windows") fn u_root_of(win: u64, what: u32) -> u64 = "GetAncestor";
+    @target(os: "windows") fn u_opacity(win: u64, key: u32, alpha: u8, how: u32) -> i32 = "SetLayeredWindowAttributes";
+    @target(os: "windows") fn u_round_region(x: i32, y: i32, r: i32, b: i32, w: i32, h: i32) -> u64 = "CreateRoundRectRgn";
+    @target(os: "windows") fn u_set_region(win: u64, area: u64, paint: i32) -> i32 = "SetWindowRgn";
     @target(os: "windows") fn u_keep_out(win: u64, how: u32) -> i32 = "SetWindowDisplayAffinity";
     @target(os: "windows") fn u_kept_out(win: u64, @ptr mut how: [u32]) -> i32 = "GetWindowDisplayAffinity";
     @target(os: "windows") fn u_iconic(win: u64) -> i32 = "IsIconic";
@@ -336,6 +347,7 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_peek64(@ptr mut dst: [u64], src: u64, n: u64) -> u64 = "memcpy";
     @target(os: "windows") fn a_open(root: u64, @ptr key: [u16], none: u32, how: u32, @ptr mut out: [u64]) -> i32 = "RegOpenKeyExW";
     @target(os: "windows") fn a_name(key: u64, at: u32, @ptr mut name: [u16], @ptr mut n: [u32], none: u64, class: u64, class_n: u64, time: u64) -> i32 = "RegEnumKeyExW";
+    @target(os: "windows") fn a_value(key: u64, at: u32, @ptr mut name: [u16], @ptr mut n: [u32], none: u64, class: u64, class_n: u64, time: u64) -> i32 = "RegEnumValueW";
     @target(os: "windows") fn a_close(key: u64) -> i32 = "RegCloseKey";
     @target(os: "windows") fn a_token(process: u64, how: u32, @ptr mut out: [u64]) -> i32 = "OpenProcessToken";
     @target(os: "windows") fn a_token_info(token: u64, what: u32, @ptr mut out: [u8], n: u32, @ptr mut used: [u32]) -> i32 = "GetTokenInformation";

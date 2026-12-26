@@ -68,3 +68,30 @@ test "a page that sends too much loses messages, and one that doesn't stop is en
     p.gone()
     assert p.state == .Flooded && !p.takes(now + 9_000_000_000, 1)
 }
+
+test "a browser's check comes first, and its answer has to be whole" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    p.prove(0)
+    assert p.post("1").is_empty()
+    // The check's own page loaded.
+    assert p.finished().is_empty() && !p.ping(9 * PING_EVERY)
+    p.proving = 0
+    p.loaded = false
+    assert p.finished() == ["1"]
+    let none: Vec<str> = []
+    assert open_doors(std.json.Value.parse("{\"open\":[],\"done\":true}")?) == none
+    assert open_doors(std.json.Value.parse("{\"open\":[\"windows\"],\"done\":true}")?) == ["windows"]
+    assert open_doors(std.json.Value.parse("{\"open\":[]}")?).len() == 1 && open_doors(std.json.Value.parse("7")?).len() == 1
+}
+
+test "a quiet page is asked now and then whether it answers" {
+    let p: Page = Page {}
+    p.load("<p>", "")
+    let _ = p.finished()
+    assert p.ping(PING_EVERY) && !p.ping(2 * PING_EVERY)
+    assert p.watch(2 * PING_EVERY) == PING_EVERY + ANSWER_TIME
+    let _ = p.called()
+    assert p.ping(2 * PING_EVERY)
+    assert p.watch(2 * PING_EVERY + ANSWER_TIME) == 0 && p.state == .Hung
+}

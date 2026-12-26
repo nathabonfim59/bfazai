@@ -125,11 +125,11 @@ pub fn Stages.set_away(mut s: Stages, away: bool) needs { bfazai.sys.Sys } {
     for x in mut s.all { x.tell("{\"op\":\"away\",\"on\":$away}") }
 }
 
-/// Takes all of them off the screen and waits until they are.
-pub fn Stages.hide(mut s: Stages) needs { bfazai.sys.Sys, std.sys.Clock } {
-    if s.hidden { return }
+/// Takes all of them, or only the pages, off the screen and waits until they are.
+pub fn Stages.hide(mut s: Stages, pages: bool) needs { bfazai.sys.Sys, std.sys.Clock } {
+    if s.hidden || pages && !s.all.any({ x => x.page }) { return }
     s.hidden = true
-    s.order("{\"op\":\"hide\"}")
+    s.order("{\"op\":\"hide\"}", pages)
 }
 
 pub fn Stages.back(mut s: Stages) needs { bfazai.sys.Sys } {
@@ -142,9 +142,10 @@ pub fn Stages.back(mut s: Stages) needs { bfazai.sys.Sys } {
 pub fn Stages.pass_through(mut s: Stages, on: bool) needs { bfazai.sys.Sys, std.sys.Clock } { s.order("{\"op\":\"through\",\"on\":$on}") }
 
 /// Tells all of them something and waits until each did it.
-fn Stages.order(mut s: Stages, line: str) needs { bfazai.sys.Sys, std.sys.Clock } {
+fn Stages.order(mut s: Stages, line: str, pages: bool = false) needs { bfazai.sys.Sys, std.sys.Clock } {
     if s.all.is_empty() { return }
     for x in mut s.all {
+        if pages && !x.page { continue }
         x.waits = true
         x.tell(line)
     }

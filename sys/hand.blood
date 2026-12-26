@@ -54,6 +54,21 @@ pub fn registry_put(key: str, name: str, text: str) -> bool needs { Sys } {
     false
 }
 
+/// Whether a key has any values, its own name's included.
+pub fn registry_values(user: bool, key: str) -> bool needs { Sys } {
+    if std.os.target() is .Windows {
+        let at: Vec<u64> = [0]
+        if Sys.a_open(if user { USER } else { USER + 1 }, wide(key), 0, 0x20019, mut at.items.slice_mut(0, 1)) != 0 { return false }
+        let name: Vec<u16> = std.Vec.filled(256, 0u16)
+        let n: Vec<u32> = [256]
+        let last: i32 = Sys.a_value(at[0], 0, mut name.items.slice_mut(0, 256), mut n.items.slice_mut(0, 1), 0, 0, 0, 0)
+        let _ = Sys.a_close(at[0])
+        // ERROR_NO_MORE_ITEMS
+        return last != 259
+    }
+    false
+}
+
 /// The keys within a key, or none when there is no such key.
 pub fn registry_keys(user: bool, key: str, most: u64) -> Option<Vec<str>> needs { Sys } {
     if std.os.target() is .Windows {

@@ -57,6 +57,142 @@ const PAGE_SCRIPT: str = r#"(() => {
   else Object.defineProperty(window, "__fazaiReceive", { value: receive });
 })();"#
 
+/// For an engine that can neither turn features off nor take a style sheet: it does both, in every frame.
+const DOORS: str = r#"(() => {
+  // What the content policy has no word for and WebKitGTK has turned off in its settings. Taken
+  // out of every window and frame before any script of the page runs.
+  const off = (from, names) => {
+    for (const name of names) {
+      try { delete from[name]; } catch (e) {}
+      if (name in from) {
+        try { Object.defineProperty(from, name, { value: undefined, configurable: false }); } catch (e) {}
+      }
+    }
+  };
+  off(window, ["RTCPeerConnection", "webkitRTCPeerConnection", "RTCDataChannel", "RTCIceTransport", "WebTransport", "WebSocketStream",
+    "SharedWorker", "PushManager", "Notification", "PresentationRequest", "PaymentRequest", "IdleDetector", "EyeDropper", "BackgroundFetchManager",
+    "showOpenFilePicker", "showSaveFilePicker", "showDirectoryPicker", "queryLocalFonts", "getScreenDetails", "documentPictureInPicture"]);
+  if (window.Navigator) {
+    off(Navigator.prototype, ["clipboard", "serviceWorker", "mediaDevices", "getUserMedia", "webkitGetUserMedia", "geolocation", "share", "canShare",
+      "bluetooth", "usb", "hid", "serial", "credentials", "contacts", "wakeLock", "locks", "keyboard", "requestMIDIAccess", "xr", "sendBeacon",
+      "registerProtocolHandler", "unregisterProtocolHandler", "getInstalledRelatedApps", "requestMediaKeySystemAccess", "storage", "windowControlsOverlay"]);
+  }
+  if (window.Element) off(Element.prototype, ["requestFullscreen", "webkitRequestFullscreen", "webkitRequestFullScreen", "requestPointerLock"]);
+  if (window.HTMLVideoElement) off(HTMLVideoElement.prototype, ["requestPictureInPicture", "webkitSetPresentationMode"]);
+  // For editing only, never the clipboard. Nothing here may use what the page can replace, and the
+  // name is read once. A frame that never loaded has its own: there the engine's host has to refuse.
+  const run = Document.prototype.execCommand;
+  const { apply } = Reflect;
+  const edits = Object.create(null);
+  for (const name of ["backColor", "bold", "createLink", "defaultParagraphSeparator", "delete", "fontName", "fontSize", "foreColor",
+    "formatBlock", "forwardDelete", "hiliteColor", "indent", "insertHTML", "insertHorizontalRule", "insertImage", "insertLineBreak",
+    "insertOrderedList", "insertParagraph", "insertText", "insertUnorderedList", "italic", "justifyCenter", "justifyFull", "justifyLeft",
+    "justifyRight", "outdent", "redo", "removeFormat", "selectAll", "strikeThrough", "styleWithCSS", "subscript", "superscript",
+    "underline", "undo", "unlink"]) edits[name] = true;
+  Document.prototype.execCommand = function (name, ui, value) {
+    const command = `${name}`;
+    return edits[command] === true ? apply(run, this, [command, !!ui, value]) : false;
+  };
+  addEventListener("contextmenu", (e) => e.preventDefault(), true);
+  // First in line at the window, so no key reaches a page that may have none.
+  if (!KEYS) for (const t of ["keydown", "keypress", "keyup", "beforeinput"]) {
+    addEventListener(t, (e) => { e.preventDefault(); e.stopImmediatePropagation(); }, true);
+  }
+  try {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(":where(:root) { color-scheme: " + SCHEME + "; }"); // weaker than anything the page says
+    document.adoptedStyleSheets = [sheet];
+  } catch (e) {}
+})();"#
+
+/// WebView2 comes with the system and changes with it, and what closes some of its doors is no promise of its
+/// makers. So each browser first gets this page, which tries them. Only when it finds them closed does the
+/// plugin's page follow.
+const PROOF: str = r#"<!doctype html><meta charset="utf-8"><title>Check</title><style>html { visibility: hidden; overflow: hidden; }</style><body><script>
+// Looks for ways out of the page. Every address ends in .invalid, which exists nowhere.
+(async () => {
+  const open = [];
+  const seen = new Set();
+  document.addEventListener("securitypolicyviolation", (e) => seen.add(e.effectiveDirective));
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const out = "https://door.invalid/";
+
+  // The policy has to be in force: each of these must be reported as blocked by it.
+  fetch(out).catch(() => {});
+  new Image().src = out;
+  const frame = document.createElement("iframe");
+  frame.src = out;
+  document.body.append(frame);
+  const s = document.createElement("script");
+  s.src = out;
+  document.body.append(s);
+  const l = document.createElement("link");
+  l.rel = "stylesheet";
+  l.href = out;
+  document.head.append(l);
+  try { new WebSocket("wss://door.invalid/"); } catch (e) {}
+  for (let i = 0; i < 60 && seen.size < 5; i++) await wait(50);
+  for (const [want, name] of [["connect-src", "connections"], ["img-src", "pictures"], ["frame-src", "frames"],
+    ["script-src", "scripts"], ["style-src", "styles"]]) {
+    if (![...seen].some((d) => d.startsWith(want))) open.push(name);
+  }
+
+  // The policy knows nothing of these. A frame has a window of its own, which must lack them too.
+  const inner = document.createElement("iframe");
+  document.body.append(inner);
+  const windows = [["", window]];
+  try { if (inner.contentWindow) windows.push([" in a frame", inner.contentWindow]); } catch (e) {}
+  for (const [where, w] of windows) {
+    for (const name of ["RTCPeerConnection", "webkitRTCPeerConnection", "WebTransport"]) {
+      try { if (w[name]) open.push(name + where); } catch (e) {}
+    }
+  }
+
+  // WebView2 writes to the clipboard in a process of its own, where bfazai can't refuse it. What
+  // keeps a page from it is that the script that closes the doors runs in every frame before the
+  // page can reach it. WebKit doesn't do that, and is refused in bfazai's own process instead.
+  if (window.chrome && chrome.webview) {
+    const kinds = { "": {}, " in an empty frame": { src: "about:blank" }, " in a frame with a text": { srcdoc: "<p>" }, " in a frame with a script": { src: "javascript:'<p>'" } };
+    for (const [where, set] of [[null, null], ...Object.entries(kinds)]) {
+      let w = window;
+      if (set) {
+        const f = document.createElement("iframe");
+        Object.assign(f, set);
+        document.body.append(f);
+        w = f.contentWindow;
+      }
+      try {
+        const own = !Function.prototype.toString.call(w.Document.prototype.execCommand).includes("[native code]");
+        if (!own || w.navigator.clipboard) open.push("the clipboard" + (where === "" ? " in a new frame" : where || ""));
+      } catch (e) {} // out of the page's reach as well
+    }
+  }
+
+  // No other window, and no other address.
+  try { if (window.open("about:blank")) open.push("windows"); } catch (e) {}
+  try { location.href = out; } catch (e) {}
+  await wait(150);
+  if (location.href !== "bfazai-view://page/") open.push("addresses");
+  fazai.send({ open, done: true });
+})();
+</script>"#
+/// How long that may take, the browser's start included.
+const PROOF_TIME: u64 = 30_000 * bfazai.MS
+/// How often a page is asked whether it still answers, where the engine doesn't say.
+const PING_EVERY: u64 = 1_000 * bfazai.MS
+
+/// The doors that the check's answer names, or that it is no such answer.
+fn open_doors(answer: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if answer.get_view("open") is .Some(v) { for i in 0..v.len() { if v.at_view(i) is .Some(x) { out.push(x.as_str() ?? x.encode()) } } }
+    if answer.get_view("done") is .Some(.Bool(true)) { return out }
+    out.push("an answer that isn't the check's")
+    out
+}
+
+/// All that runs before a page there.
+fn whole_script(keys: bool, light: bool) -> str { "if (window === window.top) {\n$PAGE_SCRIPT\n}\n${DOORS.replace("KEYS", if keys { "true" } else { "false" }).replace("SCHEME", if light { "\"light\"" } else { "\"dark\"" })}" }
+
 /// Makes a page that styles nothing readable on the view's ground.
 fn page_sheet(light: bool) -> str { if light { ":root { color-scheme: light; }" } else { ":root { color-scheme: dark; }" } }
 
@@ -95,6 +231,22 @@ struct Page {
     asked: u64 = 0
     state: PageState = .Working
     limit: Limiter = Limiter {}
+    /// Since when the check of the browser runs, 0 when it doesn't.
+    proving: u64 = 0
+    /// When it last answered.
+    heard: u64 = 0
+}
+
+/// The check comes before the page.
+fn Page.prove(mut p: Page, now: u64) { p.proving = std.num.max(now, 1) }
+
+/// Whether to ask a page now if it still answers. That counts as a message.
+fn Page.ping(mut p: Page, now: u64) -> bool {
+    if !p.loaded || p.proving != 0 || p.waiting != 0 || p.state != .Working || now < p.heard + PING_EVERY { return false }
+    p.waiting = 1
+    p.asked = now
+    p.heard = now
+    true
 }
 
 /// Starts it anew with this text and folder.
@@ -118,7 +270,7 @@ fn Page.post(mut p: Page, data: str) -> Vec<str> {
 
 fn Page.ready(mut p: Page) -> Vec<str> {
     let out: Vec<str> = []
-    while p.loaded && p.waiting < POSTS && !p.posts.is_empty() {
+    while p.loaded && p.proving == 0 && p.waiting < POSTS && !p.posts.is_empty() {
         out.push(p.posts.remove(0) ?? break)
         p.waiting += 1
     }

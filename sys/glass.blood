@@ -118,8 +118,8 @@ pub fn out_of_captures() -> bool needs { Sys } {
 }
 
 /// A window that isn't shown yet: with a frame, or one that lies over everything, takes no keyboard and
-/// is on no taskbar. 0 when this session has no desktop.
-pub fn new_window(framed: bool, title: str, at: Box) -> u64 needs { Sys } {
+/// is on no taskbar. With `host` another program's window can be put inside. 0 when this session has no desktop.
+pub fn new_window(framed: bool, title: str, at: Box, host: bool = false) -> u64 needs { Sys } {
     if std.os.target() is .Windows {
         let me: u64 = Sys.u_module(0)
         let name: Vec<u16> = wide(if framed { "bfazai.window" } else { "bfazai.glass" })
@@ -129,7 +129,8 @@ pub fn new_window(framed: bool, title: str, at: Box) -> u64 needs { Sys } {
         let c: Vec<u64> = [80 | (3u64 << 32), Sys.window_cb().raw(), 24u64 << 32, me, Sys.u_icon(me, 1), Sys.u_cursor(0, 32512), 0, 0, where, 0]
         // The second time it is there already.
         let _ = Sys.u_class(c)
-        let win: u64 = Sys.u_create(if framed { 0 } else { 0x0808_0088u32 }, name, wide(title), if framed { FRAMED } else { 0x8000_0000u32 }, at.x, at.y, at.w, at.h, 0, 0, me, 0)
+        let win: u64 = Sys.u_create(if framed { 0 } else { 0x0808_0088u32 }, name, wide(title), (if framed { FRAMED } else { 0x8000_0000u32 }) | 0x0200_0000, at.x, at.y, at.w, at.h, 0, 0, me, 0)
+        if host && !framed { let _ = Sys.u_opacity(win, 0, 255, 2) }
         // Left out of pictures of the screen. Only tests ask to be in them.
         let b: Vec<u16> = [0, 0, 0, 0]
         if win != 0 && Sys.w_get_env(wide("BFAZAI_SEEN_IN_CAPTURES"), mut b.items.slice_mut(0, 4), 4) == 0 { let _ = Sys.u_keep_out(win, OUT_OF_CAPTURES) }
@@ -279,6 +280,20 @@ pub fn show_glass(win: u64, s: Sheet, w: i32, h: i32, x: i32, y: i32) needs { Sy
     // On top again, without taking the keyboard.
     let _ = Sys.u_set_pos(win, 0xffff_ffff_ffff_ffff, 0, 0, 0, 0, 0x53)
 } }
+
+/// The same for a window that hosts another one: it isn't see-through, but its corners can be cut.
+pub fn show_host(win: u64, s: Sheet, at: Box, round: i32) needs { Sys } { if std.os.target() is .Windows {
+    if client_size(win) != (at.w, at.h) && round > 0 { let _ = Sys.u_set_region(win, Sys.u_round_region(0, 0, at.w + 1, at.h + 1, round * 2, round * 2), 0) }
+    show_sheet(win, s)
+    let _ = Sys.u_set_pos(win, 0xffff_ffff_ffff_ffff, at.x, at.y, at.w, at.h, 0x50)
+    show_sheet(win, s)
+} }
+
+/// Takes a window off the screen with all in it, or puts it back, without the keyboard.
+pub fn cloak_window(win: u64, on: bool) needs { Sys } { if std.os.target() is .Windows { if win != 0 {
+    let _ = Sys.u_show(win, if on { 0 } else { 8 })
+    let _ = Sys.u_dwm_flush()
+} } }
 
 /// Waits until what was changed is on the screen.
 pub fn settle_screen() needs { Sys } { if std.os.target() is .Windows { let _ = Sys.u_dwm_flush() } }
