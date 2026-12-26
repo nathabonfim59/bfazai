@@ -366,6 +366,10 @@ pub struct Conn {
     inbuf: std.bytes.Bytes
     out: std.bytes.Bytes
     waiting: Vec<Msg> = []
+    /// The bus hasn't let us in yet; what was sent waits there.
+    greeting: bool = false
+    /// The hello of `start`, whose answer is our name.
+    pub greeted: u32 = 0
 }
 
 fn unescape(s: str) -> str {
@@ -421,6 +425,26 @@ pub fn dial(addrs: str) -> Conn needs { bfazai.sys.Sys, std.sys.Clock } fails { 
     c
 }
 
+/// Connects without waiting for anything: the login and the hello are on their way, and calls can
+/// follow at once. A bus that refuses is found dead later.
+pub fn start(addrs: str) -> Conn needs { bfazai.sys.Sys } fails { bfazai.Fail } {
+    let path: str = socket_path(addrs)
+    if path == "" { fail bfazai.Fail { msg: "bus: unsupported bus address ${bfazai.quote(addrs)}" } }
+    let c: Conn = over(bfazai.sys.unix_connect(path) catch { e => fail bfazai.Fail { msg: "bus: ${e.text()}" } })
+    c.out.push_byte(0)
+    c.out.push_str("AUTH EXTERNAL ${hex_uid()}\r\nBEGIN\r\n")
+    c.greeting = true
+    c.greeted = c.send(Msg { dest: "org.freedesktop.DBus", path: "/org/freedesktop/DBus", iface: "org.freedesktop.DBus", member: "Hello" })?
+    c
+}
+
+fn hex_uid() -> str needs { bfazai.sys.Sys } {
+    let id: str = "${bfazai.sys.my_uid()}"
+    let hex: str = ""
+    for i in 0..id.len() { hex.push("3${id[i..i + 1]}") }
+    hex
+}
+
 /// Connects to the user's session bus.
 pub fn session() -> Conn needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fails { bfazai.Fail } {
     let addr: str = std.sys.Env.var("DBUS_SESSION_BUS_ADDRESS") ?? ""
@@ -429,11 +453,8 @@ pub fn session() -> Conn needs { bfazai.sys.Sys, std.sys.Clock, std.sys.Env } fa
 }
 
 fn hello(mut c: Conn) needs { bfazai.sys.Sys, std.sys.Clock } fails { bfazai.Fail } {
-    let id: str = "${bfazai.sys.my_uid()}"
-    let hex: str = ""
-    for i in 0..id.len() { hex.push("3${id[i..i + 1]}") }
     c.out.push_byte(0)
-    c.out.push_str("AUTH EXTERNAL $hex\r\n")
+    c.out.push_str("AUTH EXTERNAL ${hex_uid()}\r\n")
     let until: u64 = std.sys.Clock.now() + 5000 * bfazai.MS
     let line: str = ""
     while line == "" {
@@ -508,6 +529,20 @@ pub fn Conn.next(mut c: Conn) -> Option<Msg> {
 
 fn Conn.take(mut c: Conn) -> Option<Msg> {
     if c.dead != "" { return .None }
+    if c.greeting {
+        let end: u64 = 0
+        while end < c.inbuf.len() && c.inbuf.byte(end) != '\n' { end += 1 }
+        if end == c.inbuf.len() {
+            if end > 4096 { c.dead = "bus: refused the login" }
+            return .None
+        }
+        if !std.text.from_utf8_lossy(c.inbuf.view_range(0, end)).starts_with("OK ") {
+            c.dead = "bus: refused the login"
+            return .None
+        }
+        c.inbuf.consume(end + 1)
+        c.greeting = false
+    }
     try {
         let n: u64 = frame(c.inbuf)?
         if n == 0 || c.inbuf.len() < n { return .None }

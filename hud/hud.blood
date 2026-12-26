@@ -82,6 +82,7 @@ pub struct Hud {
     enter_at: u64 = 0
     /// When a key last went to a question that means nothing to it: somebody is typing.
     stray_at: u64 = 0
+    reader: bfazai.atspi.Reader
     /// Words to put on the clipboard.
     copied: Option<str> = .None
     /// The button is down on the reply's words; when it last went down there, and where.
@@ -123,7 +124,7 @@ pub struct Hud {
     now: u64 = 0
 }
 
-pub fn none() -> Hud { Hud { conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new(), keys: bfazai.typing.keyboard(false) } }
+pub fn none() -> Hud { Hud { reader: bfazai.atspi.none(), conn: bfazai.wl.over(-1), view: bfazai.view.view(), letters: bfazai.paint.letters(.None), buffers: Set.new(), keys: bfazai.typing.keyboard(false) } }
 
 /// Connects to the compositor. Without layer-shell or a font there is no capsule, and stderr says so.
 pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
@@ -138,6 +139,7 @@ pub fn open(bottom: bool) -> Hud needs { bfazai.sys.Sys, std.sys.Host } {
         return h
     }
     h.on = true
+    h.reader = bfazai.atspi.open()
     h
 }
 
@@ -368,6 +370,16 @@ fn Hud.enter(mut h: Hud) {
         h.hand_at = 0
         h.enter_at = 0
     } else if h.now >= h.enter_at + HAND { h.enter_at = 0 }
+}
+
+/// Tells screen readers what the capsule shows and says.
+fn Hud.speak(mut h: Hud, now: u64) needs { bfazai.sys.Sys } {
+    h.reader.pump()
+    let says: Vec<bfazai.spoken.Say> = h.view.take_says()
+    if !h.reader.on() { return }
+    let there: bool = !h.hidden && !h.capsule.is_empty() && h.view.visible()
+    h.reader.tell(if there { .Some(h.view.spoken(h.buttons, h.box, h.keyed, now)) } else { .None })
+    for s in says { h.reader.say(s) }
 }
 
 /// Whether Esc reaches a question that takes it for a no.
@@ -752,6 +764,7 @@ fn Hud.wait_done(mut h: Hud) needs { bfazai.sys.Sys, std.sys.Clock } { h.round()
 fn Hud.lost(mut h: Hud, why: str) needs { bfazai.sys.Sys } {
     if h.conn.dead == "" { h.conn.dead = why.clone() }
     h.on = false
+    h.reader.close()
     h.shelf.close()
     h.conn.close()
 }
@@ -823,7 +836,9 @@ pub fn Hud.reveal(mut h: Hud, now: u64) {
 // ---- the loop's view ----
 
 pub fn Hud.watch(h: Hud, mut fds: Vec<bfazai.sys.PollFd>) {
-    if h.on { fds.push(bfazai.sys.PollFd { fd: h.conn.fd, events: bfazai.sys.POLLIN, revents: 0 }) }
+    if !h.on { return }
+    fds.push(bfazai.sys.PollFd { fd: h.conn.fd, events: bfazai.sys.POLLIN, revents: 0 })
+    h.reader.watch(mut fds)
 }
 
 pub fn Hud.due(h: Hud) -> u64 {
@@ -849,6 +864,7 @@ pub fn Hud.pump(mut h: Hud, now: u64) -> Vec<Act> needs { bfazai.sys.Sys, std.sy
     h.queued = false
     let why: str = try { h.refresh(now)?; "" } catch { bfazai.Fail { msg } => msg }
     if why != "" { h.lost(why) }
+    h.speak(now)
     for a in h.clicks { out.push(a) }
     h.clicks.clear()
     out
@@ -1009,6 +1025,7 @@ fn draw_note(n: Annotation, at: bfazai.Rect, mut c: bfazai.paint.Canvas, mut t: 
 pub fn Hud.close(mut h: Hud) needs { bfazai.sys.Sys } {
     if !h.on { return }
     h.on = false
+    h.reader.close()
     h.shelf.close()
     h.conn.close()
 }

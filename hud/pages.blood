@@ -129,6 +129,7 @@ pub struct Pages {
     body_view: bfazai.Rect = bfazai.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
     hits: Vec<(bfazai.Rect, Do)> = []
     stops: Vec<Stop> = []
+    heard: Vec<Heard> = []
 }
 
 pub const TABS: [str; 3] = ["Conversations", "Settings", "Setup"]

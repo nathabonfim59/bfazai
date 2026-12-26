@@ -159,3 +159,23 @@ test "the shortcuts to copy are the packaged ones" {
         assert p.act(.Binds) is .Copy(s) && s.contains("bindsym $$mod+Mod1+space exec bfazai ctl talk")
     }
 }
+
+test "a screen reader is told of the page, of what is chosen and where the keyboard is" {
+    let p: Pages = Pages { olds: [talk("a", 10, 2)] }
+    drawn(mut p)
+    let s: bfazai.spoken.Scene = p.spoken(true)
+    assert s.front && s.all.any({ t => t.kind == .Tab && t.name == "Conversations" && t.on })
+    assert s.all.any({ t => t.kind == .Item && t.name == "a" && t.on }) && s.all.any({ t => t.kind == .Text && t.name == "a says 1" })
+    assert s.all.any({ t => t.name == "Delete this conversation" })
+    let _ = p.act(.Tab(1))
+    drawn(mut p)
+    let s: bfazai.spoken.Scene = p.spoken(true)
+    assert s.all.any({ t => t.kind == .Radio && t.name.starts_with("Ask before: ") && t.on })
+    assert s.all.any({ t => t.kind == .Heading && t.name == "Safety" }) && !s.all.any({ t => t.name == "" })
+    let _ = p.key(.Tab)
+    drawn(mut p)
+    assert p.spoken(true).all.filter({ t => t.focus }).len() == 1
+    // Every number is there once.
+    let ids: Set<u64> = Set.new()
+    for t in s.all { assert ids.insert(t.id) }
+}

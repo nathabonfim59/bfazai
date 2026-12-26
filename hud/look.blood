@@ -11,7 +11,11 @@ struct Brush {
     panel: bfazai.Rect
     /// Where drawing shows right now; clicks land nowhere else.
     view: bfazai.Rect
+    /// What a screen reader is told of what was written.
+    heard: Vec<Heard> = []
 }
+
+fn Brush.tell(mut b: Brush, kind: bfazai.spoken.Kind, text: str, more: str, at: bfazai.Rect) { b.heard.push(Heard { kind, text: text.clone(), more: more.clone(), at }) }
 
 fn box(x: f64, y: f64, w: f64, h: f64) -> bfazai.Rect { bfazai.Rect { x, y, w, h } }
 
@@ -132,6 +136,7 @@ pub fn Pages.paint(mut p: Pages, mut c: bfazai.paint.Canvas, w: f64, h: f64, mut
     }
     b.everywhere()
     if p.menu is .Some(m) { p.open_menu(mut b, mut t, m) }
+    p.heard = b.heard.clone()
     c = b.c
 }
 
@@ -161,6 +166,7 @@ fn Pages.sidebar(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, side: f64
 fn Brush.header(mut b: Brush, mut t: bfazai.paint.Type, title: str, x: f64) -> bfazai.Rect {
     let h: f64 = bfazai.theme.HEADER
     b.write(mut t, title, x, b.panel.y + h / 2.0, bfazai.theme.DISPLAY, b.k.text)
+    b.tell(.Heading, title, "", box(x, b.panel.y, 200.0, h))
     b.rule(b.panel.x + 1.0, b.panel.y + h, b.panel.w - 2.0, b.k.panel_line)
     box(b.panel.x + 1.0, b.panel.y + h + 1.0, b.panel.w - 2.0, b.panel.h - h - 2.0)
 }
@@ -175,6 +181,7 @@ fn Brush.more(mut b: Brush, view: bfazai.Rect, at: f64, end: f64) {
 
 /// A page with nothing on it yet: an icon, a heading and a line in its middle.
 fn Brush.nothing(mut b: Brush, mut t: bfazai.paint.Type, view: bfazai.Rect, icon: str, title: str, line: str) {
+    b.tell(.Text, "$title. $line", "", view)
     let x: f64 = view.x + view.w / 2.0
     let text: Vec<str> = t.wrap(line, bfazai.theme.ROW, (view.w - 48.0).min(300.0))
     let y: f64 = view.y + ((view.h - 96.0 - text.len().to_f64() * bfazai.theme.ROW.line) / 2.0).max(16.0)
@@ -267,7 +274,9 @@ fn Pages.list(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, view: bfazai
 }
 
 /// What went wrong, where there is no other place for it.
-fn Pages.note_line(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, x: f64, y: f64, w: f64) { if p.note != "" { b.write(mut t, t.fit(p.note, bfazai.theme.SMALL, w), x, y, bfazai.theme.SMALL, if p.bad { b.k.bad } else { b.k.muted }) } }
+fn Pages.note_line(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, x: f64, y: f64, w: f64) {
+    if p.note != "" { b.tell(.Text, p.note, "", box(x, y - 9.0, w, 18.0)) }
+    if p.note != "" { b.write(mut t, t.fit(p.note, bfazai.theme.SMALL, w), x, y, bfazai.theme.SMALL, if p.bad { b.k.bad } else { b.k.muted }) } }
 
 fn Pages.conversation(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, view: bfazai.Rect, pad: f64, now: i64) {
     let o: bfazai.config.Old = p.olds[p.picked].clone()
@@ -278,6 +287,7 @@ fn Pages.conversation(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, view
     let meta: str = "${ago(now - o.updated)} · ${steps(o)}"
     let mine: bool = o.id == p.current
     let top: f64 = view.y + 12.0
+    b.tell(.Heading, if p.sure { "Delete this conversation? $title" } else { title.clone() }, meta, box(x, top, w, 24.0))
     let head: f64 = 60.0
     let body: bfazai.Rect = box(view.x, view.y + head, view.w, view.h - head)
     p.body_view = body
@@ -412,6 +422,8 @@ fn key_width(t: bfazai.paint.Type, k: str) -> f64 { (t.width(k, bfazai.theme.MET
 /// The chosen value in words.
 fn value(f: Field) -> str { if f.at < f.options.len() { f.options[f.at].clone() } else { f.other.clone() } }
 
+fn sentence(all: Vec<str>) -> str { std.text.join(all.filter { s => s != "" }, ". ").replace("..", ".") }
+
 fn typed_value(f: Field) -> str { if f.other == "" { f.empty.clone() } else { f.other.clone() } }
 
 /// Draws a card of rows from `y`; answers where it ends.
@@ -452,6 +464,8 @@ fn Pages.card(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, x: f64, y: f
         }
         let next: f64 = b.lines(mut t, hints[i], x + lead, first + 11.0, bfazai.theme.SMALL, r.hint_tone)
         if !fixes[i].is_empty() { let _ = b.lines(mut t, fixes[i], x + lead, next + if hints[i].is_empty() { 0.0 } else { 4.0 }, bfazai.theme.SMALL, b.k.text) }
+        let keys: str = if r.control is .Keys(k) { std.text.join(k, "+") } else { "" }
+        if r.control is .Nothing || r.control is .Push(_, _) || keys != "" { b.tell(.Text, sentence([r.title.clone(), r.tag.clone(), keys, r.hint.clone(), r.fix.clone()]), "", box(x, at, w, h)) }
         p.control(mut b, mut t, r.control, box(x, at, w, h), control)
         at += h
     }
@@ -610,6 +624,7 @@ fn column(view: bfazai.Rect) -> (f64, f64) {
 
 fn Brush.section(mut b: Brush, mut t: bfazai.paint.Type, s: str, x: f64, y: f64) -> f64 {
     b.write(mut t, s, x + bfazai.theme.EDGE, y + 12.0, bfazai.theme.STRONG, b.k.muted)
+    b.tell(.Heading, s, "", box(x, y, 200.0, bfazai.theme.LABEL_H))
     y + bfazai.theme.LABEL_H
 }
 

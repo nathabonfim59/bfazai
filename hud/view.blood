@@ -108,6 +108,9 @@ pub struct View {
     text: bfazai.reading.Text = bfazai.reading.Text {}
     chosen: Option<(u64, u64)> = .None
     copied_until: u64 = 0
+    /// What a screen reader is still to say, and how far it was told of the question.
+    says: Vec<bfazai.spoken.Say> = []
+    told: u64 = 0
 }
 
 pub fn view() -> View { View {} }
@@ -199,6 +202,7 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
         .Finished(s) => if s.status == .Denied { v.step = "Not allowed: ${s.title}" },
         .Asked(a) => {
             v.asked = .Some(a.clone())
+            v.told = 0
             v.asked_at = now
             v.ready = false
             v.at = 0.0
@@ -208,6 +212,7 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
         },
         .Answered { .. } => v.answered(),
         .Notice(t) => {
+            v.tells(t, false)
             let idle: bool = !v.state.busy() && (!v.shown || v.hide_at != 0 || v.hide_left != 0)
             v.say(t, now, HOLD)
             v.shown = true
@@ -247,14 +252,17 @@ fn View.enter(mut v: View, s: bfazai.State, reason: str, now: u64) {
             v.hide_left = v.notice_left
         },
         .Done => {
+            v.tells(v.reply.clone(), false)
             // It is read from its start.
             if !v.moved { v.at = 0.0 }
             v.dwell(now)
         },
         .Error => {
+            v.tells(if v.error == "" { "Something went wrong" } else { v.error.clone() }, true)
             v.at = 0.0
             v.linger(now, HOLD)
         },
+        .Paused => v.tells("Paused. $reason. The capsule has a button to continue.", true),
         _ => {},
     }
 }
@@ -311,6 +319,51 @@ pub fn View.showed(mut v: View, now: u64) {
     if v.asked is .None || v.entry is .Some(_) { return }
     v.seen.show(v.at, v.at + v.room)
     if v.read_at == 0 && v.seen.all(v.tall) { v.read_at = now }
+    let whole: bool = v.read_at != 0
+    if v.told != 0 && !(v.told == 1 && whole) { return }
+    // It is said once it is on screen, with the keys that answer it.
+    let .Some(asked) = v.asked.clone() else { return }
+    let a: bfazai.Approval = plain(asked)
+    let how: str = if whole { "Enter allows it, Escape doesn't." } else { "It is long: Page Down goes on, and once you were at its end Enter allows it. Escape doesn't." }
+    let all: Vec<str> = [a.title, a.detail, a.how, agent_says(a.note), a.risk, how.clone()]
+    v.tells(if v.told == 1 { "That was all of it. $how" } else { std.text.join(all.filter { s => s != "" }, "\n") }, true)
+    v.told = if whole { 2 } else { 1 }
+}
+
+fn View.tells(mut v: View, text: str, now: bool) { if text != "" { v.says.push(bfazai.spoken.Say { text: text.clone(), now }) } }
+
+/// What a screen reader is to say now, once.
+pub fn View.take_says(mut v: View) -> Vec<bfazai.spoken.Say> { std.mem.take(mut v.says) }
+
+/// The capsule for a screen reader, with its buttons as they were drawn.
+pub fn View.spoken(v: View, buttons: Vec<Button>, box: bfazai.Rect, front: bool, now: u64) -> bfazai.spoken.Scene {
+    let out: Vec<bfazai.spoken.Thing> = []
+    let put: Vec<(u64, bfazai.spoken.Kind, str)> = [(1, .Heading, label(v))]
+    if v.yolo { put.push((2, .Text, "Yolo mode")) }
+    if v.entry is .None {
+        if v.asked is .Some(asked) {
+            let a: bfazai.Approval = plain(asked)
+            put.push((3, .Heading, a.title))
+            put.push((4, .Text, a.detail))
+            put.push((5, .Text, a.how))
+            put.push((6, .Text, agent_says(a.note)))
+            put.push((7, .Text, a.risk))
+        } else {
+            if v.state == .Paused { put.push((8, .Text, v.reason.clone())) }
+            put.push((9, .Text, v.notice.clone()))
+            if v.state == .Error { put.push((10, .Text, v.error.clone())) }
+            // Words that are still being written would be read again and again.
+            if !v.state.busy() && v.state != .Error { put.push((11, .Text, v.reply.clone())) }
+        }
+    }
+    for p in put { if p.2 != "" { out.push(bfazai.spoken.Thing { id: p.0, kind: p.1, name: p.2.clone(), at: box, focus: p.0 == 4 && front && v.entry is .None }) } }
+    if v.entry is .Some(e) { out.push(bfazai.spoken.Thing { id: 12, kind: .Entry, name: "What should I do?", more: e.clone(), at: box, focus: true }) }
+    let i: u64 = 20
+    for p in [Press.Allow, .More, .Deny, .Cancel, .Resume, .Close, .Copy, .Expand] {
+        i += 1
+        for b in buttons { if b.press == p { out.push(bfazai.spoken.Thing { id: i, kind: .Button, name: p.name(v.open), at: b.at, off: p == .Allow && !v.armed(now) }) } }
+    }
+    bfazai.spoken.Scene { title: "bfazai capsule", all: out, front }
 }
 
 /// Whether the capsule wants the keyboard for an answer.
