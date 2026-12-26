@@ -12,7 +12,7 @@ const START_POLL: u64 = 150_000_000
 const MAX_BODY: u64 = 1048576
 /// The `chunk` of a body whose closing chunk was seen.
 const LAST: u64 = 18446744073709551615
-const NOT_RUNNING: str = "Hex isn't running"
+pub const NOT_RUNNING: str = "Hex isn't running"
 const BUSY: str = "Hex is already recording"
 
 struct Server {
