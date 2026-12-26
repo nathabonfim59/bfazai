@@ -1,10 +1,11 @@
 # bfazai (Blood)
 
 > [!WARNING]
-> **Very much experimental.** This is just an experiment, and it runs on Linux only for now. It
+> **Very much experimental.** This is just an experiment. It was made for Linux; Windows and macOS have only
+> been tried on test machines ([what was](docs/parity.md)). It
 > controls your mouse and keyboard and can run commands, so expect rough edges and keep an eye on it.
 
-Speak or type a request and Claude, Codex or OpenCode carries it out on your Wayland desktop: it looks at the screen,
+Speak or type a request and Claude, Codex or OpenCode carries it out on your desktop (Wayland, Windows or macOS): it looks at the screen,
 clicks, types and runs commands, and stops the moment you touch the mouse or keyboard.
 
 <img src="docs/images/capsule.webp" width="500" alt="The capsule in four moments: hearing “Open my inbox and read”, opening the inbox, asking before it runs a command, and giving the answer">
@@ -20,7 +21,7 @@ all in this repository.
 ```
 blood build -o bin/bfazai
 bin/bfazai doctor        # what is missing, and how to fix it
-bin/bfazai autostart on  # start at login, through systemd
+bin/bfazai autostart on  # start at login
 bin/bfazai               # the daemon
 bin/bfazai ctl talk      # start listening, again to send (bind this to a key)
 bin/bfazai ctl ask "open my inbox"
@@ -31,11 +32,14 @@ bin/bfazai help
 ```
 
 Only one bfazai runs per user. `scripts/package.sh` builds an Arch package and a plain archive into
-`dist/`. `packaging/` has a systemd user unit and niri key bindings.
+`dist/`, and `scripts/macos/app.sh bin/bfazai dist --zip` a macOS app. `packaging/` has a systemd user unit and
+niri key bindings.
 
-It needs one of the agents below, a compositor with `wlr-screencopy`, virtual
+It needs one of the agents below. On Linux it also needs a compositor with `wlr-screencopy`, virtual
 pointer and virtual keyboard (niri, sway), membership of the `input` group for takeover, and
-[Hex](https://github.com/anomalyco/hex) for voice.
+[Hex](https://github.com/anomalyco/hex) for voice. macOS asks for three permissions: Accessibility, Input
+Monitoring and Screen Recording; `bfazai doctor` says which are missing. Shortcuts to talk and to type are in the
+settings on Windows and macOS, and in the compositor on Linux.
 
 ## The capsule
 
@@ -88,24 +92,25 @@ agent makes, automations and notes for apps. Others are installed from a zip, or
 of this"*. They are written in Lua, run in a process of their own, and can do only what you agreed to.
 [docs/plugins.md](docs/plugins.md) is the guide and [docs/plugins-api.md](docs/plugins-api.md) the reference.
 
-Plugins can show HTML pages too, once you turn on **Custom HTML screens**. They need `webkitgtk-6.0` and
+Plugins can show HTML pages too, once you turn on **Custom HTML screens**. On Linux they need `webkitgtk-6.0` and
 `gtk4-layer-shell`, which are loaded only by the process that shows a page.
 
 ## Settings and history
 
-They are in `~/.config/bfazai/settings.json` and `~/.local/state/bfazai/history`. Until bfazai has
+On Linux they are in `~/.config/bfazai/settings.json` and `~/.local/state/bfazai/history`, on macOS in
+`~/Library/Application Support/bfazai`. Until bfazai has
 settings of its own it uses fazai's. If those have Yolo mode on, it asks before it keeps that. `bfazai ctl yolo off` asks again.
 
 If something other than bfazai edits `settings.json` so that it asks less, needs no takeover detection,
 allows HTML pages, or uses another agent or model, bfazai asks you at its next start, and that part has no
-effect until you say yes. What you agreed to is kept in `~/.local/state/bfazai/agreed-settings.json`. When
+effect until you say yes. What you agreed to is kept in `agreed-settings.json`, on Linux in `~/.local/state/bfazai`. When
 that copy is missing or damaged, bfazai asks whether to keep such settings, and until then its defaults count;
 the agent and model stay as they are in `settings.json`. This catches an edit, not a program that rewrites both files.
 
 ## Commands
 
-What a command starts ends with it, also when it went to the background, and the agent is told what was
-ended. Apps and pages it should leave open are opened with the tools for that.
+What a command starts ends with it, also when it went to the background or ended bfazai's own process that
+watches it, and the agent is told what was ended. Apps and pages it should leave open are opened with the tools for that.
 
 A command that calls bfazai is not you. It can't approve, deny, ask, talk, type, resume, start a new
 conversation, use the agent's tools or stand in for the browser. When it wants Yolo mode or weaker
@@ -128,7 +133,7 @@ bfazai can read the capsule's steps and the first sentence of the answer aloud. 
 turn it on under **Voice** in the settings and choose one of two engines, which both work on this
 computer alone:
 
-- **System voice**: the voices of speech-dispatcher, in English and Portuguese. A voice that bfazai
+- **System voice**: the voices of speech-dispatcher, Windows or macOS, in English and Portuguese. A voice that bfazai
   can't tell to be offline is left out.
 - **Local model**: Phonon 31M, English only. It is 65 MB, downloaded from huggingface.co with `curl`
   only when you press Download, and checked before it is used. It needs the `fazai-voice` program,
@@ -152,7 +157,7 @@ dropped, the turn goes on, and the capsule says so.
 ## Not in this version
 
 - A window list on compositors without niri's or sway's socket or `wlr-foreign-toplevel`
-- Anything but Linux
+- Ready-made packages for Windows, and a signed app for macOS
 
 ## Work on it
 

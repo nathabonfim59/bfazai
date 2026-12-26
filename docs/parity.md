@@ -8,7 +8,7 @@ Yes, with Blood 0.0.23.
 
 - ttb, a Blood program with windows of its own and no C, released 0.2.5 for Windows and macOS on x86-64 and arm64 with it. Its checks run on GitHub's Windows and macOS machines.
 - Windows: compiled to objects on Linux, linked on a Windows machine (`scripts/windows-objects.sh` and `scripts/windows-link.ps1` in ttb). macOS: built on a Mac.
-- bfazai's code compiles to objects for both. The Windows program was linked and run on a real Windows Server 2025, in a development and an optimised build. Nothing was run on macOS.
+- bfazai's code compiles to objects for both. The Windows program was linked and run on a real Windows Server 2025, in a development and an optimised build. The macOS program was built and run on GitHub's macOS 15 machines (arm64), by `scripts/macos/check.sh` and `look.sh`; no Mac that somebody uses has run it yet.
 - Calls through a COM table compile for Windows (`@indirect`). They run: UI Automation, WebView2, the file dialog and the voice use them.
 
 What doesn't exist there, from the unresolved symbols:
@@ -27,34 +27,34 @@ What doesn't exist there, from the unresolved symbols:
 | feature | bfazai on Linux | Windows | macOS | size | fazai's lines |
 |---|---|---|---|---|---|
 | **Base** | | | | | |
-| Processes, pipes, socket, one wait for all | yes | yes | no | M | winsys 3,764 |
-| Screenshots, mouse, keys, windows | yes; window list on niri, sway and through `wlr-foreign-toplevel` | yes | no | L | win32 2,991, macos 2,872 |
-| Elements by name | yes | yes | no | L | uia 1,608, ax 2,692 |
-| Takeover, Esc | yes | part: made, only programs' input could be tried, which it rightly ignores | no | M | takeover 2,267 |
-| Agents: Claude, Codex, OpenCode | yes | part: Claude's command line with a stand-in; Codex and OpenCode made, not run | no | M | agent 13,833 |
-| Capsule, markers, prompt, tray | yes | yes | no | L | winhud 28,747 with the windows and screens, cocoa 6,355 |
-| Browser extension | yes | yes | no | S | extension 8,910 |
-| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | yes | no | M | |
+| Processes, pipes, socket, one wait for all | yes | yes | yes | M | winsys 3,764 |
+| Screenshots, mouse, keys, windows | yes; window list on niri, sway and through `wlr-foreign-toplevel` | yes | yes | L | win32 2,991, macos 2,872 |
+| Elements by name | yes | yes | yes | L | uia 1,608, ax 2,692 |
+| Takeover, Esc | yes | part: made, only programs' input could be tried, which it rightly ignores | yes, with a stand-in's mouse and keys, which macOS can't tell from a hand's | M | takeover 2,267 |
+| Agents: Claude, Codex, OpenCode | yes | part: Claude's command line with a stand-in; Codex and OpenCode made, not run | part: Claude's command line with a stand-in; Codex and OpenCode made, not run | M | agent 13,833 |
+| Capsule, markers, prompt, tray | yes | yes | yes | L | winhud 28,747 with the windows and screens, cocoa 6,355 |
+| Browser extension | yes | yes | yes, tried in Edge | S | extension 8,910 |
+| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | yes | yes: `scripts/macos/app.sh` makes the app, with an ad-hoc signature | M | |
 | **Safety** | | | | | |
-| A command can't approve, ask or use the tools | yes | yes | no | M | proctree 491, ownproc 539, ipc 850 |
-| What a command leaves running is ended | yes | yes | no | M | fazai-keeper |
-| Settings changed from outside are asked about | yes, at the next start | yes | no | S | |
-| A command can't stand in for the browser | yes | yes | no | S | |
+| A command can't approve, ask or use the tools | yes | yes | yes | M | proctree 491, ownproc 539, ipc 850 |
+| What a command leaves running is ended | yes | yes | yes | M | fazai-keeper |
+| Settings changed from outside are asked about | yes, at the next start | yes | yes | S | |
+| A command can't stand in for the browser | yes | yes | yes | S | |
 | **Windows** | | | | | |
-| Conversations, Settings, Plugins, Setup, light and dark | yes | yes | no | M | |
-| Answers by keyboard | yes | yes | no | S | |
-| Read the whole reply, select, copy | yes | yes | no | S | |
-| Screen readers | yes, read only as in fazai | yes | no | M | |
+| Conversations, Settings, Plugins, Setup, light and dark | yes | yes | yes | M | |
+| Answers by keyboard | yes | yes | yes | S | |
+| Read the whole reply, select, copy | yes | yes | yes | S | |
+| Screen readers | yes, read only as in fazai | yes | part: made, not tried with VoiceOver | M | |
 | **Plugins** | | | | | |
-| Lua | yes, 5.1 with parts of newer ones | yes | no | L | lua 8,766 |
-| Permissions, folders, secrets, settings, zip, `plugin` commands | yes | yes | no | L | plugin 11,252 |
-| Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | yes | yes | no | L | stage 3,578, canvas 1,478 |
-| Browser, ttb, gallery, canvas, automations, notes | yes | yes | no | S once the rest is there: they are Lua | plugins 3,808 |
-| HTML pages (off by default) | yes, with `webkitgtk-6.0` and `gtk4-layer-shell` | yes | no | L | webview 3,598 |
+| Lua | yes, 5.1 with parts of newer ones | yes | yes | L | lua 8,766 |
+| Permissions, folders, secrets, settings, zip, `plugin` commands | yes | yes | yes | L | plugin 11,252 |
+| Views, panels, full screens; PNG, JPEG, WebP, GIF, SVG | yes | yes | yes | L | stage 3,578, canvas 1,478 |
+| Browser, ttb, gallery, canvas, automations, notes | yes | yes | part: their tests pass; the app itself showed two test plugins, not these | S once the rest is there: they are Lua | plugins 3,808 |
+| HTML pages (off by default) | yes, with `webkitgtk-6.0` and `gtk4-layer-shell` | yes | yes | L | webview 3,598 |
 | **Speech** (off by default) | | | | | |
-| What is said, and when | yes | yes | no | S | speech 1,330 |
-| The system's voice | yes | part: made, not heard, as the test machine has no sound | no | M | system 1,980 |
-| The local voice | yes, with `fazai-voice` installed | part: made, `fazai-voice` wasn't there to try | no | S | local 1,064, and `fazai-voice` in Rust |
+| What is said, and when | yes | yes | yes | S | speech 1,330 |
+| The system's voice | yes | part: made, not heard, as the test machine has no sound | yes: ran to the end and fell silent, not listened to | M | system 1,980 |
+| The local voice | yes, with `fazai-voice` installed | part: made, `fazai-voice` wasn't there to try | part: made, `fazai-voice` wasn't there to try | S | local 1,064, and `fazai-voice` in Rust |
 
 HTML pages are in `stage/`: `pages.blood` has the rules, the same for every engine, and `web.blood` with `gtk.blood` is the process that shows one, which opens GTK 4 and WebKitGTK 6 while it runs. bfazai itself still needs only libc. A test page couldn't reach the network, this computer's own ports, files, the clipboard, other windows or another address.
 
@@ -70,10 +70,26 @@ Smaller differences that are left on Linux:
 - **Lua.** Blood's `pkg/lua` is 5.1 and fazai's plugins are written for a subset of 5.5. `plugin/source.blood` and `plugin/prelude.lua` make up for most of it: fazai's own tests of its plugins pass, with four lines changed. `//`, `goto`, `global` and `<const>` still don't work.
 - **Pictures, zip.** From `pkg/image`, `pkg/svg` and `pkg/zip`.
 - **https for plugins.** `pkg/tls` says it isn't for production. `curl` is used for OpenCode's model list already.
-- **HTML pages on Linux** are drawn by WebKitGTK in a process of their own, found by name at run time. Windows has WebView2 and macOS WebKit, not tried yet.
+- **HTML pages on Linux** are drawn by WebKitGTK in a process of their own, found by name at run time. Windows has WebView2 and macOS WebKit; on both the test page got no further than on Linux.
 - **SVG** comes from `pkg/svg`, which has no text, radial gradients, `<style>`, filters, masks, clip paths, dashes or images inside. fazai draws those.
 - **The local voice** is a Rust program that fazai starts. bfazai starts the same one.
 
-## Order
+## Not proven
 
-Everything on Linux first, tested. Then Windows, on spot machines of AWS. Then macOS and the rest on GitHub's machines, with as few pushes as possible: objects are made on Linux, so nothing is pushed to find out whether it compiles.
+What was made, but not seen to work where it says:
+
+- **Linux:** the portal's file chooser, a real screen reader, two plugins' panels at once, and HTML pages with the installed package.
+- **Windows:** sound, the real Hex, several monitors, Codex and OpenCode, takeover by a real hand, a click on the tray's icon by a hand, clicking and filling in the browser. After those checks the loops of our own windows, the notice of a page that hangs and how a missing copy of the settings is asked about changed, and so did what happens when a command ends its own keeper: that was only compiled for Windows.
+- **macOS:** sound by ear, `fazai-voice`, the real Hex, the real Claude, Codex and OpenCode, the bundled plugins in the running app, VoiceOver, several or finer screens, Intel, the permission questions answered by a person, and the app signed with a certificate.
+
+## Differences on macOS
+
+- A process whose parent ends is handed to launchd, so the keeper knows it by its mark or by who started it. One whose mark can't be read and whose parent came and went between two looks can stay. In a check that tried this 20 times none did.
+- For the same reason a program without parents that began after a command counts as the command's while one runs, also one in a terminal opened since.
+- Takeover detection can't be turned off, as in fazai.
+- Text that an input method is still composing isn't drawn inside bfazai's fields.
+
+## How it is tested
+
+- Linux: `blood test`. Windows: a spot machine of AWS, with `scripts/windows-objects.sh`, `windows-link.ps1` and by hand.
+- macOS: a push to the branch `mac` runs `.github/workflows/mac.yml`: one build, then the app, tools and pages groups beside the tests in two parts. Compile first on Linux: `blood build --dev --target macos-arm64 --emit ir`.

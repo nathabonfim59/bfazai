@@ -1,6 +1,6 @@
 # Plugins
 
-Plugins run on Linux today. [parity.md](./parity.md) says what is left on Windows and macOS.
+Plugins run on Linux, Windows and macOS. [parity.md](./parity.md) says what was tried where.
 
 A plugin adds something to bfazai: tools for the agent, phrases that run right away, and screens of its own. Plugins work the same with Claude Code, Codex and OpenCode.
 
