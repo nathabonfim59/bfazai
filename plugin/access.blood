@@ -164,10 +164,10 @@ pub fn Access.at(a: Access, from: From, full: str) -> Option<Grant> {
 fn Access.off_at(a: Access, g: Grant, target: str, dir: str) -> str needs { bfazai.sys.Sys } {
     if a.off.is_empty() || g.own || g.user && g.file { return "" }
     let infos: Vec<Option<bfazai.sys.Info>> = []
-    for o in a.off { infos.push((try bfazai.sys.look(o)).ok()) }
+    for o in a.off { infos.push((try bfazai.sys.at_path(o)).ok()) }
     let p: str = target.clone()
     while !(g.user && p == dir) {
-        if try { bfazai.sys.look(p)? } is .Ok(here) { for i in 0..infos.len() { if infos[i] is .Some(o) && o.same(here) { return a.off[i].clone() } } }
+        if try { bfazai.sys.at_path(p)? } is .Ok(here) { for i in 0..infos.len() { if infos[i] is .Some(o) && o.same(here) { return a.off[i].clone() } } }
         p = std.path.parent(p) catch { std.NotFound { .. } => return "" }
     }
     ""
@@ -204,7 +204,7 @@ pub fn real_path(p: str) -> str needs { std.sys.Fs, bfazai.sys.Sys } {
     let dir: str = std.path.normalize(p)
     let rest: str = ""
     loop {
-        if try { bfazai.sys.look(dir)? } is .Ok(_) && try { std.sys.Fs.resolve(dir)? } is .Ok(r) { return if rest == "" { r } else { std.path.join(r, rest) } }
+        if try { bfazai.sys.at_path(dir)? } is .Ok(_) && try { std.sys.Fs.resolve(dir)? } is .Ok(r) { return if rest == "" { r } else { std.path.join(r, rest) } }
         let up: str = std.path.parent(dir) catch { std.NotFound { .. } => return std.path.normalize(p) }
         let name: str = dir[if up == "/" { 1 } else { up.len() + 1 }..dir.len()].clone()
         rest = if rest == "" { name } else { "$name/$rest" }
@@ -220,7 +220,7 @@ pub fn check_user_path(home: str, private: Vec<str>, path: str, file: bool = fal
     // Before the disk is looked at: an error must not tell whether a private file exists.
     let why: str = off_limits(home, private, p)
     if why != "" { fail denied("${tilde(home, p)} $why") }
-    let info: bfazai.sys.Info = bfazai.sys.look(p) catch { e => fail plain_error(p, e) }
+    let info: bfazai.sys.Info = bfazai.sys.at_path(p) catch { e => fail plain_error(p, e) }
     let real: str = std.sys.Fs.resolve(p) catch { _ => fail No { msg: "can't tell where $p leads" } }
     why = off_limits(home, private, real)
     if why != "" { fail denied("${tilde(home, p)} $why") }

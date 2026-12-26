@@ -56,7 +56,7 @@ fn info_at(dir: i32, path: str, flags: i32) -> Info needs { Sys } fails { SysErr
 }
 
 /// What is at `path`, following links.
-pub fn look(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, 0)? }
+pub fn at_path(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, 0)? }
 
 /// What is at `path` itself.
 pub fn look_link(path: str) -> Info needs { Sys } fails { SysError } { info_at(AT_FDCWD, path, AT_NOFOLLOW)? }

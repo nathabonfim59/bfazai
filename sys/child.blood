@@ -18,6 +18,10 @@ pub struct Spawn {
     /// Whether stdout and stderr are pipes; otherwise they are `/dev/null`, so a helper that leaves
     /// a long-lived process behind never keeps a pipe of ours open.
     pub capture: bool = true
+    /// The program's file, when it isn't `argv[0]`.
+    pub program: str = ""
+    /// Descriptors of ours for the child, which are 3, 4 and so on there; ours must be higher.
+    pub give: Vec<i32> = []
 }
 
 /// A child in its own process group. The descriptors are ours, non-blocking, -1 when absent.
@@ -84,6 +88,7 @@ pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
         let _ = Sys.actions_open(mut actions, 1, null, 1, 0)
         let _ = Sys.actions_open(mut actions, 2, null, 1, 0)
     }
+    for i in 0..s.give.len() { let _ = Sys.actions_dup2(mut actions, s.give[i], 3 + i.to_i32()) }
     if s.cwd != "" { let _ = Sys.actions_chdir(mut actions, cstr(s.cwd)) }
     let _ = Sys.attrs_flags(mut attrs, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
     let _ = Sys.attrs_pgroup(mut attrs, 0)
@@ -95,7 +100,7 @@ pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
     let argv: CArray = c_array(s.argv)
     let envp: CArray = c_array(s.env)
     let pid: IntOut = IntOut { value: -1 }
-    let rc: i32 = Sys.spawn(mut pid, cstr(s.argv[0]), actions, attrs, argv.words, envp.words)
+    let rc: i32 = Sys.spawn(mut pid, cstr(if s.program == "" { s.argv[0] } else { s.program }), actions, attrs, argv.words, envp.words)
     let _ = Sys.actions_destroy(mut actions)
     let _ = Sys.attrs_destroy(mut attrs)
     close(inp.a)
@@ -117,9 +122,12 @@ pub fn spawn(s: Spawn) -> Child needs { Sys } fails { SysError } {
 pub fn Child.try_wait(c: Child) -> Exit needs { Sys } {
     let st: IntOut = IntOut { value: 0 }
     let r: i32 = Sys.waitpid(c.pid, mut st, WNOHANG) catch { std.os.Errno { .. } => return .Signal(0) }
-    if r == 0 { return .Running }
-    let sig: i32 = st.value & 0x7f
-    if sig == 0 { .Code((st.value >> 8) & 0xff) } else { .Signal(sig) }
+    if r == 0 { .Running } else { exit_of(st.value) }
+}
+
+fn exit_of(status: i32) -> Exit {
+    let sig: i32 = status & 0x7f
+    if sig == 0 { .Code((status >> 8) & 0xff) } else { .Signal(sig) }
 }
 
 /// Kills the child's whole process group. A group that is already gone counts as killed.

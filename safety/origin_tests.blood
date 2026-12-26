@@ -1,0 +1,130 @@
+namespace bfazai.origin
+
+const CLIENT: str = "BFAZAI_TEST_CLIENT"
+
+/// Whether this process was started as a client by `connecting`: it connects and stays until the
+/// other end closes.
+fn was_client() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let path: str = std.sys.Env.var(CLIENT) ?? ""
+    if path == "" { return false }
+    let fd: i32 = bfazai.sys.unix_connect(path) catch { bfazai.sys.SysError { .. } => return true }
+    let _ = bfazai.sys.wait_one(fd, bfazai.sys.POLLIN, 10000)
+    true
+}
+
+/// A private socket, and a shell word that runs this test as a client of it.
+struct Door {
+    listener: i32
+    client: str
+}
+
+fn door(dir: str) -> Door needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    let exe: str = std.sys.Process.self_path() catch { _ => "" }
+    let args: Vec<str> = std.os.args()
+    Door { listener: bfazai.sys.unix_listen("$dir/s")?, client: "$CLIENT=$dir/s $exe ${if args.is_empty() { "0" } else { args[0].clone() }}" }
+}
+
+/// Whose the next caller is, "nobody" when none comes.
+fn next(d: Door, c: Commands) -> str needs { bfazai.sys.Sys } {
+    if !bfazai.sys.wait_one(d.listener, bfazai.sys.POLLIN, 5000) { return "nobody" }
+    let .Some(fd) = bfazai.sys.accept(d.listener) else { return "nobody" }
+    let peer: bfazai.sys.Peer = bfazai.sys.peer_of(fd)
+    let o: Origin = c.trace(peer)
+    peer.done()
+    bfazai.sys.close(fd)
+    if !o.ours { "the user" } else if o.command == "" { "a command" } else { o.command }
+}
+
+fn known(mark: str, pid: i32) -> Commands {
+    let c: Commands = Commands {}
+    c.begin(mark, "A command")
+    c.started(mark, pid)
+    c
+}
+
+fn shell(script: str, mark: str) -> bfazai.sys.Spawn {
+    let env: Vec<str> = ["PATH=/usr/bin:/bin"]
+    if mark != "" { env.push("$MARK=$mark") }
+    bfazai.sys.Spawn { argv: ["/bin/sh", "-c", script.clone()], env, cwd: "/", capture: false }
+}
+
+/// Runs `script`, with CLIENT for the client, below a keeper, and answers whose its caller is.
+fn from_command(script: str) -> str needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError, std.sys.IoError } {
+    let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-origin")?
+    let path: str = dir.path().clone()
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let d: Door = door(path)?
+    let k: bfazai.keeper.Kept = bfazai.keeper.start(bfazai.keeper.pretend(), shell("${script.replace("CLIENT", d.client)}\nsleep 5", "m1"))?
+    let whose: str = next(d, known("m1", k.child.pid))
+    k.stop(std.sys.Clock.now())
+    let end: u64 = std.sys.Clock.now() + 10_000_000_000
+    while k.look(std.sys.Clock.now()) is .Running && std.sys.Clock.now() < end { let _ = bfazai.sys.wait_one(k.ready_fd(), bfazai.sys.POLLIN, 20) }
+    bfazai.sys.close(d.listener)
+    whose
+}
+
+test "every way a command calls is known as the command's" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() || was_client() { return }
+        assert from_command("env CLIENT")? == "m1"
+        assert from_command("env CLIENT &")? == "m1"
+        assert from_command("setsid env CLIENT &")? == "m1"
+        // Its parents are gone.
+        assert from_command("(setsid env CLIENT &)")? == "m1"
+        // And its environment is cleared.
+        assert from_command("(env -i /usr/bin/setsid /usr/bin/env CLIENT &)")? == "m1"
+        assert from_command("(env -i /usr/bin/setsid /bin/sh -c '(/usr/bin/setsid /usr/bin/env CLIENT &)' &)")? == "m1"
+    }
+}
+
+test "the user's own programs are the user's, also while a command runs" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() || was_client() { return }
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-origin")?
+        let path: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d: Door = door(path)?
+        let sleeper: bfazai.sys.Child = bfazai.sys.spawn(shell("exec sleep 20", "m1"))?
+        let busy: Commands = known("m1", sleeper.pid)
+        // As the agent's tools: below bfazai, but not below a command.
+        let agent: bfazai.sys.Child = bfazai.sys.spawn(shell("env ${d.client}", ""))?
+        assert next(d, busy) == "the user"
+        // As a terminal: its parents lead elsewhere.
+        let other: bfazai.sys.Child = bfazai.sys.spawn(shell("(setsid env ${d.client} &)", ""))?
+        assert next(d, busy) == "the user"
+        // What an earlier command left behind has its mark.
+        let old: bfazai.sys.Child = bfazai.sys.spawn(shell("(setsid env ${d.client} &)", "m0"))?
+        assert next(d, busy) == "a command"
+        // Without a keeper the group and the mark still tell.
+        let plain: bfazai.sys.Child = bfazai.sys.spawn(shell("env -i ${d.client} & sleep 5", ""))?
+        assert next(d, known("m2", plain.pid)) == "m2"
+        for c in [sleeper, agent, other, old, plain] {
+            let _ = c.kill_group()
+            let _ = c.try_wait()
+        }
+        bfazai.sys.close(d.listener)
+    }
+}
+
+test "who can't be told is a command's while one runs, and who is gone always" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        if bfazai.keeper.stood_in() || was_client() { return }
+        let nobody: bfazai.sys.Peer = bfazai.sys.Peer {}
+        assert !Commands {}.trace(nobody).ours
+        let o: Origin = known("m1", 0).trace(nobody)
+        assert o.ours && o.command == "m1"
+        // A process that began after the call only has the caller's number.
+        assert Commands {}.trace(bfazai.sys.Peer { pid: bfazai.sys.my_pid(), accepted: 1 }).ours
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-origin")?
+        let path: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let d: Door = door(path)?
+        let c: bfazai.sys.Child = bfazai.sys.spawn(shell("exec env ${d.client}", ""))?
+        assert bfazai.sys.wait_one(d.listener, bfazai.sys.POLLIN, 5000)
+        assert c.kill_group()
+        let end: u64 = std.sys.Clock.now() + 5_000_000_000
+        while c.try_wait() == .Running && std.sys.Clock.now() < end { let _ = bfazai.sys.wait_one(-1, 0, 5) }
+        assert next(d, Commands {}) == "a command"
+        bfazai.sys.close(d.listener)
+    }
+}

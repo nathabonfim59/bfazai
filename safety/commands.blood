@@ -1,0 +1,46 @@
+/// The commands bfazai started for a request, and whether a process at the other end of the socket
+/// belongs to one of them. A yes to a command is no yes to what it then wants from bfazai.
+namespace bfazai.origin
+
+/// One command. `mark` is a random word that everything it starts inherits in the environment.
+pub struct Command {
+    pub mark: str
+    /// For people: "A command".
+    pub name: str
+    /// The process every program of the command is below, 0 before it runs.
+    pub pid: i32 = 0
+    /// The request is done with it; its programs may still be ending.
+    pub over: bool = false
+}
+
+/// The commands that run or are still ending, the newest last. Whoever starts a command for a
+/// request keeps it here: `begin` before it starts, `end` when the request is done with it, `forget`
+/// once nothing of it runs.
+pub struct Commands {
+    pub all: Vec<Command> = []
+}
+
+/// Whose a request is. The default is the user's own.
+pub struct Origin {
+    /// It comes from a command of bfazai's, or that can't be ruled out.
+    pub ours: bool = false
+    /// The command's mark, or "" when it is over or can't be told.
+    pub command: str = ""
+}
+
+pub fn Commands.begin(mut c: Commands, mark: str, name: str) { c.all.push(Command { mark: mark.clone(), name: name.clone() }) }
+
+pub fn Commands.started(mut c: Commands, mark: str, pid: i32) { for x in mut c.all { if x.mark == mark { x.pid = pid } } }
+
+pub fn Commands.end(mut c: Commands, mark: str) { for x in mut c.all { if x.mark == mark { x.over = true } } }
+
+pub fn Commands.forget(mut c: Commands, mark: str) { c.all.retain { x => x.mark != mark } }
+
+/// Whether the request that runs this command still waits for it.
+pub fn Commands.running(c: Commands, mark: str) -> bool { mark != "" && c.all.any({ x => x.mark == mark && !x.over }) }
+
+/// What a command is called, for people.
+pub fn Commands.name(c: Commands, mark: str) -> str {
+    for x in c.all { if x.mark == mark { return x.name.clone() } }
+    "A command"
+}

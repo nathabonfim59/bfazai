@@ -1,0 +1,173 @@
+/// Asking the user about bfazai itself: a change to its settings, a plugin, a folder. It is asked in
+/// the capsule in yolo mode too, since the answer lasts longer than a request.
+///
+///     let ticket: u64 = b.question(Question { title: "Turn on Notes?", detail: "It can ...", risk: "It stays on", from })
+///     // later, on every tick:
+///     if b.said(ticket) is .Some(s) { if s == .Yes { ... } else { ... s.refusal() ... } }
+///
+/// Blood can't store a function that needs something, so the answer is fetched, not called back.
+namespace bfazai.brain
+
+/// A question to the user. `title` is a short question, `detail` full sentences about what changes.
+pub struct Question {
+    pub title: str
+    pub detail: str
+    /// The small line below: who asks, or what to watch out for. A command's question says so by itself.
+    pub risk: str = ""
+    /// Who wants it (`bfazai.ipc.Request.from`). A command's question ends with the command, whose time
+    /// limit stands still until the answer.
+    pub from: bfazai.origin.Origin = bfazai.origin.Origin {}
+    /// The connection that waits for the answer, 0 for none: when it closes, nobody asks any more.
+    pub conn: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Said {
+    Yes
+    No
+    /// Nobody answered in time, or the user pressed Esc: neither a yes nor a no.
+    Late
+    /// It came from a command that nobody can be asked for any more.
+    Unasked
+}
+
+const FROM_COMMAND: str = "a command asked for this, and bfazai can't ask you about it now; do it yourself, in bfazai's window or a terminal"
+
+/// Why there was no yes, in words for whoever wanted it.
+pub fn Said.refusal(s: Said) -> str {
+    match s {
+        .Yes => "",
+        .No => "the user didn't agree to it",
+        .Late => "the user didn't answer in time",
+        .Unasked => FROM_COMMAND.clone(),
+    }
+}
+
+struct Waiting {
+    ticket: u64
+    q: Question
+    /// On the capsule now.
+    shown: Option<bfazai.Approval> = .None
+}
+
+struct Verdict {
+    ticket: u64
+    said: Said
+}
+
+struct Questions {
+    /// In the order they came; only the first can be on the capsule.
+    waiting: Vec<Waiting> = []
+    /// Answers nobody fetched yet.
+    verdicts: Vec<Verdict> = []
+    seq: u64 = 0
+    /// Something was answered since the last tick.
+    news: bool = false
+}
+
+/// Puts a question to the user as soon as the capsule is free, and answers a ticket for `said`.
+pub fn Brain.question(mut b: Brain, q: Question) -> u64 {
+    b.questions.seq += 1
+    let ticket: u64 = b.questions.seq
+    if b.closed || (q.from.ours && !b.askable(q.from)) { b.verdict(ticket, .Unasked) } else { b.questions.waiting.push(Waiting { ticket, q: q.clone() }) }
+    ticket
+}
+
+/// The answer to a question, given out once; `.None` while there is none.
+pub fn Brain.said(mut b: Brain, ticket: u64) -> Option<Said> {
+    let .Some(at) = b.questions.verdicts.find_index({ v => v.ticket == ticket }) else { return .None }
+    .Some(pull(mut b.questions.verdicts, at).said)
+}
+
+/// Whether the user can be asked for this command: its request runs and still waits for it.
+fn Brain.askable(b: Brain, from: bfazai.origin.Origin) -> bool { b.turn.phase == .Agent && b.commands.running(from.command) }
+
+fn Brain.verdict(mut b: Brain, ticket: u64, said: Said) {
+    b.questions.verdicts.push(Verdict { ticket, said })
+    b.questions.news = true
+}
+
+/// The question on the capsule.
+fn Brain.shown(b: Brain) -> Option<bfazai.Approval> { if b.questions.waiting.is_empty() { .None } else { b.questions.waiting[0].shown.clone() } }
+
+/// Whether a command waits for an answer: its time stands still then.
+fn Brain.asking_for(b: Brain, mark: str) -> bool { mark != "" && b.questions.waiting.any({ w => w.q.from.command == mark }) }
+
+/// Ends the question at `i`.
+fn Brain.close_question(mut b: Brain, i: u64, said: Said) needs { std.sys.Clock } {
+    let w: Waiting = pull(mut b.questions.waiting, i)
+    b.verdict(w.ticket, said)
+    if w.shown is .Some(a) { b.take_down(a, said) }
+}
+
+/// Clears the capsule of a question and goes back to what it showed before.
+fn Brain.take_down(mut b: Brain, a: bfazai.Approval, said: Said) needs { std.sys.Clock } {
+    tell(mut b, .Answered { id: a.id.clone(), allowed: said == .Yes, expired: said == .Late })
+    if b.state != .Waiting { return }
+    let running: bool = !b.calls.is_empty() && b.calls[0].stage == .Running
+    set_state(mut b, if b.turn.phase == .None { .Idle } else if running { .Acting } else { .Thinking }, "")
+}
+
+/// The user's answer, when a question is on the capsule.
+fn Brain.answer_question(mut b: Brain, allow: bool, now: u64) -> bool needs { std.sys.Clock } {
+    let .Some(a) = b.shown() else { return false }
+    b.close_question(0, if now >= a.expires { .Late } else if allow { .Yes } else { .No })
+    true
+}
+
+/// Esc, or a turn that was stopped: whatever is on the capsule goes, without an answer.
+fn Brain.drop_question(mut b: Brain) needs { std.sys.Clock } { if b.shown() is .Some(_) { b.close_question(0, .Late) } }
+
+/// A connection closed, and whoever asked through it is gone.
+fn Brain.asker_left(mut b: Brain, conn: u64) needs { std.sys.Clock } {
+    let i: u64 = 0
+    while i < b.questions.waiting.len() {
+        if conn != 0 && b.questions.waiting[i].q.conn == conn { b.close_question(i, .Unasked) } else { i += 1 }
+    }
+}
+
+/// Whether the capsule is free. A question waits while something clicks or types, because the user
+/// couldn't stop that with the mouse while reading. A command is what asks, so it may run on.
+fn Brain.may_show(b: Brain, q: Question) -> bool {
+    if b.closed { return false }
+    if q.from.ours { return b.state == .Thinking || b.state == .Acting }
+    !b.state.busy() || (b.state == .Thinking && b.calls.is_empty())
+}
+
+/// Shows the next question, and ends those whose time or command is over.
+fn Brain.ask_next(mut b: Brain, now: u64) needs { std.sys.Host } {
+    b.questions.news = false
+    let i: u64 = 0
+    while i < b.questions.waiting.len() {
+        let from: bfazai.origin.Origin = b.questions.waiting[i].q.from.clone()
+        if from.ours && !b.askable(from) { b.close_question(i, .Unasked) } else { i += 1 }
+    }
+    if b.shown() is .Some(a) {
+        // The turn ended by itself while the question was up: it is asked again on its own.
+        if b.state != .Waiting {
+            b.questions.waiting[0].shown = .None
+            b.take_down(a, .Late)
+        } else if now >= a.expires { b.close_question(0, .Late) }
+    }
+    if b.questions.waiting.is_empty() || b.shown() is .Some(_) || !b.may_show(b.questions.waiting[0].q) { return }
+    let q: Question = b.questions.waiting[0].q.clone()
+    let who: str = if q.from.ours { "${b.commands.name(q.from.command)} asked for this, not you" } else { "" }
+    let a: bfazai.Approval = bfazai.Approval {
+        id: new_id("ap"),
+        step: "",
+        title: q.title,
+        detail: q.detail,
+        risk: if who == "" { q.risk } else if q.risk == "" { who } else { "$who. ${q.risk}" },
+        expires: now + APPROVAL_TIME,
+    }
+    b.questions.waiting[0].shown = .Some(a.clone())
+    set_state(mut b, .Waiting, "")
+    tell(mut b, .Asked(a))
+}
+
+/// When `ask_next` or whoever waits for an answer has something to do; 0 for never.
+fn Brain.question_due(b: Brain) -> u64 {
+    if b.questions.news { return 1 }
+    if b.shown() is .Some(a) { return a.expires }
+    if !b.questions.waiting.is_empty() && b.may_show(b.questions.waiting[0].q) { 1 } else { 0 }
+}

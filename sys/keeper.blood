@@ -1,0 +1,146 @@
+/// The system's part of a keeper, the process one command runs below; see `bfazai.keeper`.
+namespace bfazai.sys
+
+const PR_SET_PDEATHSIG: i32 = 1
+const PR_SET_CHILD_SUBREAPER: i32 = 36
+const F_SETFD: i32 = 2
+const F_DUPFD_CLOEXEC: i32 = 1030
+const SIG_BLOCK: i32 = 0
+const SIG_SETMASK: i32 = 2
+const SIGHUP: i32 = 1
+const SIGINT: i32 = 2
+const SIGCHLD: i32 = 17
+const SFD_FLAGS: i32 = 0x80800
+
+/// The descriptors a keeper gets besides stdin, stdout and stderr: when the first ends, the command is
+/// to stop; the second takes the report.
+pub const CONTROL_FD: i32 = 3
+pub const REPORT_FD: i32 = 4
+
+/// The program that is running, also after an update replaced its file.
+pub fn own_program() -> str needs { std.sys.Host } {
+    if std.os.linux() { "/proc/self/exe" } else { std.sys.Process.self_path() catch { _ => "" } }
+}
+
+/// Makes this process the one that everything below it is handed to when its parent ends, also from a
+/// session of its own. Answers a descriptor that is readable when a child ended or this process was
+/// asked to end.
+pub fn become_keeper() -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Linux {
+        for fd in [CONTROL_FD, REPORT_FD] { let _ = Sys.fcntl(fd, F_SETFD, 1) catch { std.os.Errno { code } => fail SysError { code, what: "take over the pipes" } } }
+        let _ = Sys.prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) catch { std.os.Errno { code } => fail SysError { code, what: "become a subreaper" } }
+        let m: Mask = Mask { words: [0; 16] }
+        for s in [SIGHUP, SIGINT, SIGTERM, SIGCHLD] { m.words[0] = m.words[0] | (1 << (s - 1).to_u64()) }
+        let _ = Sys.sigprocmask(SIG_BLOCK, m, 0) catch { std.os.Errno { code } => fail SysError { code, what: "hold back signals" } }
+        return Sys.signalfd(-1, m, SFD_FLAGS) catch { std.os.Errno { code } => fail SysError { code, what: "watch for signals" } }
+    }
+    fail SysError { code: 38, what: "keep a command" }
+}
+
+/// Reads what `become_keeper`'s descriptor has; answers whether this process was asked to end.
+pub fn asked_to_end(signals: i32) -> bool needs { Sys } {
+    let b: std.bytes.Bytes = std.bytes.Bytes.new()
+    let _ = read_some(signals, mut b, 128 * 16)
+    let at: u64 = 0
+    while at + 128 <= b.len() {
+        // `struct signalfd_siginfo` begins with the signal's number.
+        if std.bytes.load_u32_le(b.view_of(), at) != SIGCHLD.to_u32() { return true }
+        at += 128
+    }
+    false
+}
+
+/// Starts `program` below this process with its environment, folder, stdin, stdout and stderr, in a
+/// group of its own, so that `kill 0` in a script doesn't reach the keeper. It dies with the keeper.
+pub fn start_leader(program: str, argv: Vec<str>) -> i32 needs { Sys } fails { SysError } {
+    if std.os.target() is .Linux {
+        let me: i32 = Sys.getpid()
+        let path: Vec<u8> = cstr(program)
+        let words: CArray = c_array(argv)
+        let why: FdPair = pipe_pair()?
+        let none: Mask = Mask { words: [0; 16] }
+        let pid: i32 = Sys.split() catch { std.os.Errno { code } => fail SysError { code, what: "start $program" } }
+        if pid == 0 {
+            // The child: only system calls until it becomes the program.
+            let code: i32 = try {
+                let _ = Sys.setpgid(0, 0)?
+                let _ = Sys.prctl(PR_SET_PDEATHSIG, SIGKILL.to_u64(), 0, 0, 0)?
+                if Sys.getppid() != me { Sys.leave(1) }
+                let _ = Sys.signal(SIGPIPE, 0)
+                let _ = Sys.sigprocmask(SIG_SETMASK, none, 0)?
+                let _ = Sys.execvp(path, words.words)?
+                0
+            } catch { std.os.Errno { code } => code }
+            let told: Vec<u8> = [code.to_u8()]
+            let _ = Sys.write(why.b, told) catch { std.os.Errno { .. } => -1 }
+            Sys.leave(127)
+        }
+        close(why.b)
+        // Ends without a byte once the program runs.
+        let said: std.bytes.Bytes = std.bytes.Bytes.zeroed(1)
+        let n: i64 = Sys.read(why.a, mut said.slice_mut(0, 1)) catch { std.os.Errno { .. } => 0 }
+        close(why.a)
+        // The arrays point into these buffers, so they live until the program has started.
+        if n == 1 || words.text.is_empty() { fail SysError { code: said.byte(0).to_i32(), what: "start $program" } }
+        return pid
+    }
+    fail SysError { code: 38, what: "start $program" }
+}
+
+/// Lets go of stdin, stdout and stderr, so that the command's pipes close with the command.
+pub fn leave_stdio() needs { Sys } {
+    let null: i32 = Sys.open(cstr("/dev/null"), 2 | O_CLOEXEC, 0) catch { std.os.Errno { .. } => return }
+    for fd in [0i32, 1, 2] { let _ = Sys.dup2(null, fd) catch { std.os.Errno { .. } => -1 } }
+    close(null)
+}
+
+/// Collects every process that ended below this one, and tells how `leader` did if it is among them.
+pub fn collect(leader: i32) -> Option<Exit> needs { Sys } {
+    let out: Option<Exit> = .None
+    loop {
+        let st: IntOut = IntOut { value: 0 }
+        let pid: i32 = Sys.waitpid(-1, mut st, WNOHANG) catch { std.os.Errno { .. } => 0 }
+        if pid <= 0 { return out }
+        if pid == leader { out = .Some(exit_of(st.value)) }
+    }
+}
+
+/// `fd` with a number that `spawn` doesn't give to the child.
+fn above_the_given(fd: i32) -> i32 needs { Sys } fails { SysError } {
+    let up: i32 = Sys.fcntl(fd, F_DUPFD_CLOEXEC, 16) catch { std.os.Errno { code } => {
+        close(fd)
+        fail SysError { code, what: "create a pipe" }
+    } }
+    close(fd)
+    up
+}
+
+/// A keeper that was started, with our ends of its pipes.
+@derive(Copy)
+pub struct KeptChild {
+    pub child: Child
+    pub control: i32
+    pub report: i32
+}
+
+/// Starts a keeper: `spawn` with the two pipes of `CONTROL_FD` and `REPORT_FD`.
+pub fn spawn_keeper(move s: Spawn) -> KeptChild needs { Sys } fails { SysError } {
+    let control: FdPair = pipe_pair()?
+    let report: FdPair = pipe_pair() catch { e => {
+        close(control.a)
+        close(control.b)
+        fail e
+    } }
+    s.give = [above_the_given(control.a)?, above_the_given(report.b)?]
+    let made: Option<Child> = .None
+    let failed: Option<SysError> = .None
+    try { made = .Some(spawn(s)?) } catch { SysError { code, what } => { failed = .Some(SysError { code, what }) } }
+    for fd in s.give { close(fd) }
+    if failed is .Some(e) {
+        close(control.b)
+        close(report.a)
+        fail SysError { code: e.code, what: e.what.clone() }
+    }
+    set_nonblocking(report.a)
+    KeptChild { child: made ?? Child {}, control: control.b, report: report.a }
+}

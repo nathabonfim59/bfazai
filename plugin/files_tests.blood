@@ -41,8 +41,8 @@ test "a plugin reaches its data and what it was given, nothing else" {
         std.test.assert_eq("read only", write(mut a, "~/Pics/b.png"), "denied")
         std.test.assert_eq("its data", write(mut a, "deep/er/state"), "ok")
         std.test.assert_eq("its data", read(mut a, "deep/er/state"), "new")
-        assert bfazai.sys.look("$dir/own/data/x")?.mode == 0o700
-        assert bfazai.sys.look("$dir/own/data/x/deep/er/state")?.mode == 0o600
+        assert bfazai.sys.at_path("$dir/own/data/x")?.mode == 0o700
+        assert bfazai.sys.at_path("$dir/own/data/x/deep/er/state")?.mode == 0o600
         std.test.assert_eq("bfazai's own", write(mut a, "~/own/settings.json"), "denied")
         std.test.assert_eq("a program", write(mut a, "~/bin/ls"), "denied")
         // Links: inside is followed and the file behind replaced, outside never.

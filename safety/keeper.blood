@@ -1,0 +1,194 @@
+/// A keeper: bfazai itself, started a second time for one command (`bfazai keeper`, not for people).
+/// Everything the command starts is handed to the keeper when its parent ends, also from a session of
+/// its own, so all of it is below the keeper and nothing gets away. When the command exits, when it is
+/// stopped or when bfazai dies, the keeper ends all of it, says how it went, and exits.
+namespace bfazai.keeper
+
+/// The hidden command.
+pub const NAME: str = "bfazai-keeper"
+const ROUND: i32 = 20
+/// How much longer than its own limits a keeper may take before it counts as stuck.
+const SLACK: u64 = 3_000_000_000
+const REPORT_MAX: u64 = 65536
+
+/// What a keeper says once nothing of the command runs any more.
+pub struct Report {
+    /// Why the program couldn't be started, or why the keeper couldn't do its work.
+    pub error: str = ""
+    /// The command's exit code, -1 when a signal ended it.
+    pub code: i32 = -1
+    /// It was stopped before it exited.
+    pub stopped: bool = false
+    /// What still ran when the command exited, and ended with it.
+    pub ended: Vec<str> = []
+    /// What couldn't be ended.
+    pub left: Vec<str> = []
+}
+
+fn Report.json(r: Report) -> str {
+    let o: bfazai.Obj = bfazai.obj()
+    o.text("error", r.error)
+    o.raw("code", "${r.code}")
+    o.flag("stopped", r.stopped)
+    o.raw("ended", bfazai.list(r.ended.map { n => std.json.encode(n) }))
+    o.raw("left", bfazai.list(r.left.map { n => std.json.encode(n) }))
+    o.end()
+}
+
+fn words(v: std.json.Value, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get_view(key) is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(x) { out.push(x.as_str() ?? "") } } }
+    out
+}
+
+fn parse(line: [u8]) -> Option<Report> {
+    let v: std.json.Value = std.json.Value.parse_bytes(line) catch { std.json.Bad { .. } => return .None }
+    let error: str = if v.get_view("error") is .Some(e) { e.as_str() ?? "" } else { return .None }
+    let code: i64 = if v.get_view("code") is .Some(c) { c.as_i64() ?? -1 } else { -1 }
+    let stopped: bool = if v.get_view("stopped") is .Some(s) { s.as_bool() ?? false } else { false }
+    .Some(Report { error, code: code.to_i32(), stopped, ended: words(v, "ended"), left: words(v, "left") })
+}
+
+// ---- in the keeper ----
+
+/// Runs `args` (the program and its arguments) and everything it starts, to the end.
+pub fn keep(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.Host } {
+    let r: Report = try { watch(args)? } catch { bfazai.sys.SysError { code, what } => Report { error: bfazai.sys.SysError { code, what }.text() } }
+    let _ = bfazai.sys.write_some(bfazai.sys.REPORT_FD, std.bytes.of_str("${r.json()}\n"))
+}
+
+fn watch(args: Vec<str>) -> Report needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    if args.is_empty() { fail bfazai.sys.SysError { code: 22, what: "keep a command" } }
+    let signals: i32 = bfazai.sys.become_keeper()?
+    let leader: i32 = bfazai.sys.start_leader(args[0], args)?
+    bfazai.sys.leave_stdio()
+    let r: Report = Report {}
+    // Until the command exits or is to stop.
+    let running: bool = true
+    while running {
+        let fds: Vec<bfazai.sys.PollFd> = [
+            bfazai.sys.PollFd { fd: bfazai.sys.CONTROL_FD, events: bfazai.sys.POLLIN, revents: 0 },
+            bfazai.sys.PollFd { fd: signals, events: bfazai.sys.POLLIN, revents: 0 },
+        ]
+        let _ = bfazai.sys.wait(mut fds, 1000)
+        if fds[0].revents != 0 || (fds[1].revents != 0 && bfazai.sys.asked_to_end(signals)) {
+            r.stopped = true
+            running = false
+        }
+        if bfazai.sys.collect(leader) is .Some(e) {
+            running = false
+            r.stopped = false
+            r.code = if e is .Code(n) { n } else { -1 }
+        }
+    }
+    let limits: bfazai.ending.Limits = bfazai.ending.Limits {}
+    if r.stopped { limits.settle = 0 }
+    let end: bfazai.ending.Ending = bfazai.ending.begin(limits, std.sys.Clock.now())
+    loop {
+        let _ = bfazai.sys.collect(leader)
+        let .Some(all) = bfazai.sys.below(bfazai.sys.my_pid()) else {
+            r.error = "can't see what the command started"
+            break
+        }
+        match end.step(all, std.sys.Clock.now()) {
+            .Wait => {},
+            // A refusal shows as a process that stays.
+            .Ask(some) => for p in some { let _ = bfazai.sys.end_process(p, false) },
+            .Force => for p in all { let _ = bfazai.sys.end_process(p, true) },
+            .Over { left } => {
+                r.left = left.clone()
+                break
+            },
+        }
+        let _ = bfazai.sys.wait_one(signals, bfazai.sys.POLLIN, ROUND)
+        let _ = bfazai.sys.asked_to_end(signals)
+    }
+    if !r.stopped { r.ended = std.mem.take(mut end.ended) }
+    r
+}
+
+// ---- in bfazai ----
+
+/// A command under its keeper, as the daemon sees it.
+pub struct Kept {
+    pub child: bfazai.sys.Child
+    control: i32
+    report: i32
+    said: std.bytes.Bytes
+    /// When a keeper that was told to stop counts as stuck, 0 before that.
+    patience: u64 = 0
+}
+
+pub enum State {
+    Running
+    Over(Report)
+    /// The keeper went away without a word: what the command started may still run.
+    Lost
+}
+
+/// How a keeper is started.
+pub enum Starter {
+    /// As this program with the hidden command.
+    Bfazai
+    /// As the test that runs, by its number: `stood_in` finds the rest in the program's name.
+    Test(str)
+}
+
+/// Starts a command below a keeper. `env` is the whole environment.
+pub fn start(how: Starter, move s: bfazai.sys.Spawn) -> Kept needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.sys.SysError } {
+    let argv: Vec<str> = match how {
+        .Bfazai => ["bfazai", NAME.clone()],
+        .Test(number) => ["$NAME ${bfazai.list(s.argv.map { a => std.json.encode(a) })}", number.clone()],
+    }
+    if how is .Bfazai { for a in s.argv { argv.push(a.clone()) } }
+    s.argv = argv
+    s.program = bfazai.sys.own_program()
+    let k: bfazai.sys.KeptChild = bfazai.sys.spawn_keeper(move s)?
+    Kept { child: k.child, control: k.control, report: k.report, said: std.bytes.Bytes.new() }
+}
+
+/// Stops the command and all it started. `look` tells when that is done.
+pub fn Kept.stop(mut k: Kept, now: u64) needs { bfazai.sys.Sys } {
+    if k.patience != 0 { return }
+    k.patience = now + bfazai.ending.Limits {}.total() + SLACK
+    bfazai.sys.close(k.control)
+    k.control = -1
+}
+
+/// What the keeper says by now. After anything but `.Running` it is about to exit, and `child` is only
+/// left to be reaped and its pipes to be read.
+pub fn Kept.look(mut k: Kept, now: u64) -> State needs { bfazai.sys.Sys } {
+    let got: bfazai.sys.Got = bfazai.sys.read_some(k.report, mut k.said, REPORT_MAX)
+    let whole: bool = !k.said.is_empty() && k.said.byte(k.said.len() - 1) == '\n'
+    let stuck: bool = k.patience != 0 && now >= k.patience
+    if !whole && got != .Closed && !stuck && k.said.len() < REPORT_MAX { return .Running }
+    let r: Option<Report> = if whole { parse(k.said.view_of()) } else { .None }
+    // Its death takes the command along.
+    if r is .None { let _ = k.child.kill_group() }
+    for fd in [k.control, k.report] { bfazai.sys.close(fd) }
+    k.control = -1
+    k.report = -1
+    if r is .Some(x) { .Over(x.clone()) } else { .Lost }
+}
+
+/// The descriptor that has something to read when `look` does.
+pub fn Kept.ready_fd(k: Kept) -> i32 { k.report }
+
+// ---- for tests ----
+
+/// For a test, which begins with `if stood_in() { return }`: it is started again as the keeper.
+pub fn pretend() -> Starter needs { std.sys.Env } {
+    let args: Vec<str> = std.os.args()
+    .Test(if args.is_empty() { "0" } else { args[0].clone() })
+}
+
+/// Whether this process was started by `pretend`; then it has done a keeper's work.
+pub fn stood_in() -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    let name: str = bfazai.sys.own_name()
+    if !name.starts_with("$NAME [") { return false }
+    let args: Vec<str> = []
+    let all: std.json.Value = std.json.Value.parse(name[NAME.len() + 1..name.len()]) catch { std.json.Bad { .. } => std.json.Value.Null }
+    for i in 0..all.len() { if all.at_view(i) is .Some(x) { args.push(x.as_str() ?? "") } }
+    keep(args)
+    true
+}

@@ -1,0 +1,38 @@
+namespace bfazai.ending
+
+fn proc(pid: i32, name: str) -> bfazai.sys.Proc { bfazai.sys.Proc { pid, start: 1, parent: 1, group: pid, name: name.clone() } }
+
+fn pids(a: Act) -> str {
+    match a {
+        .Wait => "wait",
+        .Ask(all) => "ask ${std.text.join(all.map { p => "${p.pid}" }, " ")}",
+        .Force => "force",
+        .Over { left } => "over ${std.text.join(left, " ")}",
+    }
+}
+
+test "what stays is asked once, then forced, then named" {
+    let l: Limits = Limits {}
+    let e: Ending = begin(l, 0)
+    let sleeper: bfazai.sys.Proc = proc(5, "sleep")
+    assert pids(e.step([sleeper.clone()], l.settle - 1)) == "wait" && e.ended.is_empty()
+    assert pids(e.step([sleeper.clone()], l.settle)) == "ask 5" && e.ended == ["sleep"]
+    assert pids(e.step([sleeper.clone()], l.settle + 1)) == "wait"
+    // One that began meanwhile is asked too.
+    assert pids(e.step([sleeper.clone(), proc(6, "late")], l.settle + 2)) == "ask 6"
+    assert pids(e.step([sleeper.clone()], l.settle + l.grace)) == "force"
+    assert pids(e.step([sleeper.clone()], l.total())) == "over sleep"
+}
+
+test "what ends by itself in time is not named" {
+    let e: Ending = begin(Limits {}, 0)
+    assert pids(e.step([proc(5, "sleep")], 1)) == "wait"
+    assert pids(e.step([], 2)) == "over " && e.ended.is_empty()
+}
+
+test "names are few, distinct and harmless" {
+    assert names([proc(1, "b"), proc(2, "a"), proc(3, "b"), proc(4, "\u{202e}\n ")]) == ["a", "a program without a name", "b"]
+    let many: Vec<bfazai.sys.Proc> = []
+    for i in 0..20 { many.push(proc(i.to_i32(), "p$i")) }
+    assert names(many).len() == 8
+}

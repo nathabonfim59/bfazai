@@ -135,6 +135,10 @@ pub struct Brain {
     held: bool = false
     next_health: u64 = 0
     closed: bool = false
+    /// The commands started for a request, see `bfazai.origin`.
+    pub commands: bfazai.origin.Commands = bfazai.origin.Commands {}
+    /// See `Brain.question`.
+    questions: Questions = Questions {}
 }
 
 pub fn new(settings: bfazai.config.Settings, exe: str, socket: str, move hud: bfazai.hud.Hud) -> Brain needs { bfazai.sys.Sys, std.sys.Host } {
@@ -401,6 +405,7 @@ fn fail_turn(mut b: Brain, msg: str) needs { bfazai.sys.Sys, std.sys.Host } {
 pub fn Brain.cancel(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } { stop_turn(mut b, "cancelled") }
 
 fn stop_turn(mut b: Brain, reason: str) needs { bfazai.sys.Sys, std.sys.Host } {
+    b.drop_question()
     if b.turn.phase == .None { return }
     deny_pending(mut b, false)
     turn_done(mut b, true)
@@ -723,6 +728,7 @@ pub fn Brain.browser(mut b: Brain, to: Caller, method: str, params: std.json.Val
 /// The other end of a connection is gone, and with it whoever wanted its calls.
 pub fn Brain.hung_up(mut b: Brain, conn: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     b.tools.browser.hung_up(conn)
+    b.asker_left(conn)
     let i: u64 = 0
     while i < b.calls.len() {
         if b.calls[i].from.conn == conn { stop_call(mut b, i, CALL_CANCELLED, "Cancelled", true) } else { i += 1 }
@@ -848,6 +854,7 @@ fn deny_pending(mut b: Brain, record: bool) needs { std.sys.Host } {
 
 /// The approval the user is being asked for.
 pub fn Brain.pending(b: Brain) -> Option<bfazai.Approval> {
+    if b.shown() is .Some(a) { return .Some(a.clone()) }
     if b.calls.is_empty() || b.calls[0].stage != .Asking { .None } else { b.calls[0].approval.clone() }
 }
 
@@ -855,6 +862,7 @@ pub fn Brain.pending(b: Brain) -> Option<bfazai.Approval> {
 pub fn Brain.decide(mut b: Brain, allow: bool) -> bool needs { bfazai.sys.Sys, std.sys.Host } { settle(mut b, allow, std.sys.Clock.now()) }
 
 fn settle(mut b: Brain, allow: bool, now: u64) -> bool needs { bfazai.sys.Sys, std.sys.Host } {
+    if b.answer_question(allow, now) { return true }
     let .Some(a) = b.pending() else { return false }
     let late: bool = now >= a.expires
     if !allow || late {
@@ -882,6 +890,8 @@ fn Call.clone_head(c: Call) -> Call {
 
 fn work(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host } {
     while !b.calls.is_empty() {
+        // While a question is up nothing new begins.
+        if b.shown() is .Some(_) && b.calls[0].stage != .Running { return }
         match b.calls[0].stage {
             .New => {
                 let left: u64 = b.calls.len()
@@ -956,7 +966,7 @@ pub fn Brain.watch(b: Brain, mut fds: Vec<bfazai.sys.PollFd>) {
 /// When `tick` has something to do without input.
 pub fn Brain.due(b: Brain) -> u64 {
     let at: u64 = b.next_health
-    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due()]
+    let sooner: Vec<u64> = [b.hud.due(), b.tools.browser.due(), b.question_due()]
     for s in b.session { sooner.push(s.agent.due()) }
     for d in b.voice { sooner.push(d.due()) }
     for d in b.old_voice { sooner.push(d.due()) }
@@ -995,6 +1005,7 @@ pub fn Brain.tick(mut b: Brain, now: u64) needs { bfazai.sys.Sys, std.sys.Host }
     hear_claude(mut b, now)
     finish_resume(mut b)
     prompt(mut b)
+    b.ask_next(now)
     work(mut b, now)
     for d in mut b.old_voice { let _ = d.pump(now) }
     b.old_voice.retain { d => !d.over() }
