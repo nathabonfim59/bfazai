@@ -3,6 +3,7 @@ import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Capsule from './Capsule.vue'
 import Wave from './Wave.vue'
 import { withBase } from 'vitepress'
+import { saying, still, system } from './visitor'
 import telas from '../../../docs/images/canvas-prs.webp'
 import navegador from '../../../docs/images/hero/navegador.webp'
 import raioX from '../../../docs/images/hero/navegador-raio-x.webp'
@@ -58,8 +59,7 @@ function hear(i: number) {
       speaking.value = false
       return later(550, effect)
     }
-    // Long words take longer to say.
-    later(110 + 26 * words[said.value++].length, step)
+    later(saying(words[said.value++]), step)
   }
   later(350, step)
 }
@@ -83,8 +83,27 @@ function toggle() {
   else clearTimeout(timer)
 }
 
+/** The other pictures load after the first one, so that it shows sooner. */
+const rest = ref(false)
+const mine = ref('')
+const NAMES: Record<string, string> = { linux: 'Linux', macos: 'macOS', windows: 'Windows' }
+
+let from: { x: number, y: number } | undefined
+function touch(e: TouchEvent) { from = { x: e.touches[0].clientX, y: e.touches[0].clientY } }
+/** A finger drawn across the picture goes to the next one, or back. */
+function lift(e: TouchEvent) {
+  if (!from) return
+  const x = e.changedTouches[0].clientX - from.x
+  const y = e.changedTouches[0].clientY - from.y
+  if (Math.abs(x) > 40 && Math.abs(x) > 2 * Math.abs(y)) move(x < 0 ? 1 : -1)
+  from = undefined
+}
+
 onMounted(() => {
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  mine.value = system()
+  if (document.readyState === 'complete') rest.value = true
+  else addEventListener('load', () => { rest.value = true }, { once: true })
+  if (still()) return
   playing.value = true
   effect()
 })
@@ -97,7 +116,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       <h1><span class="past">Digitar código já ficou para trás.</span> <span>Mexer no computador é o próximo.</span></h1>
       <p class="lead">Você fala e o bfazai faz: olha a tela, clica, digita e roda comandos no seu computador. Grátis, de código aberto, para Windows, macOS e Linux.</p>
       <p class="actions">
-        <a class="btn main" :href="withBase('/instalar')">Instalar</a>
+        <a class="btn main" :href="withBase(mine ? `/instalar#${mine}` : '/instalar')">Instalar{{ mine ? ` no ${NAMES[mine]}` : '' }}</a>
         <a class="btn" :href="repo">Ver o código</a>
       </p>
     </div>
@@ -111,10 +130,10 @@ onBeforeUnmount(() => clearTimeout(timer))
           <button type="button" aria-label="Próximo exemplo" @click="move(1)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg></button>
         </span>
       </figcaption>
-      <div class="screens">
+      <div class="screens" @touchstart.passive="touch" @touchend.passive="lift">
         <div v-for="(s, i) in slides" :key="s.name" class="screen" :class="{ on: shown === i }" :aria-hidden="shown !== i">
-          <img :src="s.screen" width="956" height="580" :alt="s.alt">
-          <div v-if="s.xray" class="xray"><i class="cut" /><img class="cut" :src="s.xray" width="956" height="506" alt=""></div>
+          <img :src="i === 0 || rest ? s.screen : undefined" :fetchpriority="i === 0 ? 'high' : undefined" width="956" height="580" :alt="s.alt">
+          <div v-if="s.xray" class="xray"><i class="cut" /><img class="cut" :src="rest ? s.xray : undefined" width="956" height="506" alt=""></div>
         </div>
       </div>
       <div class="hud">
@@ -162,7 +181,7 @@ figcaption { position: relative; display: flex; justify-content: space-between; 
   .keys { opacity: 0; }
   .stage:hover .keys, .stage:focus-within .keys { opacity: 1; }
 }
-.screens { position: relative; aspect-ratio: 956 / 580; border-radius: 14px; border: 1px solid #34373f; overflow: hidden; background: #080808; box-shadow: 0 24px 70px #000a; }
+.screens { position: relative; aspect-ratio: 956 / 580; border-radius: 14px; border: 1px solid #34373f; overflow: hidden; touch-action: pan-y pinch-zoom; background: #080808; box-shadow: 0 24px 70px #000a; }
 .screen { position: absolute; inset: 0; opacity: 0; transition: opacity .35s; }
 .screen.on { opacity: 1; }
 .screen > img { width: 100%; height: 100%; object-fit: cover; }

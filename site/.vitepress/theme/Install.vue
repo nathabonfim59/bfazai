@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
+import { system } from './visitor'
 
 defineProps<{ repo: string }>()
 
@@ -11,11 +12,7 @@ const systems = [
 ]
 /** The reader's own system, whose button stands out. */
 const mine = ref('')
-onMounted(() => {
-  const ua = navigator.userAgent
-  if (/Android|iPhone|iPad/.test(ua)) return
-  mine.value = /Windows/.test(ua) ? 'windows' : /Mac OS X/.test(ua) ? 'macos' : /Linux/.test(ua) ? 'linux' : ''
-})
+onMounted(() => { mine.value = system() })
 </script>
 
 <template>

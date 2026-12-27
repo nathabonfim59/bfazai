@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
 import AskRow from './AskRow.vue'
+import Capsule from './Capsule.vue'
 import Hero from './Hero.vue'
 import Install from './Install.vue'
 import PluginGrid from './PluginGrid.vue'
-import listening from '../../../docs/images/capsule-listening.webp'
-import acting from '../../../docs/images/capsule-acting.webp'
-import paused from '../../../docs/images/capsule-paused.webp'
+import SayRow from './SayRow.vue'
+import StopRow from './StopRow.vue'
 import done from '../../../docs/images/capsule-done.webp'
 
 const repo = 'https://github.com/nathabonfim59/bfazai'
@@ -30,11 +30,11 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
     <section>
       <h2>Um pedido, do começo ao fim</h2>
       <ol class="turn">
-        <li><div><h3>Você fala</h3><p>Aperte o atalho e peça do seu jeito. O texto aparece enquanto você fala.</p></div><img :src="listening" width="420" height="40" loading="lazy" alt="Cápsula ouvindo o pedido"></li>
-        <li><div><h3>Ele faz</h3><p>Cada passo aparece na cápsula, no alto ou embaixo da tela.</p></div><img :src="acting" width="310" height="40" loading="lazy" alt="Cápsula mostrando o passo “Opening Pull requests”"></li>
+        <SayRow />
+        <li><div><h3>Ele faz</h3><p>Cada passo aparece na cápsula, no alto ou embaixo da tela.</p></div><Capsule step="Opening Pull requests" /></li>
         <AskRow />
         <li><div><h3>Ele responde</h3><p>A resposta fica na tela e, se você quiser, é lida em voz alta.</p></div><img :src="done" width="420" height="114" loading="lazy" alt="Cápsula com a resposta: São 13 PRs abertas, 12 podem entrar e uma é melhor esperar"></li>
-        <li><div><h3>Mexeu no mouse, ele para</h3><p>A qualquer momento, encoste no mouse ou no teclado e ele solta tudo na hora. <a :href="withBase('/seguranca')">Como ele se mantém sob controle</a></p></div><img :src="paused" width="420" height="108" loading="lazy" alt="Cápsula em pausa: You moved the mouse, com os botões Cancel e Continue"></li>
+        <StopRow />
       </ol>
     </section>
 
@@ -80,13 +80,14 @@ h3 { font-size: 1.15rem; font-weight: 640; }
 p { max-width: 62ch; }
 .ld > section { padding: 96px 0 0; }
 .ld > .hero + section { padding-top: 56px; }
-section p a, .agents a { color: var(--vp-c-brand-1); font-weight: 550; text-underline-offset: 4px; text-decoration: underline; }
+section p a, .turn :deep(p a), .agents a { color: var(--vp-c-brand-1); font-weight: 550; text-underline-offset: 4px; text-decoration: underline; }
 .intro { margin-top: 14px; text-wrap: pretty; color: var(--vp-c-text-2); font-size: 1.05rem; }
 dl { margin: 0; }
 dt { font-weight: 640; }
 dd { margin: 0; color: var(--vp-c-text-2); }
 .agents { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 28px; margin-top: 30px; }
 .agents > div { padding-top: 16px; border-top: 1px solid #3a3e48; }
+.agents a { white-space: nowrap; }
 .agents dt { font-size: 1.15rem; margin-bottom: 4px; }
 .turn { list-style: none; margin: 30px 0 0; padding: 0; }
 .turn :deep(li) { display: grid; grid-template-columns: 1fr 420px; gap: 40px; align-items: center; padding: 26px 0; border-top: 1px solid var(--vp-c-divider); }
