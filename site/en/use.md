@@ -55,6 +55,7 @@ In **Settings** you choose the agent, the model and when it should ask:
 ![Settings page: agent, model, effort and when to ask](../../docs/images/settings.webp)
 
 - **Conversation language** sets the language you talk in: Portuguese, English or automatic.
+- **Interface language** changes the language of the window, the capsule and the tray menu. Automatic follows the system.
 - **Voice** turns on [spoken answers](./voice).
 
 ## From the terminal

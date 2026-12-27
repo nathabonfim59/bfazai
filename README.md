@@ -5,7 +5,7 @@
 </p>
 
 <h3 align="center"><a href="https://nathabonfim59.github.io/bfazai/">See it at work: nathabonfim59.github.io/bfazai</a></h3>
-<p align="center">What it does and how to install it, in Portuguese</p>
+<p align="center">What it does and how to install it, in English and Portuguese</p>
 
 Speak or type a request and Claude, Codex or OpenCode carries it out on your desktop (Wayland, Windows or macOS): it looks at the screen,
 clicks, types and runs commands, and stops the moment you touch the mouse or keyboard.
@@ -31,21 +31,21 @@ all in this repository.
 **Arch.** Download first: given the link, `pacman` looks for a package signature that the release doesn't have.
 
 ```
-curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.1/bfazai-0.5.1-1-x86_64.pkg.tar.zst
-sudo pacman -U ./bfazai-0.5.1-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.6.0/bfazai-0.6.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./bfazai-0.6.0-1-x86_64.pkg.tar.zst
 ```
 
 **Debian 12, Ubuntu 22.04 or later**
 
 ```
-curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.1/bfazai_0.5.1-1_amd64.deb
-sudo apt install ./bfazai_0.5.1-1_amd64.deb
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.6.0/bfazai_0.6.0-1_amd64.deb
+sudo apt install ./bfazai_0.6.0-1_amd64.deb
 ```
 
 **Fedora**
 
 ```
-sudo dnf install https://github.com/nathabonfim59/bfazai/releases/download/v0.5.1/bfazai-0.5.1-1.x86_64.rpm
+sudo dnf install https://github.com/nathabonfim59/bfazai/releases/download/v0.6.0/bfazai-0.6.0-1.x86_64.rpm
 ```
 
 **Other Linux** with glibc 2.34 or later: the `linux` archive, whose `usr` folder goes over yours.
@@ -256,7 +256,7 @@ blood test      # never touches your desktop
 blood check && blood lint
 ```
 
-A tag like `v0.5.1` builds every package on GitHub, starts each one and makes a draft release
+A tag like `v0.6.0` builds every package on GitHub, starts each one and makes a draft release
 (`.github/workflows/release.yml`). A push to the branch `packages` does it without a release. The version is in
 `core.blood`, `package.blood` and `extension/manifest.json`.
 

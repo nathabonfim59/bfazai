@@ -3,8 +3,6 @@ import { ref } from 'vue'
 import '@fontsource-variable/noto-sans'
 import { useWords } from './words'
 
-// The names are the app's own, in Settings > Ask before.
-const modes = ['Important steps', 'Every change', 'Commands only', 'Yolo']
 const w = useWords()
 const on = ref(0)
 </script>
@@ -16,7 +14,7 @@ const on = ref(0)
       <p aria-live="polite">{{ w.turn.modes[on] }}</p>
       <fieldset>
         <legend>{{ w.turn.when }}</legend>
-        <label v-for="(m, i) in modes" :key="m"><input v-model="on" type="radio" name="ask" :value="i"><span>{{ m }}</span></label>
+        <label v-for="(m, i) in w.turn.names" :key="m"><input v-model="on" type="radio" name="ask" :value="i"><span>{{ m }}</span></label>
       </fieldset>
     </div>
     <img :class="{ off: on === 3 }" :src="w.turn.approval" width="420" height="229" loading="lazy" :alt="w.turn.approvalAlt">

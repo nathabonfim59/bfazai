@@ -32,7 +32,7 @@ const w = useWords()
       <h2>{{ w.turn.title }}</h2>
       <ol class="turn">
         <SayRow />
-        <li><div><h3>{{ w.turn.act }}</h3><p>{{ w.turn.actWhat }}</p></div><Capsule step="Opening Pull requests" /></li>
+        <li><div><h3>{{ w.turn.act }}</h3><p>{{ w.turn.actWhat }}</p></div><Capsule :step="w.turn.step" /></li>
         <AskRow />
         <li><div><h3>{{ w.turn.answers }}</h3><p>{{ w.turn.answersWhat }}</p></div><img :src="w.turn.done" width="420" :height="w.turn.doneTall" loading="lazy" :alt="w.turn.doneAlt"></li>
         <StopRow />

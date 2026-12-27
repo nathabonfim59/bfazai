@@ -4,7 +4,6 @@ import { withBase } from 'vitepress'
 import Capsule from './Capsule.vue'
 import { still } from './visitor'
 import { useWords } from './words'
-import paused from '../../../docs/images/capsule-paused.webp'
 
 /** It works until the reader moves the mouse, as in the app. Without a mouse it shows the end: stopped. */
 const stopped = ref(true)
@@ -48,10 +47,10 @@ onBeforeUnmount(() => { removeEventListener('pointermove', moved); seen?.disconn
     <div class="both">
       <Transition name="stop">
         <div v-if="stopped" class="paused">
-          <img :src="paused" width="420" height="108" loading="lazy" :alt="w.turn.pausedAlt">
+          <img :src="w.turn.paused" width="420" height="108" loading="lazy" :alt="w.turn.pausedAlt">
           <button type="button" :aria-label="w.turn.cancel" @click="go" /><button type="button" :aria-label="w.turn.goOn" @click="go" />
         </div>
-        <Capsule v-else step="Opening Pull requests" />
+        <Capsule v-else :step="w.turn.step" />
       </Transition>
     </div>
   </li>
