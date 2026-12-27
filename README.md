@@ -62,8 +62,10 @@ bind `bfazai ctl talk` and `bfazai ctl type` to keys in your compositor; `packag
 doesn't know its developer, so the first time allow it in System Settings, Privacy & Security, Open Anyway. Then turn on
 Accessibility, Input Monitoring and Screen Recording for it there. macOS asks for them again after each update.
 
-**Windows.** Unzip it into a folder that stays, and start `bfazaiw.exe`. SmartScreen doesn't know it either: More info, Run
-anyway. `bfazai.exe` is for a terminal.
+**Windows.** Run the `setup.exe`, `x86_64` for most computers and `arm64` for ARM. SmartScreen doesn't know it either: More
+info, Run anyway. It installs for you alone, without an administrator, into `%LOCALAPPDATA%\Programs\bfazai`; running a newer
+one updates it, and removing it keeps your settings and conversations unless you say otherwise. Or unzip the `zip` into a
+folder that stays, and start `bfazaiw.exe`. `bfazai.exe` is for a terminal.
 
 ![The Setup page: every check is green, and the shortcuts are below](docs/images/setup.webp)
 
@@ -243,7 +245,7 @@ dropped, the turn goes on, and the capsule says so.
 ## Not in this version
 
 - A window list on compositors without niri's or sway's socket or `wlr-foreign-toplevel`
-- An installer for Windows, and an app for macOS that Apple knows
+- An installer for Windows and an app for macOS that are signed
 
 ## Work on it
 
