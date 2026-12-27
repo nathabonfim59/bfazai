@@ -85,7 +85,6 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
         <li><a :href="withBase('/instalar#macos')"><strong>macOS</strong><span>macOS 15 ou mais novo, Apple silicon ou Intel.</span></a></li>
         <li><a :href="withBase('/instalar#windows')"><strong>Windows</strong><span>Um zip, sem instalador. x64 ou ARM.</span></a></li>
       </ul>
-      <p class="warn"><strong>É experimental.</strong> O bfazai controla seu mouse e seu teclado e roda comandos, então fique de olho. O uso diário é no Linux; no Windows e no macOS ele só foi testado em máquinas de teste.</p>
     </section>
 
     <footer>
@@ -129,7 +128,6 @@ section p a, .data a { color: var(--vp-c-brand-1); font-weight: 550; text-underl
 .os strong { font-size: 1.15rem; color: var(--vp-c-brand-1); }
 .os span { color: var(--vp-c-text-2); }
 .os a:hover strong { text-decoration: underline; text-underline-offset: 4px; }
-.warn { margin-top: 28px; padding: 16px 20px; max-width: none; border-radius: 10px; background: #2a2112; color: #ecd9b0; }
 footer { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 72px; padding: 28px 0 48px; border-top: 1px solid var(--vp-c-divider); color: var(--vp-c-text-2); }
 footer a:hover { color: var(--vp-c-text-1); }
 a:focus-visible { outline: 2px solid #ff8a97; outline-offset: 3px; border-radius: 6px; }
