@@ -44,12 +44,13 @@ pub fn take_agreed(to: Settings, from: Settings) -> Settings {
     out.allow_html = from.allow_html
     out.agent = from.agent.clone()
     out.model = from.model.clone()
+    out.custom_models = from.custom_models
     out
 }
 
 /// Whether those settings are the same in both.
 pub fn same_agreed(a: Settings, b: Settings) -> bool {
-    a.approvals == b.approvals && a.need_takeover == b.need_takeover && a.allow_html == b.allow_html && agent_of(a) == agent_of(b) && a.model == b.model
+    a.approvals == b.approvals && a.need_takeover == b.need_takeover && a.allow_html == b.allow_html && agent_of(a) == agent_of(b) && a.model == b.model && a.custom_models == b.custom_models
 }
 
 /// From the most questions to the fewest.
@@ -82,12 +83,13 @@ pub fn judge(found: Settings, was: Settings) -> Judged {
         use.allow_html = false
         weaker.push("HTML pages: plugins and the agent may show their own.")
     }
-    // A model belongs to its agent, so the two go together.
-    if agent_of(found) != agent_of(was) || found.model != was.model {
+    // A model belongs to its agent and to where that takes models from, so the three go together.
+    if agent_of(found) != agent_of(was) || found.model != was.model || found.custom_models != was.custom_models {
         use.agent = was.agent.clone()
         use.model = was.model.clone()
+        use.custom_models = was.custom_models
         let model: str = if found.model == "" { "its usual model" } else { "the model ${bfazai.quote(found.model)}" }
-        weaker.push("Agent: ${bfazai.agent.kind(found.agent).name()} with $model. It gets your requests and your screen.")
+        weaker.push("Agent: ${bfazai.agent.kind(found.agent).name()} with $model${if found.custom_models { ", and the providers in its own settings" } else { "" }}. It gets your requests and your screen.")
     }
     Judged { use, weaker, found: found.clone() }
 }
@@ -99,6 +101,7 @@ fn guarded(s: Settings) -> bfazai.Obj {
     o.flag("allow_html", s.allow_html)
     o.text("agent", agent_of(s))
     o.text("model", s.model)
+    o.flag("custom_models", s.custom_models)
     o
 }
 
@@ -141,9 +144,10 @@ fn keep_agreed(s: Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfaza
         if s.approvals != old.was.approvals { a.approvals = s.approvals }
         if s.need_takeover != old.was.need_takeover { a.need_takeover = s.need_takeover }
         if s.allow_html != old.was.allow_html { a.allow_html = s.allow_html }
-        if agent_of(s) != agent_of(old.was) || s.model != old.was.model {
+        if agent_of(s) != agent_of(old.was) || s.model != old.was.model || s.custom_models != old.was.custom_models {
             a.agent = s.agent.clone()
             a.model = s.model.clone()
+            a.custom_models = s.custom_models
         }
         if !same_agreed(a, s) {
             c.asked = .Some(a)
@@ -164,7 +168,7 @@ pub fn forget_asked() needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
 /// user didn't choose.
 fn judged(found: Settings, copy: Option<Copy>) -> Judged {
     let .Some(c) = copy else {
-        let j: Judged = judge(found, Settings { agent: found.agent.clone(), model: found.model.clone() })
+        let j: Judged = judge(found, Settings { agent: found.agent.clone(), model: found.model.clone(), custom_models: found.custom_models })
         j.never = !j.weaker.is_empty()
         return j
     }

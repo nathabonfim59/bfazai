@@ -69,6 +69,8 @@ pub struct Config {
     pub tools: Vec<str> = []
     /// Only find out which models there are.
     pub list: bool = false
+    /// The user's own models count, see `own.blood`.
+    pub custom: bool = false
 }
 
 /// What a turn reports.
@@ -121,6 +123,8 @@ pub struct Agent {
     /// The user's login file and what it held, when the agent works with a copy of it.
     login: str = ""
     login_was: Vec<u8> = []
+    /// Claude Code's own settings send it to another server, and the user wants that.
+    away: bool = false
 }
 
 fn args(c: Config) -> Vec<str> {
@@ -210,7 +214,9 @@ pub fn start(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { 
             fail bfazai.Fail { msg: e.text() }
         }
     }
-    over(child, dir, secrets, c.past.clone())
+    let a: Agent = over(child, dir, secrets, c.past.clone())
+    a.away = c.custom && claude_away()
+    a
 }
 
 fn over(child: bfazai.sys.Child, dir: str, secrets: Vec<str>, past: Vec<Past>) -> Agent {
@@ -408,8 +414,8 @@ fn handle(mut a: Agent, line: Vec<u8>, mut out: Vec<Event>) -> str {
 }
 
 /// Checks that Claude runs as asked: only bfazai's tools, only bfazai's server, nothing approved by
-/// itself, and the subscription login.
-fn verify(v: std.json.Value) -> str {
+/// itself, and the subscription login, unless it is `away` at a server of the user's.
+fn verify(v: std.json.Value, away: bool) -> str {
     let tools: std.json.Value = sub(v, "tools")
     if tools.len() == 0 { return "Claude reported no tools; the bfazai MCP server did not load" }
     for i in 0..tools.len() {
@@ -426,12 +432,12 @@ fn verify(v: std.json.Value) -> str {
     let mode: str = text_of(v, "permissionMode")
     if mode != "default" && mode != "manual" { return "Claude is in permission mode ${bfazai.quote(bfazai.clip(mode, 40))}" }
     let source: str = text_of(v, "apiKeySource")
-    if source != "none" && source != "oauth" { return "Claude is not using the subscription login (credential source ${bfazai.quote(bfazai.clip(source, 40))})" }
+    if !away && source != "none" && source != "oauth" { return "Claude is not using the subscription login (credential source ${bfazai.quote(bfazai.clip(source, 40))})" }
     ""
 }
 
 fn on_init(mut a: Agent, v: std.json.Value, mut out: Vec<Event>) -> str {
-    let bad: str = verify(v)
+    let bad: str = verify(v, a.away)
     if bad != "" { return bad }
     let list: std.json.Value = sub(v, "tools")
     let names: Vec<str> = []

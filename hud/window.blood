@@ -431,7 +431,11 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
     if w.pages.tab == 1 && engine != "" && !w.runs.any({ r => r.errand == look }) { w.voice(exe, "list $engine") }
     let agent: str = w.pages.unlisted()
     let models: Errand = .Models(agent.clone())
-    if w.pages.tab == 1 && agent != "" && !w.runs.any({ r => r.errand == models }) { w.start([exe.clone(), "models", agent], models) }
+    if w.pages.tab == 1 && agent != "" && !w.runs.any({ r => r.errand == models }) { 
+        let argv: Vec<str> = [exe.clone(), "models"]
+        for x in agent.split(" ") { argv.push(x.clone()) }
+        w.start(argv, models)
+    }
 }
 
 /// Asks a voice run to end by closing what it reads from.

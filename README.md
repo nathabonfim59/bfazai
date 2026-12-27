@@ -130,6 +130,23 @@ bfazai's tools, in a private home that is deleted afterwards.
 OpenCode gets a copy of one login without the token that renews it, so a login that has expired, or
 expires within the hour, is refused: use `opencode` once to renew it.
 
+### Custom and local models
+
+Turn on **Custom and local models** in the settings (`custom_models` in `settings.json`) and the list of models also has
+those you set up in the agent itself. `bfazai models opencode custom` prints the same list.
+
+| Agent | Your own models come from |
+|---|---|
+| Claude | `~/.claude/settings.json`: `model`, `modelPicker`, `modelOverrides` and the `ANTHROPIC_…_MODEL` names under `env` |
+| Codex | `~/.codex/config.toml` and its profiles: every `model` with a `model_provider` other than OpenAI, as `provider/model` |
+| OpenCode | the providers in your `opencode.json`, and what it finds by itself in Ollama, LM Studio and vLLM, as `provider/model` |
+
+![The list of models with three from Ollama and LM Studio](docs/images/settings-local.webp)
+
+Choose one that sees pictures: bfazai can't check that for these. Only the chosen model's provider and its key go into
+the agent's private home. If the model can't be reached, bfazai says so and doesn't go on with another one. With Codex you can
+also type `ollama/NAME` or `lmstudio/NAME`. Claude Code may use an API key only when its settings name another server.
+
 ## Plugins
 
 A plugin adds tools for the agent, phrases that run right away without it, and screens of its own. Seven come with
@@ -151,7 +168,7 @@ On Linux they are in `~/.config/bfazai/settings.json` and `~/.local/state/bfazai
 settings of its own it uses fazai's. If those have Yolo mode on, it asks before it keeps that. `bfazai ctl yolo off` asks again.
 
 If something other than bfazai edits `settings.json` so that it asks less, needs no takeover detection,
-allows HTML pages, or uses another agent or model, bfazai asks you at its next start, and that part has no
+allows HTML pages, uses another agent or model, or turns custom models on or off, bfazai asks you at its next start, and that part has no
 effect until you say yes. What you agreed to is kept in `agreed-settings.json`, on Linux in `~/.local/state/bfazai`. When
 that copy is missing or damaged, bfazai asks whether to keep such settings, and until then its defaults count;
 the agent and model stay as they are in `settings.json`. This catches an edit, not a program that rewrites both files.

@@ -46,8 +46,8 @@ test "deleting asks first, and never offers the conversation in use" {
 test "a setting is saved as it is chosen" {
     let p: Pages = Pages {}
     let _ = press(mut p, .Tab(1))
-    assert press(mut p, .Set(3, 3)) is .Save && p.settings.approvals == .Yolo
-    assert press(mut p, .Set(5, 0)) is .Save && p.settings.continue_within == 0
+    assert press(mut p, .Set(4, 3)) is .Save && p.settings.approvals == .Yolo
+    assert press(mut p, .Set(6, 0)) is .Save && p.settings.continue_within == 0
     assert pick(mut p, 1, 2) is .Save && p.settings.model == "sonnet"
     let _ = press(mut p, .Open(MODEL))
     assert press(mut p, .Edit) is .Nothing
@@ -77,6 +77,23 @@ test "each agent has its own models" {
     assert offers(p, .Set(1, 20)) && p.key(.Enter) is .Save && p.settings.model == "a/m19"
     let _ = press(mut p, .Set(0, 1))
     assert p.choices() == [""] && p.unlisted() == "codex"
+}
+
+test "the user's own models join the list when they are wanted" {
+    let p: Pages = Pages { tab: 1 }
+    assert p.unlisted() == "" && fields(p)[CUSTOM].at == 1
+    assert p.act(.Set(CUSTOM, 0)) is .Save && p.settings.custom_models && p.unlisted() == "claude custom"
+    p.models_of = "claude custom"
+    p.models = ["opus", "sonnet", "haiku", "fable", "qwen3-vl:8b"]
+    assert p.unlisted() == "" && p.choices() == ["", "opus", "sonnet", "haiku", "fable", "qwen3-vl:8b"]
+    assert fields(p)[MODEL].options == ["Default", "Opus", "Sonnet", "Haiku", "Fable", "qwen3-vl:8b"]
+    assert p.act(.Set(MODEL, 5)) is .Save && p.settings.model == "qwen3-vl:8b"
+    // Without them the chosen one is gone too, and one of Claude's stays.
+    assert p.act(.Set(CUSTOM, 1)) is .Save && p.settings.model == "" && p.choices().len() == 5
+    p.settings.model = "opus"
+    let _ = p.act(.Set(CUSTOM, 0))
+    assert p.act(.Set(CUSTOM, 1)) is .Save && p.settings.model == "opus"
+    assert p.act(.Set(0, 1)) is .Save && p.act(.Set(CUSTOM, 0)) is .Save && p.unlisted() == "codex custom"
 }
 
 test "setup runs its checks when it is first opened" {
@@ -299,7 +316,7 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         p.edit = .Some("claude-x")
         p.note = "Saved"
         p.ring = true
-        p.focus = .Some(.Set(3, 1))
+        p.focus = .Some(.Set(4, 1))
         all.push(("settings-typing", p.clone(), 980.0, 760.0))
         p = Pages { light, tab: 2, report: good.clone() }
         all.push(("setup", p.clone(), 980.0, 760.0))

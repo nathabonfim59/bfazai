@@ -120,7 +120,7 @@ pub struct Pages {
     pub checking: bool = false
     /// Which part of its turn the wheel is in while checking.
     pub spin: u64 = 0
-    /// The models of an agent that has its own list, and the agent they belong to.
+    /// The models that were listed, and the `listing` they answer.
     pub models: Vec<str> = []
     pub models_of: str = ""
     /// The Voice group of the settings.
@@ -167,16 +167,18 @@ const EFFORTS: [str; 6] = ["", "low", "medium", "high", "xhigh", "max"]
 const MINUTE: u64 = 60_000_000_000
 const WINDOWS: [u64; 5] = [0, 1, 3, 10, 60]
 const MODELS: [str; 5] = ["", "opus", "sonnet", "haiku", "fable"]
+const CLAUDE_NAMES: [str; 5] = ["Default", "Opus", "Sonnet", "Haiku", "Fable"]
 const AGENTS: [str; 3] = ["claude", "codex", "opencode"]
 const AGENT_NAMES: [str; 3] = ["Claude", "Codex", "OpenCode"]
 /// The settings by the number `Do` knows them by.
 const MODEL: u64 = 1
-const APPROVALS: u64 = 3
-const HTML: u64 = 7
-const THEME: u64 = 9
-const LANGUAGE: u64 = 10
+const CUSTOM: u64 = 3
+const APPROVALS: u64 = 4
+const HTML: u64 = 8
+const THEME: u64 = 10
+const LANGUAGE: u64 = 11
 /// Not a setting of bfazai's: the system keeps it.
-const STARTUP: u64 = 11
+const STARTUP: u64 = 12
 /// From how many options on a menu shows where to search.
 const MANY: u64 = 8
 
@@ -210,9 +212,8 @@ fn agent_of(s: bfazai.config.Settings) -> str { if s.agent == "" { "claude" } el
 
 /// The model names behind the options, "" for the default.
 fn Pages.choices(p: Pages) -> Vec<str> {
-    if agent_of(p.settings) == "claude" { return MODELS.to_vec() }
-    let all: Vec<str> = [""]
-    if p.models_of == agent_of(p.settings) { for m in p.models { all.push(m.clone()) } }
+    let all: Vec<str> = if agent_of(p.settings) == "claude" { MODELS.to_vec() } else { [""] }
+    if p.models_of == p.listing() { for m in p.models { if !all.contains(m) { all.push(m.clone()) } } }
     all
 }
 
@@ -220,18 +221,21 @@ fn Pages.model_field(p: Pages) -> Field {
     let all: Vec<str> = p.choices()
     let agent: str = agent_of(p.settings)
     let f: Field = Field { title: "Model", hint: "What the agent thinks with", icon: bfazai.icons.MODEL, options: [], at: index(all, p.settings.model), other: p.settings.model.clone(), menu: true }
-    if agent == "claude" { f.options = ["Default", "Opus", "Sonnet", "Haiku", "Fable"] } else {
-        all[0] = "Default"
-        f.options = all
-        f.hint = if p.models_of != agent { "Finding the models that can see the screen…" } else if p.models.is_empty() { "No models found. Setup says why, and you can type a name." } else { "The models that can see the screen" }
+    all[0] = "Default"
+    f.options = all
+    if agent == "claude" { for i in 1..MODELS.len() { f.options[i] = CLAUDE_NAMES[i].clone() } } else {
+        f.hint = if p.models_of != p.listing() { "Finding the models that can see the screen…" } else if p.models.is_empty() { "No models found. Setup says why, and you can type a name." } else if p.settings.custom_models { "The models that can see the screen, then your own" } else { "The models that can see the screen" }
     }
     f
 }
 
-/// The agent whose models are still to be listed, or "".
+/// What `bfazai models` is asked for: the agent, and whether the user's own models are wanted.
+fn Pages.listing(p: Pages) -> str { "${agent_of(p.settings)}${if p.settings.custom_models { " custom" } else { "" }}" }
+
+/// That, while it is still to be asked, or "". Claude's usual models are known.
 pub fn Pages.unlisted(p: Pages) -> str {
-    let agent: str = agent_of(p.settings)
-    if agent == "claude" || agent == p.models_of { "" } else { agent }
+    let what: str = p.listing()
+    if what == "claude" || what == p.models_of { "" } else { what }
 }
 
 fn fields(p: Pages) -> Vec<Field> {
@@ -248,6 +252,7 @@ fn fields(p: Pages) -> Vec<Field> {
         Field { title: "Agent", hint: "Runs the conversation, with your own login", icon: bfazai.icons.AGENT, options: AGENT_NAMES.to_vec(), at: index(AGENTS.to_vec(), agent_of(s)) },
         p.model_field(),
         Field { title: "Effort", hint: "How long the agent thinks before acting", icon: bfazai.icons.EFFORT, options: ["Default", "Low", "Medium", "High", "X-high", "Max"], at: index(EFFORTS.to_vec(), s.effort), menu: true },
+        Field { title: "Custom and local models", hint: "Also use the models set up in ${bfazai.agent.kind(s.agent).name()}'s own settings, such as Ollama or a gateway", icon: bfazai.icons.MODEL, options: ["On", "Off"], at: yes(s.custom_models), flag: true },
         Field { title: "Ask before", hint: if ask == 3 { "Yolo runs every action, even shell commands, without asking" } else { "Shell commands always ask first, except in Yolo" }, icon: bfazai.icons.SHIELD, options: ["Important steps", "Every change", "Commands only", "Yolo"], at: ask },
         Field { title: "Require takeover detection", hint: if std.os.macos() { "bfazai acts only while it can tell when you touch the mouse or keyboard. On macOS this stays on" } else { "Act only while bfazai can tell when you touch the mouse or keyboard" }, icon: bfazai.icons.MOUSE, options: ["On", "Off"], at: yes(s.need_takeover), flag: true },
         Field { title: "Follow-up window", hint: "Requests within this time continue the same conversation", icon: bfazai.icons.CLOCK, options: ["Never", "1 min", "3 min", "10 min", "1 hour"], at: within, other: if s.continue_within < MINUTE { "Under 1 min" } else { "${s.continue_within / MINUTE} min" } },
@@ -300,7 +305,7 @@ fn Pages.startup_field(p: Pages) -> Field {
 pub fn Pages.is_light(p: Pages) -> bool { if p.settings.theme == "" { p.light } else { p.settings.theme == "light" } }
 
 /// The headings of the settings page and the fields under each.
-const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 3), ("Safety", 3, 5), ("Conversation and screen", 5, 11), ("Start at login", 11, 12)]
+const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 4), ("Safety", 4, 6), ("Conversation and screen", 6, 12), ("Start at login", 12, 13)]
 
 fn Pages.set(mut p: Pages, field: u64, at: u64) {
     if field >= SPEAK_STEPS {
@@ -317,17 +322,22 @@ fn Pages.set(mut p: Pages, field: u64, at: u64) {
         },
         1 => s.model = if at < models.len() { models[at].clone() } else { "" },
         2 => s.effort = EFFORTS[at].clone(),
-        3 => s.approvals = match at {
+        CUSTOM => {
+            s.custom_models = at == 0
+            // One of the user's own has to go too, and which ones those are isn't kept.
+            if at != 0 && !MODELS.any({ m => m == s.model }) { s.model = "" }
+        },
+        APPROVALS => s.approvals = match at {
             0 => .Consequential,
             1 => .Everything,
             2 => .Nothing,
             _ => .Yolo,
         },
-        4 => s.need_takeover = at == 0 || std.os.macos(),
-        5 => s.continue_within = WINDOWS[at] * MINUTE,
-        6 => s.show_overlay = at == 0,
+        5 => s.need_takeover = at == 0 || std.os.macos(),
+        6 => s.continue_within = WINDOWS[at] * MINUTE,
+        7 => s.show_overlay = at == 0,
         HTML => s.allow_html = at == 0,
-        8 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
+        9 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
         THEME => s.theme = THEMES[at].clone(),
         LANGUAGE => s.language = if at == 0 { "" } else { bfazai.config.LANGUAGES[at - 1].clone() },
         _ => {},

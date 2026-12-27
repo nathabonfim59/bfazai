@@ -47,11 +47,15 @@ fn login_problem(answer: str) -> str {
     ""
 }
 
-fn claude() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+fn claude(custom: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Check = Check { name: "Claude Code", ok: "Logged in with a Claude subscription", fix: "Run claude auth login and choose your Claude subscription." }
     let .Some(exe) = bfazai.agent.find("claude") else {
         c.problem = "Claude Code isn't installed"
         c.fix = "Install Claude Code and make sure claude is on your PATH, then log in with claude auth login."
+        return c
+    }
+    if custom && bfazai.agent.claude_away() {
+        c.ok = "Uses the server in Claude Code's own settings"
         return c
     }
     match output([exe, "auth", "status"], bfazai.agent.clean_env()) {
@@ -65,17 +69,17 @@ fn claude() -> Check needs { bfazai.sys.Sys, std.sys.Host } {
 }
 
 /// Codex and OpenCode answer with their models only when a login works.
-fn other_agent(k: bfazai.agent.Kind) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
+fn other_agent(k: bfazai.agent.Kind, custom: bool) -> Check needs { bfazai.sys.Sys, std.sys.Host } {
     let c: Check = Check { name: k.name(), problem: bfazai.agent.missing(k) }
     c.fix = if k == .Codex { "Install Codex, then run codex login and choose your ChatGPT subscription." } else { "Install OpenCode, then run opencode auth login." }
     if c.problem != "" { return c }
-    let models: Vec<str> = bfazai.agent.models(k) catch {
+    let models: Vec<str> = bfazai.agent.models(k, custom) catch {
         bfazai.Fail { msg } => {
             c.problem = msg
             return c
         }
     }
-    c.ok = "Logged in, with ${models.len()} models that can see the screen"
+    c.ok = if custom { "${models.len()} models, your own among them" } else { "Logged in, with ${models.len()} models that can see the screen" }
     c
 }
 
@@ -177,7 +181,7 @@ pub fn run() -> u64 needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail, 
     let settings: bfazai.config.Settings = bfazai.config.current()?
     let kind: bfazai.agent.Kind = bfazai.agent.kind(settings.agent)
     let all: Vec<Check> = [
-        if kind == .Claude { claude() } else { other_agent(kind) },
+        if kind == .Claude { claude(settings.custom_models) } else { other_agent(kind, settings.custom_models) },
         Check { name: "Hex", ok: "Hex is running", problem: bfazai.hex.problem(), fix: "Install Hex and run hex start. Without it, use bfazai ctl ask." },
         takeover(settings.need_takeover),
     ]
