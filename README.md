@@ -141,6 +141,8 @@ those you set up in the agent itself. `bfazai models opencode custom` prints the
 | Codex | `~/.codex/config.toml` and its profiles: every `model` with a `model_provider` other than OpenAI, as `provider/model` |
 | OpenCode | the providers in your `opencode.json`, and what it finds by itself in Ollama, LM Studio and vLLM, as `provider/model` |
 
+![The list of models with three from Ollama and LM Studio](docs/images/settings-local.webp)
+
 Choose one that sees pictures: bfazai can't check that for these. Only the chosen model's provider and its key go into
 the agent's private home. If the model can't be reached, bfazai says so and doesn't go on with another one. With Codex you can
 also type `ollama/NAME` or `lmstudio/NAME`. Claude Code may use an API key only when its settings name another server.
