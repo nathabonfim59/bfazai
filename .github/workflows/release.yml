@@ -111,8 +111,35 @@ jobs:
           timeout 120 scripts/smoke.sh try/*/bfazai.exe ${{ needs.version.outputs.v }}
       - uses: actions/upload-artifact@v7
         with: { name: "windows-${{ matrix.cpu }}", path: dist }
+  # NSIS isn't on GitHub's Windows machines, so the installers are made on Linux from the zips.
+  windows-setup:
+    needs: windows
+    strategy:
+      matrix: { cpu: [x86_64, arm64] }
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update -q && sudo apt-get install -qy --no-install-recommends nsis
+      - uses: actions/download-artifact@v8
+        with: { name: "windows-${{ matrix.cpu }}", path: zip }
+      - run: scripts/windows-setup.sh zip/*.zip dist
+      - uses: actions/upload-artifact@v7
+        with: { name: "setup-windows-${{ matrix.cpu }}", path: dist }
+  windows-installed:
+    needs: [version, windows-setup]
+    strategy:
+      matrix:
+        include: [{ cpu: x86_64, on: windows-2025 }, { cpu: arm64, on: windows-11-arm }]
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: "setup-windows-${{ matrix.cpu }}", path: setup }
+      - run: scripts/windows-setup-try.ps1 (Get-Item setup/*-setup.exe).FullName ${{ needs.version.outputs.v }}
   release:
-    needs: [version, linux, mac, intel, windows]
+    needs: [version, linux, mac, intel, windows, windows-setup, windows-installed]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions: { contents: write }
@@ -129,8 +156,8 @@ jobs:
           mkdir dist; cat built/*/SHA256SUMS > dist/SHA256SUMS
           find built -type f ! -name SHA256SUMS -exec mv -t dist {} +
           cd dist; sha256sum -c SHA256SUMS; ls -l
-          # Four for each processor on Linux, and one each on Windows and macOS.
-          [ "$(wc -l < SHA256SUMS)" = 12 ]; [ "$(ls | grep -c "$V")" = 12 ]
+          # Four for each processor on Linux, two on Windows and one on macOS.
+          [ "$(wc -l < SHA256SUMS)" = 14 ]; [ "$(ls | grep -c "$V")" = 14 ]
       - name: Draft release
         if: github.ref_type == 'tag'
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --draft --prerelease --title "bfazai $GITHUB_REF_NAME" --notes "To be written." dist/*

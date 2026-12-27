@@ -9,7 +9,7 @@ check() { if [[ "$2" == *"$3"* ]]; then echo "ok   $1"; else echo "FAIL $1: want
 check "its version" "$("$b" --version 2>&1)" "bfazai $2"
 [ -z "${3:-}" ] || check "its processor" "$(lipo -archs "$b")" "$3"
 echo "-- doctor"; "$b" doctor 2>&1 | head -40
-said=$("$b" browser install edge 2>&1); echo "$said"; check "it finds its extension" "$said" "extension"
+said=$("$b" browser install edge 2>&1); echo "$said"; check "it finds its extension" "${said/pick the extension folder/}" " and pick "
 "$b" daemon >"$log" 2>&1 & d=$!
 for _ in $(seq 20); do said=$("$b" ctl status 2>&1); [[ "$said" == *'"state"'* ]] && break; sleep 0.5; done
 echo "${said:0:500}"; check "the daemon answers" "$said" '"state":"'

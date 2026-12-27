@@ -34,7 +34,7 @@ What doesn't exist there, from the unresolved symbols:
 | Agents: Claude, Codex, OpenCode | yes | part: Claude's command line with a stand-in; Codex and OpenCode made, not run | part: Claude's command line with a stand-in; Codex and OpenCode made, not run | M | agent 13,833 |
 | Capsule, markers, prompt, tray | yes | yes | yes | L | winhud 28,747 with the windows and screens, cocoa 6,355 |
 | Browser extension | yes | yes | yes, tried in Edge | S | extension 8,910 |
-| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | yes | yes: `scripts/macos/app.sh` makes the app, with an ad-hoc signature | M | |
+| Shortcuts, start at login, packages | yes: binds to copy, `autostart` and a switch for the systemd unit | yes: a zip, and an installer that `scripts/windows-setup.sh` makes, unsigned | yes: `scripts/macos/app.sh` makes the app, with an ad-hoc signature | M | |
 | **Safety** | | | | | |
 | A command can't approve, ask or use the tools | yes | yes | yes | M | proctree 491, ownproc 539, ipc 850 |
 | What a command leaves running is ended | yes | yes | yes | M | fazai-keeper |
@@ -97,5 +97,6 @@ What was made, but not seen to work where it says:
 
 - Every push to `main` and every pull request: `ci.yml` runs `blood check` and `blood test` on Linux, x86-64 and arm64.
 - Every release: `release.yml` starts each package on a system of its kind and processor, Intel Macs and ARM Windows too, and asks the daemon for its state there. That shows that it starts, not that all of it works.
+- The installer for Windows: `release.yml` runs `scripts/windows-setup-try.ps1`, which installs it, updates it while bfazai runs and removes it, on x86-64 and arm64.
 - Windows: a spot machine of AWS, with `scripts/windows-objects.sh`, `windows-link.ps1` and by hand.
 - macOS: a push to the branch `mac` runs `.github/workflows/mac.yml`: one build, then the app, tools and pages groups beside the tests in two parts. Compile first on Linux: `blood build --dev --target macos-arm64 --emit ir`.
