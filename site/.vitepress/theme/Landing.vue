@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
 import Hero from './Hero.vue'
+import PluginGrid from './PluginGrid.vue'
 import listening from '../../../docs/images/capsule-listening.webp'
 import acting from '../../../docs/images/capsule-acting.webp'
 import approval from '../../../docs/images/capsule-approval.webp'
@@ -57,12 +58,12 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
 
     <section>
       <h2>Do jeito do seu trabalho, com plugins em Lua</h2>
-      <p class="intro">Sete plugins já vêm instalados: navegador, agentes no ttb, galeria, telas sob medida, automações, notas por app e lembretes. Faça o seu à mão ou diga “faz um plugin disso”.</p>
+      <p class="intro">Sete plugins já vêm instalados. Faça o seu à mão ou diga “faz um plugin disso”.</p>
       <div class="plug">
         <div class="code vp-doc"><slot /></div>
         <img :src="plugins" width="980" height="760" loading="lazy" alt="Página Plugins do bfazai com os sete plugins que já vêm instalados">
       </div>
-      <p><a :href="withBase('/plugins')">Conhecer os plugins</a></p>
+      <PluginGrid />
     </section>
 
     <section>
