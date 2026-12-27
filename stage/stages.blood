@@ -186,12 +186,13 @@ pub fn Stages.due(s: Stages) -> u64 {
     at
 }
 
-/// Reads what they say.
+/// Reads what they say. One that broke is read too: what it said before that, such as why it can't show a page,
+/// still counts.
 fn Stages.hear(mut s: Stages) needs { bfazai.sys.Sys } {
     let sized: bool = false
     for i in 0..s.all.len() {
-        if s.all[i].dead { continue }
-        if s.all[i].link.pending() && !s.all[i].link.flush(s.all[i].child.stdin) { s.all[i].dead = true }
+        if s.all[i].link.too_long { continue }
+        if !s.all[i].dead && s.all[i].link.pending() && !s.all[i].link.flush(s.all[i].child.stdin) { s.all[i].dead = true }
         if s.all[i].child.stderr >= 0 {
             // Read, so that it never fills up.
             let junk: std.bytes.Bytes = std.bytes.Bytes.new()
