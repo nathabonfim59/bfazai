@@ -18,30 +18,59 @@ all in this repository.
 
 ## Install it
 
-The [releases](https://github.com/nathabonfim59/bfazai/releases) have packages for x64 and ARM of each system:
+**[nathabonfim59.github.io/bfazai](https://nathabonfim59.github.io/bfazai/instalar)** has the steps for each system, in
+Portuguese. In short:
 
-- **Linux:** `.deb`, `.rpm`, an Arch package, and an archive whose `usr` folder goes over yours. They run from
-  glibc 2.34.
-- **macOS 15 or later:** the app in a zip, `arm64` for Apple silicon and `x86_64` for Intel. Apple doesn't know its
-  developer, so the first time allow it in System Settings, Privacy & Security, Open Anyway.
-- **Windows:** a zip that runs from any folder. `bfazaiw.exe` is the daemon without a console, `bfazai.exe` is for
-  a terminal. SmartScreen doesn't know it either: More info, Run anyway.
+1. Log in to one [agent](#agents): Claude Code, Codex or OpenCode.
+2. Install [Hex](https://github.com/anomalyco/hex/releases/latest) and leave it running, to talk. Without it you can type.
+3. Install bfazai from the [latest release](https://github.com/nathabonfim59/bfazai/releases/latest). It has packages for x64 and ARM.
+4. Run `bfazai doctor`. It says what is missing, and how to fix it.
 
-Then run `bfazai doctor`. Or build it yourself:
+**Arch.** Download first: given the link, `pacman` looks for a package signature that the release doesn't have.
+
+```
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./bfazai-0.5.0-1-x86_64.pkg.tar.zst
+```
+
+**Debian 12, Ubuntu 22.04 or later**
+
+```
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai_0.5.0-1_amd64.deb
+sudo apt install ./bfazai_0.5.0-1_amd64.deb
+```
+
+**Fedora**
+
+```
+sudo dnf install https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1.x86_64.rpm
+```
+
+**Other Linux** with glibc 2.34 or later: the `linux` archive, whose `usr` folder goes over yours.
+
+On every Linux, run `sudo usermod -aG input $USER` and log in again, so that bfazai can tell when you touch the mouse. Then
+bind `bfazai ctl talk` and `bfazai ctl type` to keys in your compositor; `packaging/` has them for niri.
+
+**macOS 15 or later.** Unzip the app, `arm64` for Apple silicon and `x86_64` for Intel, and move it to Applications. Apple
+doesn't know its developer, so the first time allow it in System Settings, Privacy & Security, Open Anyway. Then turn on
+Accessibility, Input Monitoring and Screen Recording for it there. macOS asks for them again after each update.
+
+**Windows.** Unzip it into a folder that stays, and start `bfazaiw.exe`. SmartScreen doesn't know it either: More info, Run
+anyway. `bfazai.exe` is for a terminal.
+
+![The Setup page: every check is green, and the shortcuts are below](docs/images/setup.webp)
 
 ## Use it
 
 ```
-blood build -o bin/bfazai
-bin/bfazai doctor        # what is missing, and how to fix it
-bin/bfazai autostart on  # start at login
-bin/bfazai               # the daemon
-bin/bfazai ctl talk      # start listening, again to send; interrupts a task (bind this to a key)
-bin/bfazai ctl ask "open my inbox"
-bin/bfazai window        # conversations, settings, plugins and setup
-bin/bfazai browser install   # connect the browser extension
-bin/bfazai voice list    # the voices that can read aloud
-bin/bfazai help
+bfazai autostart on      # start at login
+bfazai                   # the daemon
+bfazai ctl talk          # start listening, again to send; interrupts a task (bind this to a key)
+bfazai ctl ask "open my inbox"
+bfazai window            # conversations, settings, plugins and setup
+bfazai browser install   # connect the browser extension
+bfazai voice list        # the voices that can read aloud
+bfazai help
 ```
 
 Only one bfazai runs per user. `packaging/` has a systemd user unit and
@@ -107,6 +136,9 @@ A plugin adds tools for the agent, phrases that run right away without it, and s
 bfazai: the browser, [ttb](https://github.com/nathabonfim59/ttb), a gallery to review files by voice, screens the
 agent makes, automations, notes for apps and reminders. Others are installed from a zip, or made by saying *"make a plugin out
 of this"*. They are written in Lua, run in a process of their own, and can do only what you agreed to.
+
+![The Plugins page with the seven that come with bfazai](docs/images/plugins.webp)
+
 [docs/plugins.md](docs/plugins.md) is the guide and [docs/plugins-api.md](docs/plugins-api.md) the reference.
 
 Plugins can show HTML pages too, once you turn on **Custom HTML screens**. On Linux they need `webkitgtk-6.0` and
@@ -192,6 +224,7 @@ dropped, the turn goes on, and the capsule says so.
 ## Work on it
 
 ```
+blood build -o bin/bfazai
 blood test      # never touches your desktop
 blood check && blood lint
 ```
@@ -206,6 +239,8 @@ Tests named `live:` drive a real compositor and run only when `BFAZAI_LIVE_WAYLA
 `BFAZAI_WINDOW_SHEETS=/tmp blood test hud/pages_tests.blood` draws every page of the window,
 and the same with `speech/page_tests.blood` every state of its Voice settings. No test makes a sound,
 downloads anything or talks to your speech-dispatcher.
+
+The website is in `site/`: `npm ci && npm run dev` there. A push to `main` puts it online.
 
 ## License
 

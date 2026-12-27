@@ -1,0 +1,148 @@
+---
+title: Instalar
+---
+
+# Instalar
+
+São três passos: um agente logado, o Hex para a voz e o bfazai. No fim, `bfazai doctor` diz o que ainda falta e como resolver.
+
+::: warning É experimental
+O bfazai controla seu mouse e seu teclado e roda comandos. Fique de olho enquanto ele trabalha. O uso diário é no Linux; no Windows e no macOS ele só foi testado em máquinas de teste.
+:::
+
+## 1. Tenha um agente logado
+
+Basta um. O bfazai usa o login que já existe no seu computador.
+
+| Agente | Como entrar |
+|---|---|
+| [Claude Code](https://claude.com/claude-code) (padrão) | `claude auth login`, com o seu plano do Claude |
+| [Codex](https://github.com/openai/codex) | `codex login`, com o seu plano do ChatGPT |
+| [OpenCode](https://opencode.ai) | `opencode auth login`. Precisa também do `curl` |
+
+## 2. Instale o Hex, para falar
+
+O [Hex](https://github.com/anomalyco/hex/releases/latest) transcreve a sua voz no próprio computador. Instale, abra e deixe rodando. Na primeira vez ele baixa um modelo de voz. O idioma do ditado se escolhe no Hex.
+
+Sem o Hex, você ainda pode digitar os pedidos.
+
+## 3. Instale o bfazai
+
+Vá para o seu sistema: [Linux](#linux), [macOS](#macos) ou [Windows](#windows).
+
+### Linux
+
+Precisa de glibc 2.34 ou mais nova (Debian 12, Ubuntu 22.04) e de um compositor Wayland com `wlr-screencopy`, mouse virtual e teclado virtual, como **niri** ou **sway**. GNOME e KDE não têm isso.
+
+Em processador ARM, troque o nome do arquivo pelo da [tabela](#todos-os-arquivos).
+
+::: code-group
+
+```sh [Arch]
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./bfazai-0.5.0-1-x86_64.pkg.tar.zst
+```
+
+```sh [Debian e Ubuntu]
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai_0.5.0-1_amd64.deb
+sudo apt install ./bfazai_0.5.0-1_amd64.deb
+```
+
+```sh [Fedora]
+sudo dnf install https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1.x86_64.rpm
+```
+
+```sh [Outras]
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-linux-x86_64.tar.zst
+tar --zstd -xf bfazai-0.5.0-linux-x86_64.tar.zst
+sudo cp -r bfazai-0.5.0-linux-x86_64/usr/. /usr/
+```
+
+:::
+
+No Arch, baixe o arquivo antes, como acima. Com o link direto, o `pacman` procura um arquivo de assinatura do pacote (`.sig`) que a release não tem, e para.
+
+**Deixe o bfazai perceber quando você mexe no mouse.** Entre no grupo `input`, saia da sessão e entre de novo:
+
+```sh
+sudo usermod -aG input $USER
+```
+
+**Crie os atalhos** no seu compositor. No niri, cole dentro de `binds { … }`, em `~/.config/niri/config.kdl`:
+
+```
+Mod+Alt+Space hotkey-overlay-title="bfazai: talk" { spawn "bfazai" "ctl" "talk"; }
+Mod+Alt+Return hotkey-overlay-title="bfazai: type" { spawn "bfazai" "ctl" "type"; }
+```
+
+Usa sway, quer outras teclas ou não funcionou? Veja [Atalhos](./atalhos).
+
+**Quer respostas faladas?** No Linux é preciso [instalar uma voz](./voz).
+
+Agora [abra e confira](#_4-abra-e-confira).
+
+### macOS
+
+Precisa do macOS 15 ou mais novo.
+
+1. Baixe o zip para [Apple silicon](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-macos-arm64.zip) ou para [Intel](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-macos-x86_64.zip) e abra.
+2. Arraste o `bfazai.app` para **Aplicativos** e abra o app. O macOS vai bloquear, porque o app não é registrado na Apple.
+3. Vá em **Ajustes do Sistema › Privacidade e Segurança** e escolha **Abrir Mesmo Assim**.
+4. Na mesma tela, ligue o bfazai em **Acessibilidade**, **Monitoramento de Entrada** e **Gravação de Tela e Áudio do Sistema**. Depois feche e abra o app.
+
+O macOS pede essas permissões de novo a cada versão nova do bfazai.
+
+Os atalhos já vêm prontos: Control+Option+Shift+V para falar e Control+Option+Shift+Espaço para digitar. Para usar os comandos desta documentação no Terminal, crie um apelido:
+
+```sh
+alias bfazai=/Applications/bfazai.app/Contents/MacOS/bfazai
+```
+
+### Windows
+
+1. Baixe o zip para [x64](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-windows-x86_64.zip) ou para [ARM](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-windows-arm64.zip).
+2. Extraia em uma pasta que vá ficar, por exemplo `C:\bfazai`. Não há instalador.
+3. Abra o `bfazaiw.exe`. Se o SmartScreen avisar, escolha **Mais informações › Executar assim mesmo**.
+
+Os atalhos já vêm prontos: Ctrl+Alt+Shift+V para falar e Ctrl+Alt+Shift+Espaço para digitar. No terminal, use o `bfazai.exe` dessa mesma pasta.
+
+## 4. Abra e confira {#_4-abra-e-confira}
+
+```sh
+bfazai doctor         # o que falta, e como resolver
+bfazai autostart on   # abre junto com a sessão
+bfazai                # abre agora
+```
+
+A página **Setup** da janela (`bfazai window setup`) mostra o mesmo que o `doctor`. Quando está tudo certo:
+
+![Página Setup do bfazai com todos os itens verdes](../docs/images/setup.webp)
+
+Quando falta algo, a linha em vermelho diz o que fazer:
+
+![Página Setup do bfazai com problemas e a solução de cada um](../docs/images/setup-problems.webp)
+
+Tudo verde? Faça o [primeiro pedido](./usar).
+
+## Extensão do navegador
+
+Opcional, mas vale a pena: com ela o agente lê a página como texto, sem depender de imagens da tela.
+
+```sh
+bfazai browser install
+```
+
+O comando mostra uma pasta. Abra `chrome://extensions`, ligue o **Modo do desenvolvedor**, escolha **Carregar sem compactação** e aponte para essa pasta. Funciona no Chrome, Chromium, Edge, Brave e Helium.
+
+## Todos os arquivos
+
+| Sistema | x64 | ARM |
+|---|---|---|
+| Arch | [.pkg.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1-x86_64.pkg.tar.zst) | [.pkg.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1-aarch64.pkg.tar.zst) |
+| Debian e Ubuntu | [.deb](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai_0.5.0-1_amd64.deb) | [.deb](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai_0.5.0-1_arm64.deb) |
+| Fedora | [.rpm](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1.x86_64.rpm) | [.rpm](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-1.aarch64.rpm) |
+| Outros Linux | [.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-linux-x86_64.tar.zst) | [.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-linux-arm64.tar.zst) |
+| macOS | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-macos-x86_64.zip) | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-macos-arm64.zip) |
+| Windows | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-windows-x86_64.zip) | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/bfazai-0.5.0-windows-arm64.zip) |
+
+Para conferir o que baixou, use o [SHA256SUMS](https://github.com/nathabonfim59/bfazai/releases/download/v0.5.0/SHA256SUMS). Versões novas saem na [página de releases](https://github.com/nathabonfim59/bfazai/releases).
