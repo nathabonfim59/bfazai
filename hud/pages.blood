@@ -68,6 +68,8 @@ pub struct Pages {
     pub current: str = ""
     sure: bool = false
     pub settings: bfazai.config.Settings = bfazai.config.Settings {}
+    /// What the window is in.
+    pub lang: bfazai.words.Words = bfazai.words.Words {}
     /// What is being typed, and the setting it is for.
     pub edit: Option<str> = .None
     edit_of: u64 = MODEL
@@ -177,8 +179,9 @@ const APPROVALS: u64 = 4
 const HTML: u64 = 8
 const THEME: u64 = 10
 const LANGUAGE: u64 = 11
+const INTERFACE: u64 = 12
 /// Not a setting of bfazai's: the system keeps it.
-const STARTUP: u64 = 12
+const STARTUP: u64 = 13
 /// From how many options on a menu shows where to search.
 const MANY: u64 = 8
 
@@ -193,6 +196,8 @@ struct Field {
     other: str = ""
     /// On or off.
     flag: bool = false
+    /// The options after the first are names, which are the same in every language.
+    names: bool = false
     /// Always a menu, however few options there are.
     menu: bool = false
     /// Typed, not chosen; `other` is the value and this what an empty one means.
@@ -220,7 +225,7 @@ fn Pages.choices(p: Pages) -> Vec<str> {
 fn Pages.model_field(p: Pages) -> Field {
     let all: Vec<str> = p.choices()
     let agent: str = agent_of(p.settings)
-    let f: Field = Field { title: "Model", hint: "What the agent thinks with", icon: bfazai.icons.MODEL, options: [], at: index(all, p.settings.model), other: p.settings.model.clone(), menu: true }
+    let f: Field = Field { title: "Model", hint: "What the agent thinks with", icon: bfazai.icons.MODEL, options: [], at: index(all, p.settings.model), other: p.settings.model.clone(), menu: true, names: true }
     all[0] = "Default"
     f.options = all
     if agent == "claude" { for i in 1..MODELS.len() { f.options[i] = CLAUDE_NAMES[i].clone() } } else {
@@ -238,7 +243,25 @@ pub fn Pages.unlisted(p: Pages) -> str {
     if what == "claude" || what == p.models_of { "" } else { what }
 }
 
-fn fields(p: Pages) -> Vec<Field> {
+/// Words of bfazai's own, as the window shows them.
+fn Pages.say(p: Pages, s: str) -> str { p.lang.say(s) }
+
+fn Pages.own_field(p: Pages, f: Field) -> Field {
+    if p.lang.language == "" { return f.clone() }
+    let out: Field = f.clone()
+    out.title = p.say(f.title)
+    out.hint = p.say(f.hint)
+    out.empty = p.say(f.empty)
+    out.fixed = p.say(f.fixed)
+    if !f.names { out.other = p.say(f.other) }
+    for i in 0..f.options.len() { if i == 0 || !f.names { out.options[i] = p.say(f.options[i]) } }
+    out
+}
+
+fn fields(p: Pages) -> Vec<Field> { english(p).map { f => p.own_field(f) } }
+
+/// The settings with their texts as they are written here.
+fn english(p: Pages) -> Vec<Field> {
     let s: bfazai.config.Settings = p.settings.clone()
     let ask: u64 = match s.approvals {
         .Consequential => 0,
@@ -261,6 +284,7 @@ fn fields(p: Pages) -> Vec<Field> {
         Field { title: "Capsule position", hint: "The edge of the screen the capsule appears on", icon: bfazai.icons.EDGE, options: ["Top", "Bottom"], at: if s.hud_edge == "bottom" { 1 } else { 0 } },
         Field { title: "Theme", hint: "How this window looks. The capsule is always dark", icon: bfazai.icons.THEME, options: ["System", "Light", "Dark"], at: index(THEMES.to_vec(), s.theme) },
         language_field(s),
+        interface_field(s),
         p.startup_field(),
     ]
     for f in voice_fields(p) { all.push(f.clone()) }
@@ -277,6 +301,15 @@ fn language_field(s: bfazai.config.Settings) -> Field {
         icon: bfazai.icons.LANGUAGE, options: ["Automatic", "English", "Portuguese"],
         at: if odd { 3 } else if l == "" { 0 } else { 1 + (bfazai.config.LANGUAGES.to_vec().find_index({ x => bfazai.config.language_in(x) == l }) ?? 0) },
         other: s.language.clone(), odd,
+    }
+}
+
+fn interface_field(s: bfazai.config.Settings) -> Field {
+    let options: Vec<str> = ["Automatic"]
+    for l in bfazai.words.LANGUAGES { options.push(l.1.clone()) }
+    Field {
+        title: "Interface language", hint: "The language of this window, the capsule and the tray menu. Automatic follows the system",
+        icon: bfazai.icons.LANGUAGE, options, at: if s.interface_language == "" { 0 } else { 1 + (bfazai.words.LANGUAGES.to_vec().find_index({ l => l.0 == s.interface_language }) ?? 0) }, names: true,
     }
 }
 
@@ -305,7 +338,7 @@ fn Pages.startup_field(p: Pages) -> Field {
 pub fn Pages.is_light(p: Pages) -> bool { if p.settings.theme == "" { p.light } else { p.settings.theme == "light" } }
 
 /// The headings of the settings page and the fields under each.
-const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 4), ("Safety", 4, 6), ("Conversation and screen", 6, 12), ("Start at login", 12, 13)]
+const GROUPS: [(str, u64, u64); 4] = [("Agent", 0, 4), ("Safety", 4, 6), ("Conversation and screen", 6, 13), ("Start at login", 13, 14)]
 
 fn Pages.set(mut p: Pages, field: u64, at: u64) {
     if field >= SPEAK_STEPS {
@@ -340,6 +373,7 @@ fn Pages.set(mut p: Pages, field: u64, at: u64) {
         9 => s.hud_edge = if at == 1 { "bottom" } else { "top" },
         THEME => s.theme = THEMES[at].clone(),
         LANGUAGE => s.language = if at == 0 { "" } else { bfazai.config.LANGUAGES[at - 1].clone() },
+        INTERFACE => s.interface_language = if at == 0 { "" } else { bfazai.words.LANGUAGES[at - 1].0.clone() },
         _ => {},
     }
     p.settings = s
@@ -568,7 +602,7 @@ fn Pages.turn(mut p: Pages) {
 fn Pages.words(p: Pages) -> str {
     if p.chosen is .Some(c) && c.0 != c.1 { return p.paper.words(c) }
     if p.picked >= p.olds.len() { return "" }
-    let all: bfazai.paper.Paper = bfazai.paper.lay(bfazai.paint.letters(.None), p.olds[p.picked].lines, p.times, bfazai.paper.Open { all: true }, 1000.0)
+    let all: bfazai.paper.Paper = bfazai.paper.lay(bfazai.paint.letters(.None), p.olds[p.picked].lines, p.times, bfazai.paper.Open { all: true }, 1000.0, p.lang)
     all.words(all.all())
 }
 
@@ -863,11 +897,11 @@ pub fn Pages.drop(mut p: Pages) -> Job {
 /// Finds out when each line of the conversation that is read was said.
 pub fn Pages.date(mut p: Pages, now: i64) needs { std.sys.Clock } {
     if p.picked >= p.olds.len() { return }
-    let of: str = "${p.picked_id()}:${p.olds[p.picked].lines.len()}:${now / 86_400_000_000_000}"
+    let of: str = "${p.picked_id()}:${p.olds[p.picked].lines.len()}:${now / 86_400_000_000_000}:${p.lang.language}"
     if of == p.times_of { return }
     p.times_of = of
     p.times.clear()
-    for l in p.olds[p.picked].lines { p.times.push(bfazai.paper.clock(l.at, now)) }
+    for l in p.olds[p.picked].lines { p.times.push(bfazai.paper.clock(l.at, now, p.lang)) }
 }
 
 /// The lines of packaging/niri-binds.kdl that bind a key, and the same for sway.

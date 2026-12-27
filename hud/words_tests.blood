@@ -1,0 +1,134 @@
+namespace bfazai.pages
+
+/// The same in both languages.
+const NAMES: [str; 34] = ["bfazai", "Plugins", "Claude", "Codex", "OpenCode", "Opus", "Sonnet", "Haiku", "Fable", "English", "Português", "Yolo", "Volume", "Normal", "Hex", "40%", "60%", "80%", "100%", "Mod", "Alt", "Space", "Return", "ttb", "claude", "low", "high", "Volume: 40%", "Volume: 60%", "Volume: 80%", "Volume: 100%", "Claude Code", "9%", "sonnet"]
+
+/// Words no Portuguese text has.
+const ENGLISH: [str; 16] = ["the", "and", "is", "isn't", "it", "you", "with", "your", "of", "in", "this", "when", "that", "can't", "doesn't", "for"]
+
+/// Puts a page in both languages next to each other and answers what stayed English.
+fn left(p: Pages, others: Vec<str>) -> Vec<str> {
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let a: Pages = p.clone()
+    let b: Pages = p.clone()
+    b.lang = bfazai.words.words("pt-BR")
+    let _ = a.draw(960.0, 3000.0, 1.0, mut t, 0)
+    let _ = b.draw(960.0, 3000.0, 1.0, mut t, 0)
+    let (en, pt): (Vec<bfazai.spoken.Thing>, Vec<bfazai.spoken.Thing>) = (a.spoken(true).all, b.spoken(true).all)
+    assert en.len() == pt.len()
+    let out: Vec<str> = []
+    for i in 0..en.len() {
+        for (x, y) in [(en[i].name.clone(), pt[i].name.clone()), (en[i].more.clone(), pt[i].more.clone())] {
+            if y == "" || y.starts_with("Ctrl ") || y.starts_with("Control ") || others.any({ o => y.contains(o) }) { continue }
+            let bare: str = std.text.ascii_lower_str(y)
+            for c in [".", ",", ";", ":", "?", "\n"] { bare = bare.replace(c, " ") }
+            let word: bool = bare.split(" ").any { v => ENGLISH.any({ e => e == v }) }
+            if (x == y && !NAMES.any({ n => n == x }) || word) && !out.contains(y) { out.push(y.clone()) }
+        }
+    }
+    out
+}
+
+fn none_left(p: Pages, others: Vec<str>) needs { std.test.Asserts } { let all: Vec<str> = left(p, others)
+    std.test.assert_eq("left in English:\n${std.text.join(all, "\n")}", all.len(), 0)
+ }
+
+test "every setting is there in Portuguese" {
+    let p: Pages = Pages { tab: 1 }
+    none_left(p, [])
+    for a in ["codex", "opencode"] {
+        p.settings.agent = a.clone()
+        none_left(p, [])
+        p.models_of = a.clone()
+        none_left(p, [])
+        p.models = ["x/y"]
+        p.settings.custom_models = false
+        none_left(p, ["x/y"])
+    }
+    p.settings.approvals = .Yolo
+    p.settings.continue_within = 1
+    p.settings.language = "fr"
+    p.own_keys = true
+    p.settings.effort = "max"
+    none_left(p, ["x/y", "fr"])
+    p.keys_for = .Some(0)
+    p.keys_bad = "That key can't be used"
+    none_left(p, ["x/y", "fr"])
+    p.startup_bad = "no answer"
+    none_left(p, ["x/y", "fr"])
+    for r in [bfazai.autostart.Reason.Unavailable, .Approval, .Elsewhere, .OtherCopy] {
+        p.startup = .Some(bfazai.autostart.State { on: true, reason: r })
+        p.startup_bad = ""
+        none_left(p, ["x/y", "fr"])
+    }
+    p.settings.allow_html = true
+    p.pages_missing = "gtk4-layer-shell isn't installed"
+    p.bad = true
+    p.note = "bfazai didn't answer in time"
+    none_left(p, ["x/y", "fr"])
+}
+
+test "every state of the voice settings is there in Portuguese" {
+    for engine in ["", "local", "system"] {
+        for had in ["", "speech-dispatcher isn't installed", "the voice model isn't downloaded"] {
+            for model in ["", "here", "borrowed", "absent"] {
+                let p: Pages = Pages { tab: 1, settings: bfazai.config.Settings { speak_steps: true, speak_replies: true, speak_whole: true, speak_engine: engine.clone() } }
+                none_left(p, ["Kokoro", "Apache"])
+                p.voice.looked = engine.clone()
+                p.voice.problem = had.clone()
+                p.voice.model = model.clone()
+                p.voice.hidden = 2
+                p.voice.trial_error = "there is no working sound output"
+                p.voice.model_error = "there is no working sound output"
+                none_left(p, ["Kokoro", "Apache"])
+                p.voice.voices = [bfazai.speech.Voice { id: "a", name: "Letícia", lang: "pt-BR" }]
+                p.voice.downloading = true
+                none_left(p, ["Kokoro", "Apache"])
+            }
+        }
+    }
+}
+
+test "the other pages are there in Portuguese" {
+    none_left(Pages {}, [])
+    let p: Pages = Pages { tab: 2 }
+    none_left(p, [])
+    p.checking = true
+    none_left(p, [])
+    p.checking = false
+    p.report = ["bfazai doctor", "", "  fail  Claude Code    Claude Code isn't logged in", "                       Run claude auth login and choose your Claude subscription.", "  warn  Takeover       Can't read the keyboard or mouse; add yourself to the input group", "  ok    Input          bfazai can click and type", "", "2 problems to fix."]
+    p.denied = [0, 1, 2]
+    p.group = .Outside
+    p.group_command = "/usr/bin/pkexec usermod"
+    none_left(p, [])
+    p.group = .Waiting
+    p.own_keys = true
+    none_left(p, [])
+}
+
+test "a conversation keeps what was said in it, and its steps are there in Portuguese" {
+    let p: Pages = sample()
+    p.opened = bfazai.paper.Open { all: true }
+    p.up = true
+    none_left(p, ["inbox", "Inbox", "Reply", "Ana", "volume", "invoice", "note", "allow", "element", "42", "Thursday", "reply"])
+    // The user and the agent use words of bfazai's too.
+    let said: Vec<bfazai.config.Said> = [bfazai.config.Said { who: "user", text: "Settings" }, bfazai.config.Said { who: "step", text: "Running a command", status: "ok", detail: "Cancel" }, bfazai.config.Said { who: "assistant", text: "Done" }]
+    let q: Pages = Pages { olds: [bfazai.config.Old { id: "a", title: "Settings", updated: 0, lines: said }], lang: bfazai.words.words("pt") }
+    drawn(mut q)
+    let all: Vec<str> = q.paper.parts.map { x => x.text.src.clone() }
+    assert all.contains("Settings") && all.contains("Cancel") && all.contains("Done") && all.contains("Rodando um comando") && all.contains("Você")
+    assert q.titled(q.olds[0]) == "Settings" && q.gist(q.olds[0]) == "Done"
+}
+
+test "a plugin somebody else wrote keeps its words" {
+    let p: Pages = page_of_plugins()
+    for i in 0..3 { let _ = p.act(.Plug(.Open(i))) }
+    p.plugs.real[1].name = "Settings"
+    p.plugs.real[1].about = "Reminders"
+    p.plugs.again()
+    p.lang = bfazai.words.words("pt")
+    let rows: Vec<Line> = p.plugin_rows(bfazai.paint.letters(.None), bfazai.theme.dark(), 1, 700.0)
+    assert rows[0].title == "Settings" && rows.any({ r => r.title == "Sobre" && r.hint == "Reminders" }) && rows.any({ r => r.title == "Pode" && r.hint.contains("Ler arquivos em ~/Weather") })
+    let own: Vec<Line> = p.plugin_rows(bfazai.paint.letters(.None), bfazai.theme.dark(), 0, 700.0)
+    assert own[0].title == "Galeria" && own.any({ r => r.title == "Abre com" })
+}

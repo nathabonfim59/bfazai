@@ -242,6 +242,7 @@ fn Brain.admit_folder(mut b: Brain, now: u64) -> bool needs { bfazai.sys.Sys, st
     if to != "" { p.detail.push("\nIt leads to $to") }
     p.mutates = true
     p.always = true
+    p.ours = true
     p.heading = "Let a plugin use a folder?"
     p.risk = "It stays allowed until you take it back in the plugin's settings"
     admit(mut b, p, now)
@@ -315,6 +316,7 @@ fn Brain.admit_create(mut b: Brain, d: bfazai.plugin.Done, now: u64) needs { bfa
     p.detail.push("“$name”, id ${m.id}, version ${m.version}.\n${bfazai.plugin.may_text(m, b.plugins.setup.home, you)}\n${bfazai.plugin.SEES_REQUESTS}")
     p.mutates = true
     p.always = true
+    p.ours = true
     p.heading = "Install this plugin?"
     p.risk = "The agent wrote it, and it stays installed"
     admit(mut b, p, now)

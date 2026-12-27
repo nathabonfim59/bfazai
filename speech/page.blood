@@ -38,14 +38,14 @@ pub struct Panel {
 }
 
 /// The settings of the group, by the number `Do` knows them by.
-const SPEAK_STEPS: u64 = 13
-const SPEAK_REPLIES: u64 = 14
-const ENGINE: u64 = 15
-const VOICE_EN: u64 = 16
-const VOICE_PT: u64 = 17
-const SPEED: u64 = 18
-const VOLUME: u64 = 19
-const SPEAK_PLUGINS: u64 = 20
+const SPEAK_STEPS: u64 = 14
+const SPEAK_REPLIES: u64 = 15
+const ENGINE: u64 = 16
+const VOICE_EN: u64 = 17
+const VOICE_PT: u64 = 18
+const SPEED: u64 = 19
+const VOLUME: u64 = 20
+const SPEAK_PLUGINS: u64 = 21
 const ENGINES: [str; 2] = ["local", "system"]
 const LANGS: [str; 2] = ["en", "pt"]
 const SPEEDS: [u64; 4] = [75, 100, 125, 150]
@@ -93,7 +93,7 @@ fn Pages.voice_field(p: Pages, k: u64) -> Field {
         if all[i].id == id { at = i + 1 }
     }
     let hint: str = if p.voice.looked != p.settings.speak_engine { "Looking for voices…" } else if all.is_empty() { if k == 0 { "No English voice was found, so the steps aren't read. ${more_voices()}" } else { "No Portuguese voice was found, so answers in Portuguese aren't read. ${more_voices()}" } } else if at > all.len() { "The chosen voice isn't on this computer any more. Choose another." } else if k == 0 { "Reads the steps, and answers in English." } else { "Reads answers in Portuguese." }
-    Field { title: if k == 0 { "English voice" } else { "Portuguese voice" }, hint, icon: bfazai.icons.SPEAKER, options: names, at, other: bfazai.speech.name_of(id), menu: true }
+    Field { title: if k == 0 { "English voice" } else { "Portuguese voice" }, hint, icon: bfazai.icons.SPEAKER, options: names, at, other: bfazai.speech.name_of(id), menu: true, names: true }
 }
 
 fn Pages.set_voice(mut p: Pages, field: u64, at: u64) {
@@ -184,7 +184,7 @@ fn Pages.voice_name(p: Pages, a: Voicing) -> str {
         .Download => "Download the voice model",
         .Cancel => "Cancel the download",
         .Remove => "Remove the voice model",
-        .Try(k) => "${p.test_name(k)}: ${if k == 0 { "English" } else { "Portuguese" }} voice",
+        .Try(k) => "${p.test_word(k)}: ${if k == 0 { "English" } else { "Portuguese" }} voice",
         .Quiet => "Stop the voice",
     }
 }
@@ -280,7 +280,7 @@ fn Pages.voice_rows(p: Pages, t: bfazai.paint.Type, k: bfazai.theme.Theme, w: f6
     let wrong: bool = p.broken()
     if wrong {
         rows.push(Line {
-            icon: bfazai.icons.WARN, tone: k.warn, title: "It can't speak", hint: "${capital(v.problem)}.", hint_tone: k.warn,
+            icon: bfazai.icons.WARN, tone: k.warn, title: "It can't speak", hint: "${capital(p.say(v.problem))}.", hint_tone: k.warn,
             fix: if local { "" } else if std.os.macos() { "Add a voice in System Settings, under Accessibility and then Read & Speak, and look again." } else if std.os.windows() { "Add a voice in Windows Settings, under Time & language and then Speech, and look again." } else { "The system voice needs speech-dispatcher and a voice such as espeak-ng or RHVoice. Install them with your package manager, then look again." },
             control: .Push("Look again", .Voice(.Look)),
         })
@@ -322,7 +322,9 @@ fn Pages.model_rows(p: Pages, k: bfazai.theme.Theme, mut rows: Vec<Line>) {
     rows.push(Line { icon: bfazai.icons.SPEAKER, tone: k.icon, title: "Test the local model", hint: if v.trial_error == "" { "Says a line with the speed and volume below." } else { "The test didn't work: ${v.trial_error}." }, hint_tone: if v.trial_error == "" { k.muted } else { k.warn }, control: .Push(p.test_name(0), .Voice(.Try(0))) })
 }
 
-fn Pages.test_name(p: Pages, k: u64) -> str { if p.voice.trying == .Some(k) { "Stop" } else { "Test" } }
+fn Pages.test_word(p: Pages, k: u64) -> str { if p.voice.trying == .Some(k) { "Stop" } else { "Test" } }
+
+fn Pages.test_name(p: Pages, k: u64) -> str { p.say(p.test_word(k)) }
 
 /// How wide a voice's test button is, with the gap before it.
 fn Pages.test_width(p: Pages, t: bfazai.paint.Type, k: u64) -> f64 { button_width(t, p.test_name(k)) + 16.0 }
@@ -349,8 +351,9 @@ const BAR_W: f64 = 96.0
 
 /// The download's bar, before its Cancel button.
 fn Pages.bar(mut p: Pages, mut b: Brush, mut t: bfazai.paint.Type, right: f64, middle: f64) {
-    p.push(mut b, mut t, "Cancel", .Voice(.Cancel), right, middle)
-    let r: bfazai.Rect = box(right - button_width(t, "Cancel") - 16.0 - BAR_W, middle - 3.0, BAR_W, 6.0)
+    let cancel: str = p.say("Cancel")
+    p.push(mut b, mut t, cancel, .Voice(.Cancel), right, middle)
+    let r: bfazai.Rect = box(right - button_width(t, cancel) - 16.0 - BAR_W, middle - 3.0, BAR_W, 6.0)
     b.plate(r, 3.0, b.k.track, b.k.line)
     let part: f64 = p.voice.done.to_f64() / std.num.max(p.voice.total, 1).to_f64()
     if part > 0.0 { b.fill(box(r.x, r.y, (BAR_W * part.min(1.0)).max(6.0), r.h), 3.0, b.k.accent) }

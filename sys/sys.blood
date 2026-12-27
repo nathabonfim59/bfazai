@@ -441,6 +441,7 @@ pub shareable extern service Sys {
     @target(os: "windows") fn u_put_pointer(x: i32, y: i32) -> i32 = "SetCursorPos";
     @target(os: "windows") fn u_map_key(code: u32, how: u32, layout: u64) -> u32 = "MapVirtualKeyExW";
     @target(os: "windows") fn u_layout(thread: u32) -> u64 = "GetKeyboardLayout";
+    @target(os: "windows") fn u_tongue() -> u16 = "GetUserDefaultUILanguage";
     @target(os: "windows") fn u_owner_of(win: u64, @ptr mut pid: [u32]) -> u32 = "GetWindowThreadProcessId";
     @target(os: "windows") fn u_front() -> u64 = "GetForegroundWindow";
     @target(os: "windows") fn u_to_front(win: u64) -> i32 = "SetForegroundWindow";

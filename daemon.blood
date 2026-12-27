@@ -204,7 +204,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     defer w.close() catch { std.sys.IoError { .. } => {} }
     let sig: i32 = if std.sys.Signals.poll_fd(w) is .Some(fd) { fd.raw_fd() } else { -1 }
     if o.demo {
-        demo(sig, settings.hud_edge == "bottom")?
+        demo(sig, settings)?
         return
     }
     let path: str = bfazai.ipc.socket_path()
@@ -213,6 +213,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
     let looked: u64 = 0
     let hud: bfazai.hud.Hud = if o.headless { bfazai.hud.none() } else { bfazai.hud.open(settings.hud_edge == "bottom") }
     hud.set_yolo(settings.approvals == .Yolo)
+    hud.set_words(bfazai.words.of(settings))
     let b: bfazai.brain.Brain = bfazai.brain.new(settings, exe, path, move hud)
     b.log = o.headless
     let trace: i32 = -1
@@ -246,6 +247,7 @@ pub fn run(o: Options) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fai
         let picked: Vec<bfazai.tray.Action> = []
         for i in 0..icons.len() {
             icons[i].keys = if now < b.keys_rest { ("", "") } else { shortcuts(b.settings) }
+            if icons[i].lang.language != b.hud.language() { icons[i].lang = b.hud.words() }
             icons[i].pump(b.state(), b.settings.approvals == .Yolo)
             icons[i].watch(mut fds)
             picked = std.mem.take(mut icons[i].chosen)
@@ -288,8 +290,9 @@ fn serve(mut b: bfazai.brain.Brain, mut server: bfazai.ipc.Server, trace: i32) n
 }
 
 /// A scripted turn, over and over, to look at the capsule with nothing else installed.
-fn demo(sig: i32, bottom: bool) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    let h: bfazai.hud.Hud = bfazai.hud.open(bottom)
+fn demo(sig: i32, s: bfazai.config.Settings) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let h: bfazai.hud.Hud = bfazai.hud.open(s.hud_edge == "bottom")
+    h.set_words(bfazai.words.of(s))
     let show: Vec<(u64, bfazai.News)> = script()
     let at: u64 = 0
     let next: u64 = std.sys.Clock.now()

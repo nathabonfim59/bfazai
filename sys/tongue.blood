@@ -1,0 +1,33 @@
+/// The language the system speaks to its user.
+namespace bfazai.sys
+
+/// A tag such as "pt_BR.UTF-8" or "pt-BR", "" when nothing says.
+pub fn system_language() -> str needs { Sys, std.sys.Env } {
+    if std.os.macos() {
+        let p: u64 = pool()
+        defer drained(p)
+        return said_if(msg(msg(ns("NSLocale"), "preferredLanguages"), "firstObject"))
+    }
+    if std.os.target() is .Windows {
+        // The low ten bits of a LANGID are the language, and 0x16 is Portuguese.
+        return if Sys.u_tongue() & 0x3ff == 0x16 { "pt" } else { "en" }
+    }
+    told_by([std.sys.Env.var("LC_ALL") ?? "", std.sys.Env.var("LC_MESSAGES") ?? "", std.sys.Env.var("LANG") ?? ""], std.sys.Env.var("LANGUAGE") ?? "")
+}
+
+/// As gettext has it: the first locale that is set, and before it the list of LANGUAGE, unless there
+/// is no locale at all.
+fn told_by(locales: Vec<str>, list: str) -> str {
+    let l: str = ""
+    for x in locales { if l == "" { l = x.clone() } }
+    if l == "" || l == "C" || l == "POSIX" || l.starts_with("C.") { return "" }
+    let first: str = list.split(":")[0].clone()
+    if first == "" { l } else { first }
+}
+
+test "the locale says which language, and LANGUAGE goes before it" {
+    assert told_by(["", "", "pt_BR.UTF-8"], "") == "pt_BR.UTF-8"
+    assert told_by(["en_US.UTF-8", "", "pt_BR.UTF-8"], "") == "en_US.UTF-8"
+    assert told_by(["", "", "en_US.UTF-8"], "pt_BR:en") == "pt_BR"
+    assert told_by(["C", "", "pt_BR.UTF-8"], "pt_BR") == "" && told_by(["", "", ""], "pt_BR") == "" && told_by(["C.UTF-8"], "") == ""
+}

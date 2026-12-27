@@ -159,6 +159,7 @@ fn Brain.ask_next(mut b: Brain, now: u64) needs { std.sys.Host } {
         title: q.title,
         detail: q.detail,
         risk: if who == "" { q.risk } else if q.risk == "" { who } else { "$who. ${q.risk}" },
+        ours: true,
         expires: now + APPROVAL_TIME,
     }
     b.questions.waiting[0].shown = .Some(a.clone())

@@ -871,6 +871,17 @@ pub fn Hud.set_yolo(mut h: Hud, on: bool) {
     h.touch()
 }
 
+/// Takes the words the capsule is in from now on.
+pub fn Hud.set_words(mut h: Hud, move w: bfazai.words.Words) {
+    h.view.lang = move w
+    h.touch()
+}
+
+pub fn Hud.words(h: Hud) -> bfazai.words.Words { h.view.lang.clone() }
+
+/// Which language that is, see `Words.language`.
+pub fn Hud.language(h: Hud) -> str { h.view.lang.language.clone() }
+
 /// Moves the capsule to the other edge of the screen.
 pub fn Hud.set_bottom(mut h: Hud, on: bool) {
     if h.bottom == on { return }

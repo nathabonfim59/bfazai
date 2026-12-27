@@ -10,14 +10,14 @@ const HOLD: u64 = 500_000_000
 const AGAIN: u64 = 2_000_000_000
 
 /// What the room is to show.
-fn wanted(state: bfazai.State, yolo: bool, keys: (str, str)) -> str {
+fn wanted(state: bfazai.State, yolo: bool, keys: (str, str), lang: bfazai.words.Words) -> str {
     let o: bfazai.Obj = bfazai.obj()
-    o.text("tip", "bfazai: ${state.name()}")
+    o.text("tip", tip(state, lang))
     o.flag("warn", wants_you(state))
     o.text("talk", keys.0)
     o.text("type", keys.1)
     let rows: Vec<str> = []
-    for e in entries(state, yolo) {
+    for e in shown(state, yolo, lang) {
         let r: bfazai.Obj = bfazai.obj()
         r.raw("id", "${e.id}")
         r.text("label", e.label)
@@ -48,7 +48,7 @@ fn Tray.pump_room(mut t: Tray, now: u64) needs { bfazai.sys.Sys, std.sys.Host } 
         t.room = .Some(move child)
         t.said = ""
     }
-    let line: str = wanted(t.state, t.yolo, t.keys)
+    let line: str = wanted(t.state, t.yolo, t.keys, t.lang)
     if line == t.said { return }
     if t.room is .Some(c) { let _ = bfazai.sys.write_some(c.stdin, std.bytes.of_str("$line\n").view_of()) }
     t.said = line

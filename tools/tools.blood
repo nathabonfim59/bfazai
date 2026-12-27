@@ -94,6 +94,8 @@ pub struct Prepared {
     /// The title and the warning of the question, when the usual ones don't fit.
     pub heading: str = ""
     pub risk: str = ""
+    /// The detail is bfazai's own words, see `Approval`.
+    pub ours: bool = false
     /// Looked at again right before it opens.
     file: Option<Target> = .None
     /// The program on Windows whose file is looked up again right before it starts.

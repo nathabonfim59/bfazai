@@ -83,15 +83,15 @@ fn short(t: bfazai.paint.Type, s: str, style: bfazai.theme.Style, wide: f64) -> 
 }
 
 /// "14:05", with the day when it isn't today's.
-pub fn clock(at: i64, now: i64) -> str needs { std.sys.Clock } {
+pub fn clock(at: i64, now: i64, lang: bfazai.words.Words) -> str needs { std.sys.Clock } {
     if at == 0 { return "" }
     let t: std.time.DateTime = std.time.local(std.time.Timestamp { ns: at }) catch { std.sys.IoError { .. } => return "" }
     let n: std.time.DateTime = std.time.local(std.time.Timestamp { ns: now }) catch { std.sys.IoError { .. } => return "" }
-    std.time.format_civil(t, if t.date == n.date { "%H:%M" } else if t.date.year == n.date.year { "%b %e, %H:%M" } else { "%b %e, %Y, %H:%M" }).replace("  ", " ")
+    std.time.format_civil(t, lang.say(if t.date == n.date { "%H:%M" } else if t.date.year == n.date.year { "%b %e, %H:%M" } else { "%b %e, %Y, %H:%M" })).replace("  ", " ")
 }
 
 /// Lays out a conversation; `when` gives the time each line shows, "" for none.
-pub fn lay(t: bfazai.paint.Type, all: Vec<bfazai.config.Said>, when: Vec<str>, open: Open, wide: f64) -> Paper {
+pub fn lay(t: bfazai.paint.Type, all: Vec<bfazai.config.Said>, when: Vec<str>, open: Open, wide: f64, lang: bfazai.words.Words) -> Paper {
     let d: Desk = Desk { paper: Paper {} }
     let before: str = ""
     for i in 0..all.len() {
@@ -101,8 +101,8 @@ pub fn lay(t: bfazai.paint.Type, all: Vec<bfazai.config.Said>, when: Vec<str>, o
         let from: u64 = d.paper.parts.len()
         let first: bool = l.who != "step" || before != "step"
         before = l.who.clone()
-        if l.who == "step" { step(mut d, t, l, time, i, open, wide) } else {
-            let head: str = "${if l.who == "user" { "You" } else { "bfazai" }}$time"
+        if l.who == "step" { step(mut d, t, l, time, i, open, wide, lang) } else {
+            let head: str = "${if l.who == "user" { lang.say("You") } else { "bfazai" }}$time"
             let _ = d.put(bfazai.reading.lay(t, head, bfazai.theme.SPEAKER, wide), bfazai.theme.SPEAKER, .Muted, 0.0)
             d.y += 2.0
             let _ = d.put(bfazai.reading.lay(t, bfazai.visible.prose(l.text), bfazai.theme.BODY, wide), bfazai.theme.BODY, .Words, 0.0)
@@ -113,7 +113,7 @@ pub fn lay(t: bfazai.paint.Type, all: Vec<bfazai.config.Said>, when: Vec<str>, o
     d.paper
 }
 
-fn step(mut d: Desk, t: bfazai.paint.Type, l: bfazai.config.Said, time: str, i: u64, open: Open, wide: f64) {
+fn step(mut d: Desk, t: bfazai.paint.Type, l: bfazai.config.Said, time: str, i: u64, open: Open, wide: f64, lang: bfazai.words.Words) {
     let (mark, end) = match l.status {
         "ok" => (Mark.Done, "Done"),
         "failed" => (Mark.Failed, "Failed"),
@@ -123,16 +123,16 @@ fn step(mut d: Desk, t: bfazai.paint.Type, l: bfazai.config.Said, time: str, i: 
         _ => (Mark.Done, ""),
     }
     // A step that worked needs no word.
-    let after: str = if mark == .Done { time.clone() } else if end == "" { time.clone() } else { " · $end$time" }
-    let title: str = bfazai.visible.prose(l.text.replace("\n", " "))
+    let after: str = if mark == .Done { time.clone() } else if end == "" { time.clone() } else { " · ${lang.say(end)}$time" }
+    let title: str = bfazai.visible.prose(lang.say(l.text.replace("\n", " ")))
     let w: f64 = wide - LEAD
     let at: u64 = d.put(bfazai.reading.lay(t, "$title$after", bfazai.theme.SMALL, w), bfazai.theme.SMALL, .Muted, LEAD)
     d.paper.parts[at].mark = mark
     let rest: Vec<(str, bfazai.theme.Style, Tone)> = []
-    if l.error != "" { rest.push((bfazai.visible.prose(l.error), bfazai.theme.SMALL, if mark == .Denied { .Warn } else { .Bad })) }
+    if l.error != "" { rest.push((bfazai.visible.prose(lang.say(l.error)), bfazai.theme.SMALL, if mark == .Denied { .Warn } else { .Bad })) }
     if l.detail != "" { rest.push((bfazai.visible.command(l.detail), bfazai.theme.CODE, .Words)) }
-    if l.how != "" { rest.push((bfazai.visible.prose(l.how), bfazai.theme.SMALL, .Muted)) }
-    if l.note != "" { rest.push((bfazai.view.agent_says(bfazai.visible.prose(l.note)), bfazai.theme.SMALL, .Muted)) }
+    if l.how != "" { rest.push((bfazai.visible.prose(lang.say(l.how)), bfazai.theme.SMALL, .Muted)) }
+    if l.note != "" { rest.push((lang.say(bfazai.view.agent_says(bfazai.visible.prose(l.note))), bfazai.theme.SMALL, .Muted)) }
     // At first a step shows the start of what it ran, or why it failed. The rest is a press away.
     let cut: bool = rest.len() > 1
     for r in rest { if short(t, r.0, r.1, w) is .Some(_) { cut = true } }
@@ -148,7 +148,7 @@ fn step(mut d: Desk, t: bfazai.paint.Type, l: bfazai.config.Said, time: str, i: 
     if !cut { return }
     d.paper.long = true
     d.y += 2.0
-    let link: u64 = d.put(bfazai.reading.lay(t, if whole { "Show less" } else { "Show more" }, bfazai.theme.SPEAKER, w), bfazai.theme.SPEAKER, .Link, LEAD)
+    let link: u64 = d.put(bfazai.reading.lay(t, lang.say(if whole { "Show less" } else { "Show more" }), bfazai.theme.SPEAKER, w), bfazai.theme.SPEAKER, .Link, LEAD)
     d.paper.parts[link].opens = .Some(i)
 }
 

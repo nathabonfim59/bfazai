@@ -14,22 +14,22 @@ fn seen(p: Paper) -> Vec<str> { p.parts.map { x => std.text.join(x.text.lines, "
 test "a step shows the start of what it ran, and all of it when asked" {
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
     let open: Open = Open {}
-    let p: Paper = lay(t, told(), [], open, 500.0)
+    let p: Paper = lay(t, told(), [], open, 500.0, bfazai.words.Words {})
     assert p.long
     assert seen(p) == ["You", "List it", "Running a command", "one|two", "Show more", "Running a command · Failed", "exit 2", "Show more", "bfazai", "Here it is"]
     open.flip(1)
-    assert seen(lay(t, told(), [], open, 500.0))[3] == "one|two|three"
+    assert seen(lay(t, told(), [], open, 500.0, bfazai.words.Words {}))[3] == "one|two|three"
     open.flip_all()
-    p = lay(t, told(), [], open, 500.0)
+    p = lay(t, told(), [], open, 500.0, bfazai.words.Words {})
     assert seen(p) == ["You", "List it", "Running a command", "one|two|three", "Show less", "Running a command · Failed", "exit 2", "ls", "Show less", "bfazai", "Here it is"]
     open.flip(2)
     assert !open.has(2) && open.has(1)
-    assert !lay(t, [ran("ls")], [], open, 500.0).long
+    assert !lay(t, [ran("ls")], [], open, 500.0, bfazai.words.Words {}).long
 }
 
 test "what is copied is what was selected, without the buttons" {
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
-    let p: Paper = lay(t, told(), [], Open {}, 500.0)
+    let p: Paper = lay(t, told(), [], Open {}, 500.0, bfazai.words.Words {})
     assert p.words(p.all()) == "You\nList it\n\nRunning a command\none\ntwo\nRunning a command · Failed\nexit 2\n\nbfazai\nHere it is"
     let a: Spot = Spot { part: 1, at: 5 }
     let b: Spot = Spot { part: 2, at: 7 }
@@ -40,7 +40,7 @@ test "what is copied is what was selected, without the buttons" {
 
 test "a point finds the part it is on" {
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
-    let p: Paper = lay(t, told(), [], Open {}, 500.0)
+    let p: Paper = lay(t, told(), [], Open {}, 500.0, bfazai.words.Words {})
     for i in 0..p.parts.len() { assert p.spot(t, 0.0, p.parts[i].y + 1.0).part == i }
     assert p.spot(t, 0.0, 99999.0).part == p.parts.len() - 1
     assert Paper {}.spot(t, 5.0, 5.0) == Spot { part: 0, at: 0 }
@@ -51,8 +51,9 @@ test "a time says its day only when it isn't today" {
         let day: i64 = 86_400_000_000_000
         // Noon in the middle of a month, so that no time zone moves it to another year.
         let now: i64 = 1_766_059_200_000_000_000
-        assert clock(0, now) == "" && clock(now, now).len() == 5
-        assert clock(now - 3 * day, now).starts_with("Dec 1") && !clock(now - 3 * day, now).contains("%")
-        assert clock(now - 400 * day, now).contains(", 2024, ")
+        let w: bfazai.words.Words = bfazai.words.Words {}
+        assert clock(0, now, w) == "" && clock(now, now, w).len() == 5
+        assert clock(now - 3 * day, now, w).starts_with("Dec 1") && !clock(now - 3 * day, now, w).contains("%")
+        assert clock(now - 400 * day, now, w).contains(", 2024, ")
     }
 }

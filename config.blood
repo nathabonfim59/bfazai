@@ -32,6 +32,8 @@ pub struct Settings {
     /// The language the user and the agent speak with each other, such as "en" or "pt-BR"; "" to go by
     /// what the user says. Any other text is kept and means the same as "", see `language_in`.
     pub language: str = ""
+    /// What the window, the capsule and the tray are in: "en", "pt-BR", or "" for the system's language.
+    pub interface_language: str = ""
     pub show_overlay: bool = true
     pub hud_edge: str = "top"
     /// Reads the answer aloud: its first sentence, or all of it with `speak_whole`.
@@ -99,6 +101,7 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     s.custom_models = flag(v, "custom_models", s.custom_models)?
     s.effort = text(v, "effort", s.effort)?
     s.language = text(v, "language", s.language)?
+    s.interface_language = text(v, "interface_language", s.interface_language)?
     s.hud_edge = text(v, "hud_edge", s.hud_edge)?
     s.theme = text(v, "theme", s.theme)?
     s.approvals = parse_approvals(text(v, "approvals", "consequential")?)?
@@ -153,6 +156,7 @@ fn validate(s: Settings) fails { bfazai.Fail } {
     if s.speak_volume > 100 { fail wrong("speak_volume ${s.speak_volume} is not between 0 and 100") }
     if !bfazai.chord.fits(s.talk_shortcut) { fail wrong("talk_shortcut ${bfazai.quote(s.talk_shortcut)} is not a shortcut like ctrl+alt+shift+v, off or empty") }
     if !bfazai.chord.fits(s.type_shortcut) { fail wrong("type_shortcut ${bfazai.quote(s.type_shortcut)} is not a shortcut like ctrl+alt+shift+space, off or empty") }
+    if s.interface_language != "" && !bfazai.words.LANGUAGES.any({ l => l.0 == s.interface_language }) { fail wrong("interface_language ${bfazai.quote(s.interface_language)} is not en, pt-BR or empty") }
     if junk(s.language, false) { fail wrong("language ${bfazai.quote(s.language)} contains control characters") }
 }
 
@@ -183,6 +187,7 @@ pub fn show(s: Settings) -> str {
     o.flag("need_takeover", s.need_takeover)
     o.raw("continue_within", "${s.continue_within}")
     o.text("language", s.language)
+    o.text("interface_language", s.interface_language)
     o.flag("show_overlay", s.show_overlay)
     o.text("hud_edge", s.hud_edge)
     o.flag("speak_replies", s.speak_replies)

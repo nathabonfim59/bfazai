@@ -64,6 +64,7 @@ Smaller differences that are left on Linux:
 
 - Settings apply at once; fazai has a Save button.
 - `language` is the language of the conversation, chosen from a list. In fazai it is a hint typed for Hex, which never reaches Hex: up to 3.9.1 its local API takes no language.
+- bfazai's window, capsule and tray are in English or Portuguese (`interface_language`), by default in the system's language.
 - bfazai can read all of an answer, and talking interrupts a running task; fazai reads the first sentence, and ignores the shortcut then.
 
 
@@ -81,6 +82,7 @@ Smaller differences that are left on Linux:
 What was made, but not seen to work where it says:
 
 - **Linux:** the portal's file chooser, a real screen reader, two plugins' panels at once, and HTML pages with the installed package. `fazai.wake` can't know whether the screen is locked, so it goes only by when a hand was last seen.
+- **Windows and macOS:** following the system's language for the interface; it compiles there, and choosing one in the settings doesn't depend on it.
 - **Everywhere:** reminders with the voice, over a full-screen app, with a sleep in between, with a press by a real hand, and with an agent in ttb that ends. On Linux the running app was tried in a headless sway: typing one, its panel, the buttons, opening a page by itself, and a restart.
 - **Linux on ARM:** the running app in a real session; the tests pass there and the package installs.
 - **Windows:** on ARM more than starting, sound, the real Hex, several monitors, Codex and OpenCode, takeover by a real hand, a click on the tray's icon by a hand, clicking and filling in the browser. After those checks the loops of our own windows, the notice of a page that hangs and how a missing copy of the settings is asked about changed, and so did what happens when a command ends its own keeper: that was only compiled for Windows.

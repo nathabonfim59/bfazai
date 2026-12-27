@@ -1,0 +1,868 @@
+/// The interface in other languages. Every text is written in English where it is made, and looked up
+/// here when it is shown; what is missing stays English. What the user, the agent, a plugin or a command
+/// says is never looked up on its own.
+namespace bfazai.words
+
+/// English | Portuguese of Brazil. `{}` stands for something that is shown as it is, `{t}` for words
+/// of bfazai's own that are looked up too. The first line that fits counts.
+const TABLE: str = """
+Conversations|Conversas
+Settings|Configurações
+Setup|Instalação
+Plugins|Plugins
+Runs on|Usa
+Reset|Restaurar
+Cancel|Cancelar
+Copy|Copiar
+Copied|Copiado
+Remove|Remover
+Delete|Excluir
+Keep|Manter
+Close|Fechar
+Stop|Parar
+Continue|Continuar
+Done|Pronto
+Failed|Falhou
+Cancelled|Cancelado
+Not allowed|Não permitido
+Didn't finish|Não terminou
+Show less|Mostrar menos
+Show more|Mostrar mais
+Saved|Salvo
+On|Ligado
+Off|Desligado
+Unknown|Desconhecido
+Default|Padrão
+Automatic|Automático
+Optional|Opcional
+You|Você
+Untitled conversation|Conversa sem título
+No steps|Nenhum passo
+1 step|1 passo
+{} steps|{} passos
+Step {}|Passo {}
+New conversation|Nova conversa
+No conversations yet|Nenhuma conversa ainda
+Ask bfazai something and the conversation shows up here.|Peça algo ao bfazai e a conversa aparece aqui.
+Working on it now|Trabalhando nela agora
+Current conversation|Conversa atual
+Delete this conversation?|Excluir esta conversa?
+Delete this conversation? {}|Excluir esta conversa? {}
+It can't be brought back: {}|Não dá para recuperar: {}
+Show less of the steps|Mostrar menos dos passos
+Show every step in full|Mostrar todos os passos completos
+just now|agora mesmo
+1 minute ago|há 1 minuto
+{} minutes ago|há {} minutos
+1 hour ago|há 1 hora
+{} hours ago|há {} horas
+1 day ago|há 1 dia
+{} days ago|há {} dias
+now|agora
+{}m ago|há {} min
+{}h ago|há {} h
+{}d ago|há {} d
+%b %e, %H:%M|%d/%m, %H:%M
+%b %e, %Y, %H:%M|%d/%m/%Y, %H:%M
+The change wasn't saved|A mudança não foi salva
+Enter saves it, Esc keeps the old one|Enter salva, Esc mantém o valor antigo
+Other…|Outro…
+Use “{}”|Usar “{}”
+Type to search models|Digite para buscar modelos
+Agent|Agente
+Runs the conversation, with your own login|Conduz a conversa, com o seu próprio login
+Model|Modelo
+What the agent thinks with|Com o que o agente pensa
+Finding the models that can see the screen…|Procurando os modelos que enxergam a tela…
+No models found. Setup says why, and you can type a name.|Nenhum modelo encontrado. A página Instalação diz por quê, e você pode digitar um nome.
+The models that can see the screen, then your own|Os modelos que enxergam a tela e depois os seus
+The models that can see the screen|Os modelos que enxergam a tela
+Effort|Esforço
+How long the agent thinks before acting|Quanto o agente pensa antes de agir
+Low|Baixo
+Medium|Médio
+High|Alto
+X-high|Muito alto
+Max|Máximo
+Custom and local models|Modelos próprios e locais
+Also use the models set up in {}'s own settings, such as Ollama or a gateway|Usa também os modelos das configurações do próprio {}, como os do Ollama ou de um gateway
+Safety|Segurança
+Ask before|Perguntar antes de
+Yolo runs every action, even shell commands, without asking|O Yolo roda tudo sem perguntar, até comandos do shell
+Shell commands always ask first, except in Yolo|Comandos do shell sempre perguntam antes, menos no Yolo
+Important steps|Passos importantes
+Every change|Toda mudança
+Commands only|Só comandos
+Yolo|Yolo
+Require takeover detection|Exigir detecção de quem está no controle
+bfazai acts only while it can tell when you touch the mouse or keyboard. On macOS this stays on|O bfazai só age enquanto percebe quando você mexe no mouse ou no teclado. No macOS isto fica sempre ligado
+Act only while bfazai can tell when you touch the mouse or keyboard|Só age enquanto o bfazai percebe quando você mexe no mouse ou no teclado
+Conversation and screen|Conversa e tela
+Follow-up window|Tempo para continuar
+Requests within this time continue the same conversation|Pedidos feitos dentro deste tempo continuam a mesma conversa
+Never|Nunca
+1 hour|1 hora
+Under 1 min|Menos de 1 min
+Show markers and annotations|Mostrar marcações e anotações
+Mark where bfazai is about to click, and draw the circles and arrows it adds|Marca onde o bfazai vai clicar e desenha os círculos e as setas que ele adiciona
+Custom HTML screens|Telas em HTML
+Plugins and the agent can show pages they made themselves. The pages have no network|Os plugins e o agente podem mostrar páginas feitas por eles. As páginas não têm acesso à rede
+They can't be shown: {t}|Não podem ser mostradas: {t}
+WebKitGTK 6 isn't installed (package webkitgtk-6.0)|o WebKitGTK 6 não está instalado (pacote webkitgtk-6.0)
+gtk4-layer-shell isn't installed|o gtk4-layer-shell não está instalado
+bubblewrap isn't installed, and pages run in its sandbox|o bubblewrap não está instalado, e as páginas rodam no isolamento dele
+xdg-dbus-proxy isn't installed, and WebKit's sandbox needs it|o xdg-dbus-proxy não está instalado, e o isolamento do WebKit precisa dele
+WebKit's sandbox is turned off in bfazai's environment ({})|o isolamento do WebKit está desligado no ambiente do bfazai ({})
+Microsoft Edge WebView2 Runtime isn't installed|o Microsoft Edge WebView2 Runtime não está instalado
+Microsoft Edge WebView2 Runtime is too old and needs an update|o Microsoft Edge WebView2 Runtime é antigo demais e precisa ser atualizado
+WebView2 is changed by bfazai's environment ({})|o ambiente do bfazai altera o WebView2 ({})
+WebView2 is changed by a policy on this computer ({})|uma política deste computador altera o WebView2 ({})
+Capsule position|Posição da cápsula
+The edge of the screen the capsule appears on|A borda da tela onde a cápsula aparece
+Top|Em cima
+Bottom|Embaixo
+Theme|Tema
+How this window looks. The capsule is always dark|A aparência desta janela. A cápsula é sempre escura
+System|Sistema
+Light|Claro
+Dark|Escuro
+Conversation language|Idioma da conversa
+bfazai has no voice for this one, so the agent goes by what you say. Choose another|O bfazai não tem voz para este, então o agente segue o que você fala. Escolha outro
+The agent answers in the language you speak. Dictation uses the language set in Hex|O agente responde no idioma que você fala. O ditado usa o idioma definido no Hex
+The agent answers in it, and its voice reads the answers. Dictation uses the language set in Hex|O agente responde nele, e a voz dele lê as respostas. O ditado usa o idioma definido no Hex
+English|Inglês
+Portuguese|Português
+Interface language|Idioma da interface
+The language of this window, the capsule and the tray menu. Automatic follows the system|O idioma desta janela, da cápsula e do menu da bandeja. Automático segue o do sistema
+Start at login|Iniciar com o sistema
+Start bfazai when I log in|Iniciar o bfazai quando eu entrar na sessão
+This changes at once, for the next login|Muda na hora e vale a partir da próxima sessão
+That didn't work: {t}|Não deu certo: {t}
+no answer|sem resposta
+bfazai can't change this here.|O bfazai não consegue mudar isto aqui.
+bfazai can't change this here. {t}|O bfazai não consegue mudar isto aqui. {t}
+Open bfazai from its app in your Applications folder first.|Abra antes o bfazai pelo aplicativo na sua pasta Aplicativos.
+systemctl --user says bfazai is {}.|O systemctl --user diz que o bfazai está {}.
+macOS has it turned off. Allow bfazai in System Settings, General, Login Items|O macOS está com isto desligado. Permita o bfazai em Ajustes do Sistema, Geral, Itens de Início
+Something you set up starts bfazai. Remove it there to turn this off.|Algo que você configurou inicia o bfazai. Remova lá para desligar isto.
+Something you set up starts bfazai. Remove it there to turn this off: {}|Algo que você configurou inicia o bfazai. Remova lá para desligar isto: {}
+This starts another copy of bfazai. Turn it off and on again to start this one.|Isto inicia outra cópia do bfazai. Desligue e ligue de novo para iniciar esta.
+This starts another copy of bfazai. Turn it off and on again to start this one: {}|Isto inicia outra cópia do bfazai. Desligue e ligue de novo para iniciar esta: {}
+Shortcuts|Atalhos
+Talk|Falar
+Type a request|Digitar um pedido
+No shortcut|Sem atalho
+Set…|Definir…
+Change…|Mudar…
+{}. Press it again to send, or hold it while you talk|{}. Aperte de novo para enviar, ou segure enquanto fala
+Press it again to send, or hold it while you talk|Aperte de novo para enviar, ou segure enquanto fala
+Press the new keys. Esc keeps what it was|Aperte as novas teclas. Esc mantém como estava
+{t}. Press others, or Esc|{t}. Aperte outras, ou Esc
+That key can't be used|Essa tecla não pode ser usada
+Use at least two of Ctrl, Alt, Shift and Win, or one with a function key|Use pelo menos duas entre Ctrl, Alt, Shift e Win, ou uma com uma tecla de função
+Use at least two of Control, Option, Shift and Command, or one with a function key|Use pelo menos duas entre Control, Option, Shift e Command, ou uma com uma tecla de função
+Waiting for keys…|Esperando as teclas…
+No shortcut. Settings has them|Sem atalho. Eles ficam em Configurações
+Listen, and send|Ouvir e enviar
+Add them to sway|Adicione ao sway
+Add them to niri|Adicione ao niri
+Paste them into ~/.config/sway/config, then reload it.|Cole em ~/.config/sway/config e recarregue.
+Paste them inside the binds {} section of ~/.config/niri/config.kdl.|Cole dentro da seção binds {} de ~/.config/niri/config.kdl.
+Another program has {}. Choose other keys in Settings|Outro programa usa {}. Escolha outras teclas em Configurações
+Check again|Verificar de novo
+Checking…|Verificando…
+What bfazai needs to work|O que o bfazai precisa para funcionar
+Not checked yet|Ainda não verificado
+The check didn't work|A verificação não funcionou
+Checked|Verificado
+Checks|Verificações
+Everything bfazai needs is working|Tudo o que o bfazai precisa está funcionando
+1 problem to fix|1 problema para resolver
+{} problems to fix|{} problemas para resolver
+Let bfazai see when you take over|Deixe o bfazai ver quando você assume o controle
+You are in the input group now|Você já está no grupo input
+Log out and back in, so that bfazai can use it. If that isn't enough, restart the computer.|Saia da sessão e entre de novo para o bfazai poder usá-lo. Se não bastar, reinicie o computador.
+Waiting for your password…|Esperando a sua senha…
+Your user has to be in the input group|Seu usuário precisa estar no grupo input
+The group applies to every program you run, not only to bfazai: each of them can then read all your keys, passwords included. bfazai only looks for activity and never keeps what you type. This runs as administrator, and your system asks for your password: {}|O grupo vale para todo programa que você roda, não só para o bfazai: qualquer um deles poderá ler todas as suas teclas, inclusive senhas. O bfazai só observa se há atividade e nunca guarda o que você digita. Isto roda como administrador, e o sistema pede a sua senha: {}
+Available when bfazai has finished what it is doing.|Disponível quando o bfazai terminar o que está fazendo.
+Add me|Me adicionar
+Nothing was changed: the password wasn't given.|Nada mudou: a senha não foi digitada.
+Nothing was changed: the password wasn't accepted, or your system couldn't ask for it because no polkit agent runs. You can also run the command in a terminal.|Nada mudou: a senha não foi aceita, ou o sistema não conseguiu pedi-la porque nenhum agente do polkit está rodando. Você também pode rodar o comando em um terminal.
+That didn't work. Run the command in a terminal.|Não deu certo. Rode o comando em um terminal.
+What macOS has to allow|O que o macOS precisa permitir
+Allow…|Permitir…
+Screen Recording|Gravação de Tela
+Accessibility|Acessibilidade
+Input Monitoring|Monitoramento de Entrada
+To take the screenshots the agent works from, and to read the titles of windows. bfazai records no sound. It counts when bfazai starts the next time.|Para tirar as capturas de tela que o agente usa e ler os títulos das janelas. O bfazai não grava som. Passa a valer na próxima vez que o bfazai iniciar.
+To click and type, bring windows to the front, and read buttons and fields by name.|Para clicar e digitar, trazer janelas para a frente e ler botões e campos pelo nome.
+To notice when you use the mouse or keyboard, and stop. What you type is never kept.|Para perceber quando você usa o mouse ou o teclado, e parar. O que você digita nunca é guardado.
+Hex|Hex
+Takeover|Controle
+Screenshots|Capturas
+Input|Entrada
+Windows|Janelas
+Speaking aloud|Voz
+Browser|Navegador
+Logged in with a Claude subscription|Conectado com uma assinatura do Claude
+Run claude auth login and choose your Claude subscription.|Rode claude auth login e escolha a sua assinatura do Claude.
+Claude Code gave an unexpected answer to auth status|O Claude Code deu uma resposta inesperada ao auth status
+Claude Code isn't logged in|O Claude Code não está conectado
+Claude Code uses an API key, not a Claude subscription|O Claude Code usa uma chave de API, não uma assinatura do Claude
+Claude Code is set up for another provider, not a Claude subscription|O Claude Code está configurado para outro provedor, não para uma assinatura do Claude
+Can't confirm that Claude Code is logged in with a subscription|Não deu para confirmar que o Claude Code está conectado com uma assinatura
+Install Claude Code and make sure claude is on your PATH, then log in with claude auth login.|Instale o Claude Code, confira se claude está no seu PATH e entre com claude auth login.
+Uses the server in Claude Code's own settings|Usa o servidor das configurações do próprio Claude Code
+Claude Code didn't answer in time|O Claude Code não respondeu a tempo
+Run claude auth status in a terminal to see what it is waiting for.|Rode claude auth status em um terminal para ver o que ele está esperando.
+Install Codex, then run codex login and choose your ChatGPT subscription.|Instale o Codex, rode codex login e escolha a sua assinatura do ChatGPT.
+Install OpenCode, then run opencode auth login.|Instale o OpenCode e rode opencode auth login.
+{} models, your own among them|{} modelos, incluindo os seus
+Logged in, with {} models that can see the screen|Conectado, com {} modelos que enxergam a tela
+Codex isn't logged in; run codex login|O Codex não está conectado; rode codex login
+{} has no model that can see the screen|O {} não tem nenhum modelo que enxergue a tela
+bfazai stops when you touch the keyboard or mouse|O bfazai para quando você mexe no teclado ou no mouse
+Quit bfazai and start it again. A security program may be keeping it from seeing the keyboard and mouse.|Feche o bfazai e abra de novo. Um programa de segurança pode estar impedindo que ele veja o teclado e o mouse.
+Run sudo usermod -aG input $$USER, then log out and back in.|Rode sudo usermod -aG input $$USER, depois saia da sessão e entre de novo.
+Turn on bfazai in System Settings, Privacy & Security, Input Monitoring, then start it again.|Ligue o bfazai em Ajustes do Sistema, Privacidade e Segurança, Monitoramento de Entrada e abra-o de novo.
+Takeover detection hasn't started yet|A detecção de quem está no controle ainda não começou
+Takeover detection isn't running|A detecção de quem está no controle não está rodando
+macOS hasn't allowed bfazai to watch the keyboard and mouse|O macOS não permitiu que o bfazai observe o teclado e o mouse
+Can't read the mouse; add yourself to the input group|Não dá para ler o mouse; entre no grupo input
+Can't read the keyboard; add yourself to the input group|Não dá para ler o teclado; entre no grupo input
+Can't read the keyboard or mouse; add yourself to the input group|Não dá para ler o teclado nem o mouse; entre no grupo input
+macOS lets bfazai see the screen|O macOS deixa o bfazai ver a tela
+macOS doesn't let bfazai see the screen|O macOS não deixa o bfazai ver a tela
+Turn on bfazai in System Settings, Privacy & Security, Screen & System Audio Recording, then start it again. The screen must be unlocked and in your session.|Ligue o bfazai em Ajustes do Sistema, Privacidade e Segurança, Gravação de Tela e Áudio do Sistema e abra-o de novo. A tela precisa estar desbloqueada e na sua sessão.
+macOS lets bfazai use the mouse and keyboard|O macOS deixa o bfazai usar o mouse e o teclado
+macOS doesn't take input from bfazai|O macOS não aceita a entrada do bfazai
+Turn on bfazai in System Settings, Privacy & Security, Accessibility. The screen must be unlocked and in your session.|Ligue o bfazai em Ajustes do Sistema, Privacidade e Segurança, Acessibilidade. A tela precisa estar desbloqueada e na sua sessão.
+Start bfazai in the session you are using, not as a service, and unlock the screen.|Abra o bfazai na sessão que você está usando, não como serviço, e desbloqueie a tela.
+bfazai can see the screen|O bfazai consegue ver a tela
+bfazai can click and type|O bfazai consegue clicar e digitar
+The compositor lets bfazai see the screen|O compositor deixa o bfazai ver a tela
+This compositor doesn't let bfazai take screenshots|Este compositor não deixa o bfazai tirar capturas de tela
+Use a compositor with wlr-screencopy, such as niri or sway.|Use um compositor com wlr-screencopy, como o niri ou o sway.
+The compositor lets bfazai click and type|O compositor deixa o bfazai clicar e digitar
+This compositor doesn't let bfazai send input|Este compositor não deixa o bfazai enviar cliques e teclas
+Use a compositor with virtual pointer and keyboard, such as niri or sway.|Use um compositor com ponteiro e teclado virtuais, como o niri ou o sway.
+The compositor lists and focuses windows|O compositor lista e foca janelas
+This compositor doesn't let bfazai list and focus windows|Este compositor não deixa o bfazai listar e focar janelas
+Optional: without it the agent finds windows by looking at the screen.|Opcional: sem isto o agente encontra as janelas olhando a tela.
+bfazai can read aloud, on this computer alone|O bfazai consegue ler em voz alta, só neste computador
+Off; Settings turns it on|Desligada; ligue em Configurações
+Open Settings and look under Voice, or run bfazai voice list.|Abra Configurações e veja em Voz, ou rode bfazai voice list.
+Apps tell bfazai the names of their buttons|Os aplicativos dizem ao bfazai os nomes dos botões
+macOS doesn't let bfazai read other apps|O macOS não deixa o bfazai ler outros aplicativos
+Turn on bfazai in System Settings, Privacy & Security, Accessibility. Without it the agent works from the picture of the screen alone.|Ligue o bfazai em Ajustes do Sistema, Privacidade e Segurança, Acessibilidade. Sem isto o agente trabalha só com a imagem da tela.
+UI Automation doesn't answer|O UI Automation não responde
+Optional: restart Windows. Without it the agent works from the picture of the screen alone.|Opcional: reinicie o Windows. Sem isto o agente trabalha só com a imagem da tela.
+Optional: install at-spi2-core. Without it the agent works from the picture of the screen alone.|Opcional: instale o at-spi2-core. Sem ele o agente trabalha só com a imagem da tela.
+The accessibility bus doesn't answer|O barramento de acessibilidade não responde
+There is no session bus|Não há barramento de sessão
+bfazai isn't running, so nobody knows whether the extension is connected|O bfazai não está rodando, então não dá para saber se a extensão está conectada
+bfazai didn't say whether the extension is connected|O bfazai não disse se a extensão está conectada
+Optional: start bfazai, then check again.|Opcional: abra o bfazai e verifique de novo.
+The browser extension is connected|A extensão do navegador está conectada
+Optional: run bfazai browser install and turn the extension on. Without it bfazai uses web pages like any other window.|Opcional: rode bfazai browser install e ligue a extensão. Sem ela o bfazai usa páginas da web como qualquer outra janela.
+Hex is running|O Hex está rodando
+Hex isn't running|O Hex não está rodando
+Hex isn't installed|O Hex não está instalado
+Hex's local-api.json is invalid|O local-api.json do Hex é inválido
+Install Hex and run hex start. Without it, use bfazai ctl ask.|Instale o Hex e rode hex start. Sem ele, use bfazai ctl ask.
+Hex is already recording|O Hex já está gravando
+Hex did not answer in time|O Hex não respondeu a tempo
+Voice|Voz
+Say what bfazai is doing|Dizer o que o bfazai está fazendo
+Reads the capsule's steps aloud, with the names of buttons and windows. Text it types and commands are never read. All of it stays on this computer.|Lê em voz alta os passos da cápsula, em inglês, com os nomes de botões e janelas. O texto que ele digita e os comandos nunca são lidos. Tudo fica neste computador.
+Read the answer|Ler a resposta
+All of it, without code, tables and what looks private. Esc or closing the capsule stops it.|Inteira, sem código, tabelas e o que parece particular. Esc ou fechar a cápsula interrompe a leitura.
+The first sentence, or all of it. The whole answer is always on the screen.|A primeira frase ou a resposta inteira. Ela sempre aparece completa na tela.
+First sentence|Primeira frase
+Whole answer|Resposta inteira
+Voice engine|Motor de voz
+Choose one. bfazai stays silent until then.|Escolha um. Até lá o bfazai fica em silêncio.
+bfazai never changes this by itself.|O bfazai nunca muda isto sozinho.
+Local model|Modelo local
+Local model (suggested)|Modelo local (sugerido)
+System voice|Voz do sistema
+Not chosen|Não escolhido
+English only, {} MB, downloaded once from {}.|Só inglês, {} MB, baixado uma vez de {}.
+The voices this computer already has, in English and Portuguese.|As vozes que este computador já tem, em inglês e português.
+English voice|Voz em inglês
+Portuguese voice|Voz em português
+Default voice|Voz padrão
+Looking for voices…|Procurando vozes…
+No English voice was found, so the steps aren't read. {t}|Nenhuma voz em inglês foi encontrada, então os passos não são lidos. {t}
+No Portuguese voice was found, so answers in Portuguese aren't read. {t}|Nenhuma voz em português foi encontrada, então as respostas em português não são lidas. {t}
+System Settings has more, under Accessibility and then Read & Speak.|Há mais em Ajustes do Sistema, em Acessibilidade e depois Ler e Falar.
+Windows Settings has more, under Time & language and then Speech.|Há mais nas Configurações do Windows, em Hora e idioma e depois Fala.
+espeak-ng and RHVoice have voices for it.|O espeak-ng e o RHVoice têm vozes para isso.
+The chosen voice isn't on this computer any more. Choose another.|A voz escolhida não está mais neste computador. Escolha outra.
+Reads the steps, and answers in English.|Lê os passos e as respostas em inglês.
+Reads answers in Portuguese.|Lê as respostas em português.
+Speed|Velocidade
+Slow|Lenta
+Normal|Normal
+Fast|Rápida
+Faster|Mais rápida
+Volume|Volume
+Read reminders and plugins aloud|Ler lembretes e plugins em voz alta
+What a plugin with that permission says, such as a reminder when it is due.|O que diz um plugin com essa permissão, como um lembrete na hora marcada.
+It can't speak|Não consegue falar
+Add a voice in System Settings, under Accessibility and then Read & Speak, and look again.|Adicione uma voz em Ajustes do Sistema, em Acessibilidade e depois Ler e Falar, e procure de novo.
+Add a voice in Windows Settings, under Time & language and then Speech, and look again.|Adicione uma voz nas Configurações do Windows, em Hora e idioma e depois Fala, e procure de novo.
+The system voice needs speech-dispatcher and a voice such as espeak-ng or RHVoice. Install them with your package manager, then look again.|A voz do sistema precisa do speech-dispatcher e de uma voz como o espeak-ng ou o RHVoice. Instale-os com o seu gerenciador de pacotes e procure de novo.
+Look again|Procurar de novo
+Look for the voice again|Procurar a voz de novo
+Use the system voice|Usar a voz do sistema
+Download the voice model|Baixar o modelo de voz
+Cancel the download|Cancelar o download
+Remove the voice model|Remover o modelo de voz
+Stop the voice|Parar a voz
+Test|Testar
+Test: English voice|Testar: voz em inglês
+Test: Portuguese voice|Testar: voz em português
+Stop: English voice|Parar: voz em inglês
+Stop: Portuguese voice|Parar: voz em português
+Voices left out|Vozes deixadas de fora
+1 voice isn't listed because bfazai can't tell that it works offline.|1 voz não aparece porque o bfazai não consegue confirmar que ela funciona sem internet.
+{} voices aren't listed because bfazai can't tell that they work offline.|{} vozes não aparecem porque o bfazai não consegue confirmar que elas funcionam sem internet.
+Removing the model…|Removendo o modelo…
+Cancelling…|Cancelando…
+{} of {} MB|{} de {} MB
+On this computer, downloaded by fazai. English only: answers in Portuguese aren't read. {} licence.|Neste computador, baixado pelo fazai. Só inglês: respostas em português não são lidas. Licença {}.
+On this computer. English only: answers in Portuguese aren't read. {} licence.|Neste computador. Só inglês: respostas em português não são lidas. Licença {}.
+{} MB from {}. English only. {} licence.|{} MB de {}. Só inglês. Licença {}.
+Remove the model|Remover o modelo
+Download|Baixar
+Test the local model|Testar o modelo local
+Says a line with the speed and volume below.|Diz uma frase com a velocidade e o volume abaixo.
+That didn't work: {t}.|Não deu certo: {t}.
+The test didn't work: {t}.|O teste não funcionou: {t}.
+speech-dispatcher isn't installed|o speech-dispatcher não está instalado
+speech-dispatcher didn't start|o speech-dispatcher não iniciou
+speech-dispatcher has no voice bfazai can use. Install espeak-ng, or RHVoice for better ones|o speech-dispatcher não tem nenhuma voz que o bfazai possa usar. Instale o espeak-ng, ou o RHVoice para vozes melhores
+the fazai-voice program isn't installed|o programa fazai-voice não está instalado
+the voice model isn't downloaded|o modelo de voz não foi baixado
+there is no voice for this language|não há voz para este idioma
+there is no working sound output|nenhuma saída de som está funcionando
+the voice program stopped unexpectedly|o programa de voz parou de repente
+the voice program sent something bfazai doesn't understand|o programa de voz mandou algo que o bfazai não entende
+the voice program had a problem|o programa de voz teve um problema
+the voice program couldn't be started|não deu para iniciar o programa de voz
+the voice program didn't answer in time|o programa de voz não respondeu a tempo
+the voice program didn't start in time|o programa de voz não iniciou a tempo
+the voice model can't be loaded; removing it and downloading it again may help|não deu para carregar o modelo de voz; remover e baixar de novo pode ajudar
+the voice model couldn't say this|o modelo de voz não conseguiu dizer isto
+the voice model isn't downloaded completely: download it again|o modelo de voz não foi baixado por completo: baixe de novo
+the chosen voice isn't one of the local model's|a voz escolhida não é uma das do modelo local
+the line is too long to speak|a frase é longa demais para falar
+the Windows voice didn't start|a voz do Windows não iniciou
+Windows couldn't load the voice|o Windows não conseguiu carregar a voz
+Windows couldn't play the voice|o Windows não conseguiu tocar a voz
+the voice engine hung|o motor de voz travou
+the voice engine isn't ready|o motor de voz não está pronto
+no voice engine is chosen|nenhum motor de voz foi escolhido
+the system doesn't answer|o sistema não responde
+speech-dispatcher sent something bfazai can't read|o speech-dispatcher mandou algo que o bfazai não consegue ler
+speech-dispatcher went away|o speech-dispatcher se desconectou
+couldn't download the voice model: the disk is full or can't be written|não deu para baixar o modelo de voz: o disco está cheio ou não aceita escrita
+couldn't download the voice model: curl can't be started; is it installed?|não deu para baixar o modelo de voz: não deu para iniciar o curl; ele está instalado?
+couldn't download the voice model: the connection to {} failed|não deu para baixar o modelo de voz: a conexão com {} falhou
+couldn't download the voice model: {} stopped sending|não deu para baixar o modelo de voz: {} parou de enviar
+couldn't remove the voice model from {}|não deu para remover o modelo de voz de {}
+the voice engine isn't answering|o motor de voz não está respondendo
+the voice engine stopped working|o motor de voz parou de funcionar
+bfazai is listening, so the voice stays quiet|o bfazai está ouvindo, então a voz fica em silêncio
+bfazai's own helper ended unexpectedly|o auxiliar do próprio bfazai terminou de repente
+couldn't download the voice model: {}|não deu para baixar o modelo de voz: {}
+macOS has no voice bfazai can use. Add one in System Settings, Accessibility, Read & Speak|O macOS não tem nenhuma voz que o bfazai possa usar. Adicione uma em Ajustes do Sistema, Acessibilidade, Ler e Falar
+Windows has no voice bfazai can use. Add one in Settings, Time & language, Speech|O Windows não tem nenhuma voz que o bfazai possa usar. Adicione uma em Configurações, Hora e idioma, Fala
+Nothing is spoken because no voice engine is chosen. Choose one in Settings|Nada é lido porque nenhum motor de voz foi escolhido. Escolha um em Configurações
+Speech is off for now: {t}. Choose another in Settings|A voz está desligada por enquanto: {t}. Escolha outra em Configurações
+Reading the plugins…|Lendo os plugins…
+Something is wrong with the plugins|Há algo errado com os plugins
+No plugins yet|Nenhum plugin ainda
+A plugin teaches bfazai new things to do and new things you can say.|Um plugin ensina ao bfazai coisas novas para fazer e novas frases que você pode dizer.
+Install a plugin|Instalar um plugin
+Download the plugin as a zip file, then run this in a terminal:|Baixe o plugin como arquivo zip e rode isto em um terminal:
+Install only plugins from people you trust.|Instale só plugins de pessoas em quem você confia.
+Comes with bfazai|Vem com o bfazai
+by {}|por {}
+Author not named|Autor não informado
+Not running: {t}|Não está rodando: {t}
+Turn on {}? It asks for no permissions.|Ligar {}? Ele não pede nenhuma permissão.
+Turn on {}? It may:|Ligar {}? Ele pode:
+Turn on|Ligar
+Turn on {}|Ligar {}
+Remove {}?|Remover {}?
+Remove {}|Remover {}
+This deletes its files and settings.|Isto apaga os arquivos e as configurações dele.
+What this plugin asks for has changed. Read the list again.|O que este plugin pede mudou. Leia a lista de novo.
+About|Sobre
+May|Pode
+Needs no permissions|Não precisa de permissões
+Say|Diga
+Remove this plugin|Remover este plugin
+Folders|Pastas
+No folders|Nenhuma pasta
+No files|Nenhum arquivo
+Add file…|Adicionar arquivo…
+Add folder…|Adicionar pasta…
+Path|Caminho
+Like ~/Pictures. Enter adds it, Esc leaves it|Como ~/Imagens. Enter adiciona, Esc desiste
+It can read these.|Ele pode ler estas.
+It can read, change and delete these.|Ele pode ler, mudar e apagar estas.
+It can also change and delete what is in it.|Ele também pode mudar e apagar o que há nela.
+Only this plugin gets it|Só este plugin recebe
+Enter saves it, or forgets it when empty; Esc keeps the old one|Enter salva, ou esquece se estiver vazio; Esc mantém o valor antigo
+Set|Definido
+Not set|Não definido
+Show all or fewer of {}|Mostrar todos ou menos de {}
+Show all {}|Mostrar todos ({})
+Show fewer|Mostrar menos
+1 more that isn't on this computer|Mais 1 que não está neste computador
+Those of {} that aren't on this computer|Os de {} que não estão neste computador
+{} more that aren't on this computer|Mais {} que não estão neste computador
+1 that isn't on this computer|1 que não está neste computador
+{} that aren't on this computer|{} que não estão neste computador
+Choose what the plugin can read, change and delete|Escolha o que o plugin pode ler, mudar e apagar
+Choose what the plugin can read|Escolha o que o plugin pode ler
+The file chooser didn't open. Type the whole path instead.|O seletor de arquivos não abriu. Digite o caminho completo.
+That isn't a number.|Isso não é um número.
+That didn't work|Não deu certo
+Hide details of {}|Esconder detalhes de {}
+Show details of {}|Mostrar detalhes de {}
+{}, on or off|{}, ligado ou desligado
+Reset {} to its default|Restaurar o padrão de {}
+Use of {}|Uso de {}
+Add to {}|Adicionar a {}
+Copy the command|Copiar o comando
+New keys for talking|Novas teclas para falar
+New keys for typing a request|Novas teclas para digitar um pedido
+Remove the shortcut for talking|Remover o atalho para falar
+Remove the shortcut for typing a request|Remover o atalho para digitar um pedido
+Back to the list|Voltar para a lista
+Delete this conversation|Excluir esta conversa
+Delete it, which can't be undone|Excluir, sem poder desfazer
+Keep this conversation|Manter esta conversa
+Copy this conversation|Copiar esta conversa
+Copy the shortcuts|Copiar os atalhos
+Add me to the input group|Me adicionar ao grupo input
+Allow {t}|Permitir {t}
+Type a name|Digitar um nome
+bfazai capsule|cápsula do bfazai
+Automations|Automações
+Saves a flow that worked and runs it again by name|Guarda um fluxo que deu certo e roda de novo pelo nome
+Uses web pages through the fazai browser extension|Usa páginas da web pela extensão do fazai no navegador
+Canvas|Telas
+Lets the agent make a screen for you|Deixa o agente montar uma tela para você
+Where it may take pictures from without asking you|De onde ele pode pegar imagens sem perguntar
+Gallery|Galeria
+Shows files full screen, to review by voice|Mostra arquivos em tela cheia, para revisar por voz
+What it may show without asking you. You can call each by its name.|O que ele pode mostrar sem perguntar. Você pode chamar cada uma pelo nome.
+Opens with|Abre com
+Automatic is the overview when you ask by voice, and one file when the agent opens it.|Automático é a visão geral quando você pede por voz, e um arquivo quando é o agente que abre.
+Overview|Visão geral
+One file|Um arquivo
+Order|Ordem
+Name|Nome
+Newest first|Mais novos primeiro
+Levels of subfolders|Níveis de subpastas
+How deep it looks inside a folder. 0 is only the folder itself.|Até que nível ele olha dentro de uma pasta. 0 é só a própria pasta.
+Notes for apps|Notas por aplicativo
+Remembers how you want things done in each app|Lembra como você quer as coisas em cada aplicativo
+Reminders|Lembretes
+Reminds you at a time, or when an agent in ttb is done|Lembra você em um horário, ou quando um agente no ttb termina
+Follows and directs your agents and terminals in ttb|Acompanha e comanda os seus agentes e terminais no ttb
+It will also see your requests and the agent's answers.|Ele também verá os seus pedidos e as respostas do agente.
+It asks for no permissions.|Ele não pede nenhuma permissão.
+It will be allowed to:|Ele poderá:
+Reach {} on the network|Acessar {} pela rede
+Run without asking, with anything after it: {}|Rodar sem perguntar, com qualquer coisa depois: {}
+Read files in {}, once you set “{}” back to its default|Ler arquivos em {}, quando você restaurar o padrão de “{}”
+Read, change and delete files in {}, once you set “{}” back to its default|Ler, mudar e apagar arquivos em {}, quando você restaurar o padrão de “{}”
+Read only these files: {}, once you set “{}” back to its default|Ler só estes arquivos: {}, quando você restaurar o padrão de “{}”
+Read, change and delete only these files: {}, once you set “{}” back to its default|Ler, mudar e apagar só estes arquivos: {}, quando você restaurar o padrão de “{}”
+Read files in {}, which you allowed|Ler arquivos em {}, que você permitiu
+Read, change and delete files in {}, which you allowed|Ler, mudar e apagar arquivos em {}, que você permitiu
+Read only these files: {}, which you allowed|Ler só estes arquivos: {}, que você permitiu
+Read, change and delete only these files: {}, which you allowed|Ler, mudar e apagar só estes arquivos: {}, que você permitiu
+Read files in {}|Ler arquivos em {}
+Read, change and delete files in {}|Ler, mudar e apagar arquivos em {}
+Read only these files: {}|Ler só estes arquivos: {}
+Read, change and delete only these files: {}|Ler, mudar e apagar só estes arquivos: {}
+Use the secret {}, once you set it|Usar o segredo {}, quando você o definir
+Use every bfazai tool: see the screen, click, type and the rest|Usar todas as ferramentas do bfazai: ver a tela, clicar, digitar e o resto
+Use the tools of the plugin {}|Usar as ferramentas do plugin {}
+Use bfazai's {} tool|Usar a ferramenta {} do bfazai
+See your screen|Ver a sua tela
+See your open windows and what is in them|Ver as suas janelas abertas e o que há nelas
+Click, type and press keys in your apps|Clicar, digitar e apertar teclas nos seus aplicativos
+Bring windows to the front, and open apps, links and files|Trazer janelas para a frente e abrir aplicativos, links e arquivos
+Read what you copied|Ler o que você copiou
+Replace what you copied|Trocar o que você copiou
+See your browser's tabs and read the pages in them|Ver as abas do seu navegador e ler as páginas nelas
+Open, change and close browser tabs, and click and type there|Abrir, mudar e fechar abas do navegador, e clicar e digitar nelas
+Run any command on this computer, asking as bfazai does|Rodar qualquer comando neste computador, perguntando como o bfazai pergunta
+Draw on your screen|Desenhar na sua tela
+Show its own screens|Mostrar as próprias telas
+Show its own HTML pages, if “Custom HTML screens” is on in the settings|Mostrar as próprias páginas em HTML, se “Telas em HTML” estiver ligado nas configurações
+Start a request to the agent when you use its screen|Fazer um pedido ao agente quando você usa a tela dele
+Speak to you, if “Read reminders and plugins aloud” is on in the settings|Falar com você, se “Ler lembretes e plugins em voz alta” estiver ligado nas configurações
+Open apps, links and files by itself at a later time, while you are at the computer|Abrir aplicativos, links e arquivos sozinho mais tarde, enquanto você está no computador
+Other programs keep their settings in {}, which may hold passwords|Outros programas guardam as configurações em {}, que pode conter senhas
+But nothing in {}, which you switched off|Mas nada em {}, que você desligou
+Stop listening|Parar de ouvir
+Open bfazai|Abrir o bfazai
+Conversations…|Conversas…
+Plugins…|Plugins…
+Show the capsule|Mostrar a cápsula
+Yolo mode (never ask)|Modo Yolo (nunca perguntar)
+Pause|Pausar
+Resume|Continuar
+Quit|Sair
+bfazai: idle|bfazai: livre
+bfazai: listening|bfazai: ouvindo
+bfazai: transcribing|bfazai: transcrevendo
+bfazai: thinking|bfazai: pensando
+bfazai: acting|bfazai: agindo
+bfazai: waiting|bfazai: esperando você
+bfazai: paused|bfazai: pausado
+bfazai: done|bfazai: pronto
+bfazai: error|bfazai: erro
+What should I do?|O que devo fazer?
+Listening|Ouvindo
+Transcribing|Transcrevendo
+Thinking|Pensando
+Working|Trabalhando
+Waiting for you|Esperando você
+Paused|Em pausa
+Something went wrong|Algo deu errado
+Yolo mode|Modo Yolo
+sends it|envia
+closes|fecha
+Allow|Permitir
+Scroll to the end|Rolar até o fim
+Don't allow|Não permitir
+Paused. {t}. The capsule has a button to continue.|Em pausa. {t}. A cápsula tem um botão para continuar.
+Enter can't allow it, because bfazai can't see your own keys. Use the Allow button or bfazai ctl approve. Escape doesn't allow it.|Enter não permite, porque o bfazai não consegue ver as suas teclas. Use o botão Permitir ou bfazai ctl approve. Escape não permite.
+Enter allows it, Escape doesn't.|Enter permite, Escape não.
+It is long: Page Down goes on, and once you were at its end Enter allows it. Escape doesn't.|É longo: Page Down avança e, depois que você chegar ao fim, Enter permite. Escape não.
+That was all of it.|Isso era tudo.
+The agent says “{}”|O agente diz “{}”
+Run this command?|Rodar este comando?
+It runs a command on your computer|Isto roda um comando no seu computador
+Allow this action?|Permitir esta ação?
+It may send, delete, buy, submit or post something for you|Pode mandar, apagar, comprar, enviar ou publicar algo por você
+Allow this step?|Permitir este passo?
+You asked to approve every step that changes something|Você pediu para aprovar todo passo que muda algo
+It is a plugin that wants to do this|É um plugin que quer fazer isto
+Let a plugin use a folder?|Deixar um plugin usar uma pasta?
+It stays allowed until you take it back in the plugin's settings|Fica permitido até você desfazer nas configurações do plugin
+Install this plugin?|Instalar este plugin?
+The agent wrote it, and it stays installed|O agente o escreveu, e ele continua instalado
+Runs with {}, stops after {}, in {}|Roda com {}, para depois de {}, em {}
+It stays that way after this request|Continua assim depois deste pedido
+If that wasn't you, don't allow it|Se não foi você, não permita
+If you didn't choose this, don't allow it|Se você não escolheu isto, não permita
+{} asked for this, not you. {t}|{} pediu isto, não você. {t}
+{} asked for this, not you|{} pediu isto, não você
+Turn on Yolo mode?|Ligar o modo Yolo?
+Yolo mode comes on once this request is over. Every step then runs without asking you, shell commands included, until you turn it off.|O modo Yolo liga quando este pedido terminar. A partir daí todo passo roda sem perguntar, inclusive comandos do shell, até você desligar.
+Change bfazai's settings?|Mudar as configurações do bfazai?
+Keep your settings?|Manter as suas configurações?
+Take over changed settings?|Aceitar as configurações mudadas?
+It would set this:|Ficaria assim:
+settings.json was changed, and not by bfazai. It would set this:|O settings.json foi mudado, e não pelo bfazai. Ficaria assim:
+bfazai keeps its own copy of the settings that keep you in charge, and has none. In settings.json you had chosen this:|O bfazai guarda uma cópia própria das configurações que mantêm você no controle, e não tem nenhuma. No settings.json você tinha escolhido isto:
+Yolo mode: every step runs without asking, commands included.|Modo Yolo: todo passo roda sem perguntar, inclusive comandos.
+Ask before: commands only. Every other step runs without asking.|Perguntar antes de: só comandos. Todos os outros passos rodam sem perguntar.
+Ask before: important steps, instead of every change.|Perguntar antes de: passos importantes, em vez de toda mudança.
+Require takeover detection: off. bfazai also acts when it can't tell that you took over.|Exigir detecção de quem está no controle: desligado. O bfazai age mesmo quando não percebe que você assumiu.
+HTML pages: plugins and the agent may show their own.|Páginas em HTML: os plugins e o agente podem mostrar as próprias.
+Agent: {} with its usual model, and the providers in its own settings. It gets your requests and your screen.|Agente: {} com o modelo de costume e os provedores das configurações dele. Ele recebe os seus pedidos e a sua tela.
+Agent: {} with its usual model. It gets your requests and your screen.|Agente: {} com o modelo de costume. Ele recebe os seus pedidos e a sua tela.
+Agent: {} with the model {}, and the providers in its own settings. It gets your requests and your screen.|Agente: {} com o modelo {} e os provedores das configurações dele. Ele recebe os seus pedidos e a sua tela.
+Agent: {} with the model {}. It gets your requests and your screen.|Agente: {} com o modelo {}. Ele recebe os seus pedidos e a sua tela.
+Replacing the plugin {}|Substituindo o plugin {}
+Installing the plugin {}|Instalando o plugin {}
+Turning on the plugin {}|Ligando o plugin {}
+Letting {} change a folder|Deixando {} mudar uma pasta
+Letting {} read a folder|Deixando {} ler uma pasta
+Letting {} use more files|Deixando {} usar mais arquivos
+Let {} read AND CHANGE the files in these, from now on:|Deixar {} ler E MUDAR estes arquivos, a partir de agora:
+Let {} read these, from now on:|Deixar {} ler estes, a partir de agora:
+Let {} read AND CHANGE the files in {}, from now on.|Deixar {} ler E MUDAR os arquivos em {}, a partir de agora.
+Let {} read {}, from now on.|Deixar {} ler {}, a partir de agora.
+It leads to {}|Leva a {}
+“{}”, id {}, version {}, from {}.|“{}”, id {}, versão {}, de {}.
+“{}”, id {}, version {}.|“{}”, id {}, versão {}.
+It takes the place of the plugin with this id. {t}|Ele substitui o plugin com este id. {t}
+Its folder is used where it is, so what changes there later counts too. {t}|A pasta dele é usada onde está, então o que mudar nela depois também vale. {t}
+It is on, and the new files run at once.|Ele está ligado, e os arquivos novos rodam na hora.
+It stays off until you turn it on.|Ele fica desligado até você ligar.
+Install a new plugin and turn it on: “{}”, id {}, version {}.|Instalar um plugin novo e ligá-lo: “{}”, id {}, versão {}.
+REPLACE the installed plugin {}, version {}, and turn on the new one: “{}”, id {}, version {}.|SUBSTITUIR o plugin instalado {}, versão {}, e ligar o novo: “{}”, id {}, versão {}.
+Not allowed: {t}|Não permitido: {t}
+Looking at the screen|Olhando a tela
+Looking closer|Olhando de perto
+Listing windows|Listando janelas
+Double-clicking “{}” in the browser|Clicando duas vezes em “{}” no navegador
+Clicking “{}” in the browser|Clicando em “{}” no navegador
+Filling “{}” in the browser|Preenchendo “{}” no navegador
+Selecting “{}” in the browser|Selecionando “{}” no navegador
+Pressing “{}” in the browser|Apertando “{}” no navegador
+Scrolling “{}” in the browser|Rolando “{}” no navegador
+Activating “{}” in the browser|Ativando “{}” no navegador
+Closing “{}” in the browser|Fechando “{}” no navegador
+Opening “{}” in the browser|Abrindo “{}” no navegador
+Navigating “{}” in the browser|Indo para “{}” no navegador
+Listing browser tabs|Listando as abas do navegador
+Reading the browser page|Lendo a página do navegador
+Looking at the browser tab|Olhando a aba do navegador
+Reading text in the browser|Lendo texto no navegador
+Waiting in the browser|Esperando no navegador
+Double-clicking “{}”|Clicando duas vezes em “{}”
+Double-clicking at {}|Clicando duas vezes em {}
+Right-clicking “{}”|Clicando com o botão direito em “{}”
+Right-clicking at {}|Clicando com o botão direito em {}
+Clicking “{}”|Clicando em “{}”
+Clicking at {}|Clicando em {}
+Clicking an element|Clicando em um elemento
+Moving the pointer “{}”|Movendo o ponteiro para “{}”
+Moving the pointer at {}|Movendo o ponteiro para {}
+Scrolling down “{}”|Rolando “{}” para baixo
+Scrolling up “{}”|Rolando “{}” para cima
+Scrolling right “{}”|Rolando “{}” para a direita
+Scrolling left “{}”|Rolando “{}” para a esquerda
+Scrolling down at {}|Rolando para baixo em {}
+Scrolling up at {}|Rolando para cima em {}
+Scrolling right at {}|Rolando para a direita em {}
+Scrolling left at {}|Rolando para a esquerda em {}
+Dragging “{}”|Arrastando “{}”
+Dragging from {} to {}|Arrastando de {} até {}
+Typing “{}”|Digitando “{}”
+Pressing an element|Apertando um elemento
+Activating “{}”|Ativando “{}”
+Activating an element|Ativando um elemento
+Toggling “{}”|Alternando “{}”
+Toggling an element|Alternando um elemento
+Setting text in “{}”|Escrevendo em “{}”
+Setting text in an element|Escrevendo em um elemento
+Inspecting UI elements|Examinando os elementos da tela
+Inspecting UI elements matching {}|Examinando os elementos da tela com {}
+Focusing “{}”|Focando “{}”
+Launching “{}”|Abrindo “{}”
+Opening “{}”|Abrindo “{}”
+Opening the gallery|Abrindo a galeria
+Opening a terminal in ttb|Abrindo um terminal no ttb
+Opening {}|Abrindo {}
+Reading the clipboard|Lendo a área de transferência
+Copying to the clipboard|Copiando para a área de transferência
+Pointing at something|Apontando para algo
+Adding a label|Adicionando um rótulo
+Circling an area|Circulando uma área
+Outlining an area|Contornando uma área
+Highlighting an area|Destacando uma área
+Clearing annotations|Apagando as anotações
+Clearing an annotation|Apagando uma anotação
+Waiting {} s|Esperando {} s
+Running a command|Rodando um comando
+Using {}|Usando {}
+Reading how plugins work|Lendo como os plugins funcionam
+Looking at your plugins|Olhando os seus plugins
+Making the plugin {}|Criando o plugin {}
+Blocking a forbidden tool|Bloqueando uma ferramenta proibida
+Saving the automation “{}”|Salvando a automação “{}”
+Changing the automation “{}”|Mudando a automação “{}”
+Deleting the automation “{}”|Excluindo a automação “{}”
+Running the automation “{}”|Rodando a automação “{}”
+Listing automations|Listando as automações
+Reading an automation|Lendo uma automação
+Showing a page|Mostrando uma página
+Updating the page|Atualizando a página
+Showing a screen|Mostrando uma tela
+Reading the screen's input|Lendo o que você fez na tela
+Closing the screen|Fechando a tela
+Looking at the gallery|Olhando a galeria
+Moving in the gallery|Navegando na galeria
+Closing the gallery|Fechando a galeria
+Reading your notes|Lendo as suas notas
+Saving a note for {}|Salvando uma nota para {}
+Removing notes for {}|Removendo as notas de {}
+Setting a reminder|Criando um lembrete
+Looking at the reminders|Olhando os lembretes
+Cancelling a reminder|Cancelando um lembrete
+Checking your agents in ttb|Verificando os seus agentes no ttb
+Listing ttb workspaces|Listando os espaços do ttb
+Listing ttb panes|Listando os painéis do ttb
+Listing worktrees|Listando os worktrees
+Reading ttb pane {}|Lendo o painel {} do ttb
+Waiting for ttb pane {}|Esperando o painel {} do ttb
+Typing into ttb pane {}|Digitando no painel {} do ttb
+Pressing keys in ttb pane {}|Apertando teclas no painel {} do ttb
+Running a command in ttb pane {}|Rodando um comando no painel {} do ttb
+Running {} on “{}”|Executando {} em “{}”
+Running {} on an element|Executando {} em um elemento
+Starting {} in ttb|Iniciando {} no ttb
+Pressing “{}”|Apertando “{}”
+Pressing {}|Apertando {}
+Nothing was heard|Não ouvi nada
+Nothing was heard, and the task was stopped|Não ouvi nada, e a tarefa foi interrompida
+You pressed a key|Você apertou uma tecla
+You clicked|Você clicou
+You scrolled|Você rolou a tela
+You moved the mouse|Você mexeu no mouse
+You pressed a key, so bfazai stopped|Você apertou uma tecla, então o bfazai parou
+You clicked, so bfazai stopped|Você clicou, então o bfazai parou
+You scrolled, so bfazai stopped|Você rolou a tela, então o bfazai parou
+You moved the mouse, so bfazai stopped|Você mexeu no mouse, então o bfazai parou
+Stopped from the tray|Parado pela bandeja
+Paused from the tray|Pausado pela bandeja
+Stopped: you took over|Parado: você assumiu o controle
+Stopped: takeover detection failed|Parado: a detecção de quem está no controle falhou
+No answer in time|Sem resposta a tempo
+The task ended first|A tarefa terminou antes
+Tool access is limited to bfazai|Só as ferramentas do bfazai são permitidas
+bfazai is shutting down|O bfazai está fechando
+Couldn't save this conversation: {}|Não deu para salvar esta conversa: {}
+Couldn't release keys or buttons bfazai may hold; it won't act until that works|Não deu para soltar teclas ou botões que o bfazai pode estar segurando; ele não age até conseguir
+{t}; takeover isn't required in Settings, so bfazai keeps going.|{t}; as configurações não exigem essa detecção, então o bfazai continua.
+{t}; bfazai won't act until it works again.|{t}; o bfazai não age até isso voltar a funcionar.
+Takeover detection isn't working, so bfazai can't continue safely. Fix it or cancel.|A detecção de quem está no controle não funciona, então o bfazai não pode continuar com segurança. Resolva isso ou cancele.
+Takeover detection isn't working, so bfazai can't continue safely|A detecção de quem está no controle não funciona, então o bfazai não pode continuar com segurança
+Takeover detection is off: bfazai won't stop if you touch the mouse or keyboard.|A detecção de quem está no controle está desligada: o bfazai não para se você mexer no mouse ou no teclado.
+{t}, so bfazai can't listen. The task isn't stopped.|{t}, então o bfazai não consegue ouvir. A tarefa não foi interrompida.
+bfazai couldn't stop a command it started; it may still be running.|O bfazai não conseguiu parar um comando que iniciou; ele pode ainda estar rodando.
+Live words stopped updating; bfazai is still listening|As palavras ao vivo pararam de atualizar; o bfazai continua ouvindo
+The microphone level stopped updating; bfazai is still listening|O nível do microfone parou de atualizar; o bfazai continua ouvindo
+Dictation failed: {t}|O ditado falhou: {t}
+Couldn't start {}: {t}|Não deu para iniciar o {}: {t}
+{} stopped before finishing|O {} parou antes de terminar
+{} tried to use a forbidden tool, so bfazai stopped it|O {} tentou usar uma ferramenta proibida, então o bfazai o interrompeu
+{} did not start in time|O {} não iniciou a tempo
+{} did not stop when asked|O {} não parou quando foi pedido
+{} stopped unexpectedly: {}|O {} parou de repente: {}
+{} stopped unexpectedly|O {} parou de repente
+Claude couldn't read a screenshot and goes on without it|O Claude não conseguiu ler uma captura de tela e continua sem ela
+Claude failed: {}|O Claude falhou: {}
+Claude failed ({})|O Claude falhou ({})
+Codex failed: {}|O Codex falhou: {}
+Codex did not finish|O Codex não terminou
+Codex couldn't start: {}|O Codex não conseguiu iniciar: {}
+Codex can't use {}, so it uses {}|O Codex não consegue usar {}, então usa {}
+Codex uses {}|O Codex usa {}
+{} has no {} effort, so Codex uses its default|{} não tem o esforço {}, então o Codex usa o padrão
+OpenCode can't use {}, so it uses {}|O OpenCode não consegue usar {}, então usa {}
+OpenCode failed: {}|O OpenCode falhou: {}
+{}: its screen stopped working|{}: a tela dele parou de funcionar
+Settings: {t}|Configurações: {t}
+Yolo mode: {t}|Modo Yolo: {t}
+Plugins: {}|Plugins: {}
+the settings were changed meanwhile|as configurações foram mudadas enquanto isso
+Wait for the current turn to finish before turning on Yolo|Espere a tarefa atual terminar antes de ligar o Yolo
+bfazai is not running (start it with `bfazai`)|o bfazai não está rodando (inicie com `bfazai`)
+bfazai didn't answer in time|o bfazai não respondeu a tempo
+bfazai closed the connection|o bfazai fechou a conexão
+{} isn't installed|{} não está instalado
+"""
+
+/// The languages there are words for, as they are saved, and what each calls itself.
+pub const LANGUAGES: [(str, str); 2] = [("en", "English"), ("pt-BR", "Português")]
+
+/// One line with places in it: the English around them, and which of them are looked up.
+struct Open {
+    around: Vec<str>
+    own: Vec<bool>
+    to: Vec<str>
+}
+
+/// The words of one language; without any, everything stays English.
+pub struct Words {
+    /// "pt", or "" for English.
+    pub language: str = ""
+    whole: Map<str, str> = Map.new()
+    open: Vec<Open> = []
+}
+
+/// The words for a language as `LANGUAGES` or a system writes it.
+pub fn words(language: str) -> Words {
+    let w: Words = Words {}
+    if bfazai.config.language_in(language) != "pt" { return w }
+    w.language = "pt"
+    for l in TABLE.lines() {
+        let two: Vec<str> = l.split("|")
+        if two.len() != 2 { continue }
+        if !two[0].contains("{}") && !two[0].contains("{t}") {
+            w.whole.insert(two[0].clone(), two[1].clone())
+            continue
+        }
+        let (around, own) = places(two[0])
+        w.open.push(Open { around, own, to: places(two[1]).0 })
+    }
+    w
+}
+
+/// Splits a line at its places, and says which are `{t}`.
+fn places(form: str) -> (Vec<str>, Vec<bool>) {
+    let own: Vec<bool> = []
+    let around: Vec<str> = []
+    let pieces: Vec<str> = form.split("{t}")
+    for i in 0..pieces.len() {
+        let inner: Vec<str> = pieces[i].split("{}")
+        for k in 0..inner.len() {
+            if k > 0 { own.push(false) } else if i > 0 { own.push(true) }
+            around.push(inner[k].clone())
+        }
+    }
+    (around, own)
+}
+
+/// What stands in the places of a line, `.None` when the text is another one.
+fn filled(o: Open, s: str) -> Option<Vec<str>> {
+    let first: str = o.around[0].clone()
+    if !s.starts_with(first) { return .None }
+    let at: u64 = first.len()
+    let out: Vec<str> = []
+    for i in 1..o.around.len() {
+        let next: str = o.around[i].clone()
+        let end: u64 = 0
+        if i + 1 == o.around.len() {
+            if s.len() < at + next.len() || !s.ends_with(next) { return .None }
+            end = s.len() - next.len()
+        } else { end = s.find_from(next, at) catch { NotFound { .. } => return .None } }
+        if end <= at { return .None }
+        out.push(s[at..end].clone())
+        at = end + next.len()
+    }
+    .Some(out)
+}
+
+/// A text of bfazai's own in the language, or as it is when there are no words for it.
+pub fn Words.say(w: Words, s: str) -> str {
+    if w.language == "" || s == "" { return s.clone() }
+    if w.whole.lookup(s) is .Some(x) { return x }
+    for o in w.open {
+        if filled(o, s) is .Some(inside) {
+            let out: str = o.to[0].clone()
+            for i in 0..inside.len() {
+                out.push(if o.own[i] { w.say(inside[i]) } else { inside[i].clone() })
+                out.push(o.to[i + 1])
+            }
+            return out
+        }
+    }
+    s.clone()
+}
+
+/// The same for a text of several lines, some of them points of a list.
+pub fn Words.lines(w: Words, s: str) -> str {
+    if w.language == "" { return s.clone() }
+    std.text.join(s.split("\n").map { l => if l.starts_with("• ") { "• ${w.say(l["• ".len()..l.len()].clone())}" } else { w.say(l) } }, "\n")
+}
+
+/// The words for what is chosen in the settings, "" for the language of the system.
+pub fn of(s: bfazai.config.Settings) -> Words needs { bfazai.sys.Sys, std.sys.Env } { words(if s.interface_language == "" { bfazai.sys.system_language() } else { s.interface_language.clone() }) }
