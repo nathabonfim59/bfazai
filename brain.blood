@@ -1019,6 +1019,7 @@ fn admit(mut b: Brain, p: bfazai.tools.Prepared, now: u64) needs { bfazai.sys.Sy
             how: step.how.clone(),
             note: step.note.clone(),
             risk: risk.clone(),
+            ours: p.ours,
             expires: now + APPROVAL_TIME,
         }
         b.calls[0].approval = .Some(a.clone())
@@ -1165,6 +1166,7 @@ pub fn Brain.set_settings(mut b: Brain, s: bfazai.config.Settings) needs { bfaza
     b.settings = s.clone()
     b.tools.overlay = s.show_overlay
     b.hud.set_bottom(s.hud_edge == "bottom")
+    b.hud.set_words(bfazai.words.of(s))
     b.aloud.settings(s, std.sys.Clock.now())
     b.pages(bfazai.plugin.pages_off(s))
     b.plugins.set_language(bfazai.plugin.language_of(s))

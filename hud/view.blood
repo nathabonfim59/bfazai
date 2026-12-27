@@ -111,6 +111,8 @@ pub struct View {
     /// What a screen reader is still to say, and how far it was told of the question.
     says: Vec<bfazai.spoken.Say> = []
     told: u64 = 0
+    /// What it is in.
+    pub lang: bfazai.words.Words = bfazai.words.Words {}
 }
 
 pub fn view() -> View { View {} }
@@ -121,6 +123,7 @@ fn fresh(mut v: View) {
     v.unwatched = old.unwatched
     v.state = old.state
     v.over = old.over
+    v.lang = old.lang.clone()
 }
 
 /// Puts it away after `ns`, which don't run while the pointer is on it.
@@ -197,11 +200,11 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
         },
         .Started(s) => {
             v.steps += 1
-            v.step = s.title.clone()
+            v.step = v.lang.say(s.title)
         },
-        .Finished(s) => if s.status == .Denied { v.step = "Not allowed: ${s.title}" },
+        .Finished(s) => if s.status == .Denied { v.step = v.lang.say("Not allowed: ${s.title}") },
         .Asked(a) => {
-            v.asked = .Some(a.clone())
+            v.asked = .Some(own(a, v.lang))
             v.told = 0
             v.asked_at = now
             v.ready = false
@@ -211,14 +214,15 @@ pub fn View.news(mut v: View, n: bfazai.News, now: u64) {
             v.chosen = .None
         },
         .Answered { .. } => v.answered(),
-        .Notice(t) => {
+        .Notice(said) => {
+            let t: str = v.lang.say(said)
             v.tells(t, false)
             let idle: bool = !v.state.busy() && (!v.shown || v.hide_at != 0 || v.hide_left != 0)
             v.say(t, now, HOLD)
             v.shown = true
             if idle { v.linger(now, std.num.max(HOLD, if v.over { v.hide_left } else if v.hide_at > now { v.hide_at - now } else { 0 })) }
         },
-        .Failed(t) => v.error = t.clone(),
+        .Failed(t) => v.error = v.lang.say(t),
         .TurnDone { .. } => if v.asked is .Some(_) { v.answered() },
         .Reset => {
             fresh(mut v)
@@ -238,14 +242,14 @@ fn View.answered(mut v: View) {
 fn View.enter(mut v: View, s: bfazai.State, reason: str, now: u64) {
     if s == .Listening { fresh(mut v) }
     v.state = s
-    v.reason = reason.clone()
+    v.reason = v.lang.say(reason)
     v.shown = true
     v.hide_at = 0
     v.hide_left = 0
     match s {
         .Idle => {
             if reason == "Nothing was heard" {
-                v.say(reason, now, HOLD / 2)
+                v.say(v.lang.say(reason), now, HOLD / 2)
             }
             v.shown = v.notice != "" && (v.notice_left != 0 || now < v.notice_until)
             v.hide_at = v.notice_until
@@ -258,11 +262,11 @@ fn View.enter(mut v: View, s: bfazai.State, reason: str, now: u64) {
             v.dwell(now)
         },
         .Error => {
-            v.tells(if v.error == "" { "Something went wrong" } else { v.error.clone() }, true)
+            v.tells(if v.error == "" { v.lang.say("Something went wrong") } else { v.error.clone() }, true)
             v.at = 0.0
             v.linger(now, HOLD)
         },
-        .Paused => v.tells("Paused. $reason. The capsule has a button to continue.", true),
+        .Paused => v.tells(v.lang.say("Paused. $reason. The capsule has a button to continue."), true),
         _ => {},
     }
 }
@@ -324,9 +328,9 @@ pub fn View.showed(mut v: View, now: u64) {
     // It is said once it is on screen, with the keys that answer it.
     let .Some(asked) = v.asked.clone() else { return }
     let a: bfazai.Approval = plain(asked)
-    let how: str = if v.unwatched { "Enter can't allow it, because bfazai can't see your own keys. Use the Allow button or bfazai ctl approve. Escape doesn't allow it." } else if whole { "Enter allows it, Escape doesn't." } else { "It is long: Page Down goes on, and once you were at its end Enter allows it. Escape doesn't." }
-    let all: Vec<str> = [a.title, a.detail, a.how, agent_says(a.note), a.risk, how.clone()]
-    v.tells(if v.told == 1 { "That was all of it. $how" } else { std.text.join(all.filter { s => s != "" }, "\n") }, true)
+    let how: str = v.lang.say(if v.unwatched { "Enter can't allow it, because bfazai can't see your own keys. Use the Allow button or bfazai ctl approve. Escape doesn't allow it." } else if whole { "Enter allows it, Escape doesn't." } else { "It is long: Page Down goes on, and once you were at its end Enter allows it. Escape doesn't." })
+    let all: Vec<str> = [a.title, a.detail, a.how, v.lang.say(agent_says(a.note)), a.risk, how.clone()]
+    v.tells(if v.told == 1 { "${v.lang.say("That was all of it.")} $how" } else { std.text.join(all.filter { s => s != "" }, "\n") }, true)
     v.told = if whole { 2 } else { 1 }
 }
 
@@ -339,14 +343,14 @@ pub fn View.take_says(mut v: View) -> Vec<bfazai.spoken.Say> { std.mem.take(mut 
 pub fn View.spoken(v: View, buttons: Vec<Button>, box: bfazai.Rect, front: bool, now: u64) -> bfazai.spoken.Scene {
     let out: Vec<bfazai.spoken.Thing> = []
     let put: Vec<(u64, bfazai.spoken.Kind, str)> = [(1, .Heading, label(v))]
-    if v.yolo { put.push((2, .Text, "Yolo mode")) }
+    if v.yolo { put.push((2, .Text, v.lang.say(MARKER))) }
     if v.entry is .None {
         if v.asked is .Some(asked) {
             let a: bfazai.Approval = plain(asked)
             put.push((3, .Heading, a.title))
             put.push((4, .Text, a.detail))
             put.push((5, .Text, a.how))
-            put.push((6, .Text, agent_says(a.note)))
+            put.push((6, .Text, v.lang.say(agent_says(a.note))))
             put.push((7, .Text, a.risk))
         } else {
             if v.state == .Paused { put.push((8, .Text, v.reason.clone())) }
@@ -357,13 +361,13 @@ pub fn View.spoken(v: View, buttons: Vec<Button>, box: bfazai.Rect, front: bool,
         }
     }
     for p in put { if p.2 != "" { out.push(bfazai.spoken.Thing { id: p.0, kind: p.1, name: p.2.clone(), at: box, focus: p.0 == 4 && front && v.entry is .None }) } }
-    if v.entry is .Some(e) { out.push(bfazai.spoken.Thing { id: 12, kind: .Entry, name: "What should I do?", more: e.clone(), at: box, focus: true }) }
+    if v.entry is .Some(e) { out.push(bfazai.spoken.Thing { id: 12, kind: .Entry, name: v.lang.say("What should I do?"), more: e.clone(), at: box, focus: true }) }
     let i: u64 = 20
     for p in [Press.Allow, .More, .Deny, .Cancel, .Resume, .Close, .Copy, .Expand] {
         i += 1
-        for b in buttons { if b.press == p { out.push(bfazai.spoken.Thing { id: i, kind: .Button, name: p.name(v.open), at: b.at, off: p == .Allow && !v.armed(now) }) } }
+        for b in buttons { if b.press == p { out.push(bfazai.spoken.Thing { id: i, kind: .Button, name: v.lang.say(p.name(v.open)), at: b.at, off: p == .Allow && !v.armed(now) }) } }
     }
-    bfazai.spoken.Scene { title: "bfazai capsule", all: out, front }
+    bfazai.spoken.Scene { title: v.lang.say("bfazai capsule"), all: out, front }
 }
 
 /// Whether the capsule wants the keyboard for an answer.
@@ -426,14 +430,16 @@ fn icon(v: View) -> str {
     }
 }
 
-fn label(v: View) -> str {
+fn label(v: View) -> str { if v.state == .Acting && v.step != "" && v.entry is .None { v.step.clone() } else { v.lang.say(title(v)) } }
+
+fn title(v: View) -> str {
     if v.entry is .Some(_) { return "What should I do?" }
     match v.state {
         .Idle => "bfazai",
         .Listening => "Listening",
         .Transcribing => "Transcribing",
         .Thinking => "Thinking",
-        .Acting => if v.step == "" { "Working" } else { v.step.clone() },
+        .Acting => "Working",
         .Waiting => "Waiting for you",
         .Paused => "Paused",
         .Done => "Done",
@@ -482,6 +488,16 @@ fn height(all: Vec<Row>) -> f64 {
     h
 }
 
+/// An approval in the language of the capsule. A command, and what a tool was given, stay as they are.
+fn own(a: bfazai.Approval, lang: bfazai.words.Words) -> bfazai.Approval {
+    let out: bfazai.Approval = a.clone()
+    out.title = lang.say(a.title)
+    if a.ours { out.detail = lang.lines(a.detail) }
+    out.how = lang.say(a.how)
+    out.risk = lang.say(a.risk)
+    out
+}
+
 /// What is shown of an approval: characters that hide or reorder text stand out.
 fn plain(a: bfazai.Approval) -> bfazai.Approval {
     let seen: bfazai.Approval = a.clone()
@@ -497,7 +513,7 @@ fn plain(a: bfazai.Approval) -> bfazai.Approval {
 pub fn agent_says(note: str) -> str { if note == "" { "" } else { "The agent says “${note.replace("“", "\"").replace("”", "\"")}”" } }
 
 /// A question: what runs stands alone in the well, and what is said about it around it.
-fn question(a: bfazai.Approval, t: bfazai.paint.Type) -> Vec<Row> {
+fn question(a: bfazai.Approval, t: bfazai.paint.Type, lang: bfazai.words.Words) -> Vec<Row> {
     let w: f64 = bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL
     let what: bfazai.reading.Text = bfazai.reading.lay(t, a.detail, bfazai.theme.CODE, w)
     let joined: Vec<bool> = []
@@ -506,7 +522,7 @@ fn question(a: bfazai.Approval, t: bfazai.paint.Type) -> Vec<Row> {
         .Lines { text: t.wrap(a.title, bfazai.theme.TITLE, w), style: bfazai.theme.TITLE, color: bfazai.theme.HUD_TEXT },
         .Well { text: what.lines.clone(), style: bfazai.theme.CODE, typing: false, joined },
     ]
-    for l in [a.how.clone(), agent_says(a.note), a.risk.clone()] {
+    for l in [a.how.clone(), lang.say(agent_says(a.note)), a.risk.clone()] {
         if l != "" { out.push(.Lines { text: t.wrap(l, bfazai.theme.SMALL, w), style: bfazai.theme.SMALL, color: bfazai.theme.HUD_MUTED }) }
     }
     out
@@ -520,11 +536,11 @@ fn View.body(mut v: View, t: bfazai.paint.Type) -> (Vec<Row>, Vec<Row>) {
     let out: Vec<Row> = []
     if v.entry is .Some(e) {
         out.push(.Well { text: tail(t.wrap("$e ", bfazai.theme.BODY, bfazai.theme.CAPSULE - 2.0 * bfazai.theme.HUD_RAIL - 4.0), 8), style: bfazai.theme.BODY, typing: true })
-        out.push(.Keys([("Enter", "sends it"), ("Esc", "closes")]))
+        out.push(.Keys([("Enter", v.lang.say("sends it")), ("Esc", v.lang.say("closes"))]))
         return (long, out)
     }
     if v.asked is .Some(asked) {
-        long = question(plain(asked), t)
+        long = question(plain(asked), t, v.lang)
         out.push(.Buttons([]))
         return (long, out)
     }
@@ -535,7 +551,7 @@ fn View.body(mut v: View, t: bfazai.paint.Type) -> (Vec<Row>, Vec<Row>) {
     if v.notice != "" { out.push(said(v.notice, t, bfazai.theme.SMALL, muted, 6)) }
     if v.state == .Paused {
         if v.reason != "" { out.push(said(v.reason, t, bfazai.theme.ROW, muted, 4)) }
-        out.push(.Buttons([("Cancel", .Cancel), ("Continue", .Resume)]))
+        out.push(.Buttons([(v.lang.say("Cancel"), .Cancel), (v.lang.say("Continue"), .Resume)]))
     }
     (long, out)
 }
@@ -562,7 +578,7 @@ fn View.measure(mut v: View, long: Vec<Row>, mut short: Vec<Row>) -> f64 {
     if v.asked is .Some(_) {
         let unread: bool = end > 0.0 && !v.seen.all(v.tall)
         short.clear()
-        short.push(.Buttons([(Press.Deny.name(false), .Deny), if unread { (Press.More.name(false), .More) } else { (Press.Allow.name(false), .Allow) }]))
+        short.push(.Buttons([(v.lang.say(Press.Deny.name(false)), .Deny), if unread { (v.lang.say(Press.More.name(false)), .More) } else { (v.lang.say(Press.Allow.name(false)), .Allow) }]))
     }
     rest + v.room
 }
@@ -577,25 +593,26 @@ fn radius(box: bfazai.Rect) -> f64 { std.f64.min(bfazai.theme.CAPSULE_R, box.h /
 const MARKER: str = "Yolo mode"
 
 /// The marker's bolt and words, their left edge at `x`.
-fn marker(mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, x: f64, middle: f64) {
+fn marker(mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, x: f64, middle: f64, says: str) {
     c.icon(mut t, bfazai.icons.BOLT, x, middle - 6.0, 12.0, ink(bfazai.theme.WAITING))
-    c.write(mut t, MARKER, x + 16.0, middle, bfazai.theme.SMALL, ink(bfazai.theme.HUD_MUTED))
+    c.write(mut t, says, x + 16.0, middle, bfazai.theme.SMALL, ink(bfazai.theme.HUD_MUTED))
 }
 
 /// Draws the capsule at the top of a canvas (or its bottom) and answers its box and buttons.
 pub fn View.draw(mut v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Type, bottom: bool) -> (bfazai.Rect, Vec<Button>) {
     let buttons: Vec<Button> = []
-    let marker_w: f64 = if v.yolo { t.width(MARKER, bfazai.theme.SMALL) + 16.0 } else { 0.0 }
+    let says: str = v.lang.say(MARKER)
+    let marker_w: f64 = if v.yolo { t.width(says, bfazai.theme.SMALL) + 16.0 } else { 0.0 }
     if !v.shown && v.entry is .None {
         let box: bfazai.Rect = placed((marker_w + 24.0).ceil(), bfazai.theme.MARKER_H, bottom)
         c.fill(box, radius(box), ink(bfazai.theme.PLATE))
-        marker(mut c, mut t, box.x + 12.0, box.y + box.h / 2.0)
+        marker(mut c, mut t, box.x + 12.0, box.y + box.h / 2.0, says)
         return (box, buttons)
     }
     let (long, short) = v.body(t)
     let h: f64 = v.measure(long, mut short)
     let live: bool = v.entry is .None && (v.stable != "" || v.tentative != "") && (v.state == .Listening || v.state == .Transcribing)
-    let count: str = if v.steps > 0 && v.state.busy() { "Step ${v.steps}" } else if v.steps == 1 && v.state == .Done { "1 step" } else if v.steps > 1 && v.state == .Done { "${v.steps} steps" } else { "" }
+    let count: str = v.lang.say(if v.steps > 0 && v.state.busy() { "Step ${v.steps}" } else if v.steps == 1 && v.state == .Done { "1 step" } else if v.steps > 1 && v.state == .Done { "${v.steps} steps" } else { "" })
     let count_w: f64 = if count == "" { 0.0 } else { t.width(count, bfazai.theme.SMALL) + 12.0 }
     if v.yolo { marker_w += 12.0 }
     let head: str = if live { "" } else { label(v) }
@@ -625,7 +642,7 @@ pub fn View.draw(mut v: View, mut c: bfazai.paint.Canvas, mut t: bfazai.paint.Ty
     }
     if v.yolo {
         right -= marker_w
-        marker(mut c, mut t, right + 4.0, middle)
+        marker(mut c, mut t, right + 4.0, middle, says)
     }
     if count != "" {
         right -= count_w

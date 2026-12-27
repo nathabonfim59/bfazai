@@ -58,13 +58,13 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
     match d {
         .Tab(i) => {
             t.kind = .Tab
-            t.name = TABS[i].clone()
+            t.name = p.say(TABS[i])
             t.on = p.tab == i
         },
         .Pick(i) => {
             t.kind = .Item
-            t.name = titled(p.olds[i])
-            t.more = if p.olds[i].id == p.current { "Current conversation" } else { gist(p.olds[i]) }
+            t.name = p.titled(p.olds[i])
+            t.more = if p.olds[i].id == p.current { p.say("Current conversation") } else { p.gist(p.olds[i]) }
             t.on = i == p.picked
         },
         .Set(f, i) => {
@@ -86,32 +86,32 @@ fn Pages.named(p: Pages, d: Do, all: Vec<Field>) -> bfazai.spoken.Thing {
         },
         .More(i) => {
             t.kind = .Link
-            t.name = if p.opened.has(i) { "Show less" } else { "Show more" }
+            t.name = p.say(if p.opened.has(i) { "Show less" } else { "Show more" })
             if p.picked < p.olds.len() && i < p.olds[p.picked].lines.len() { t.name = "${t.name}: ${p.olds[p.picked].lines[i].text}" }
         },
         .Full => {
             t.kind = .Link
-            t.name = if p.opened.all { "Show less of the steps" } else { "Show every step in full" }
+            t.name = p.say(if p.opened.all { "Show less of the steps" } else { "Show every step in full" })
         },
         .Keys(k) => {
-            t.name = "New keys for ${if k == 0 { "talking" } else { "typing a request" }}"
-            t.more = if p.keys_of(k) is .Some(c) { std.text.join(c.caps(), " ") } else { "No shortcut" }
+            t.name = p.say("New keys for ${if k == 0 { "talking" } else { "typing a request" }}")
+            t.more = if p.keys_of(k) is .Some(c) { std.text.join(c.caps(), " ") } else { p.say("No shortcut") }
         },
-        .NoKeys(k) => t.name = "Remove the shortcut for ${if k == 0 { "talking" } else { "typing a request" }}",
-        .Back => t.name = "Back to the list",
-        .Delete => t.name = "Delete this conversation",
-        .Sure => t.name = "Delete it, which can't be undone",
-        .Keep => t.name = "Keep this conversation",
-        .Check => t.name = "Check again",
-        .Copy => t.name = if p.copied == .Some(.Copy) { "Copied" } else { "Copy this conversation" },
-        .New => t.name = "New conversation",
-        .Binds => t.name = if p.copied == .Some(.Binds) { "Copied" } else { "Copy the shortcuts" },
-        .Group => t.name = "Add me to the input group",
-        .Allow(i) => t.name = "Allow ${MAC_WANTS[i].1}",
-        .Voice(a) => t.name = p.voice_name(a),
+        .NoKeys(k) => t.name = p.say("Remove the shortcut for ${if k == 0 { "talking" } else { "typing a request" }}"),
+        .Back => t.name = p.say("Back to the list"),
+        .Delete => t.name = p.say("Delete this conversation"),
+        .Sure => t.name = p.say("Delete it, which can't be undone"),
+        .Keep => t.name = p.say("Keep this conversation"),
+        .Check => t.name = p.say("Check again"),
+        .Copy => t.name = p.say(if p.copied == .Some(.Copy) { "Copied" } else { "Copy this conversation" }),
+        .New => t.name = p.say("New conversation"),
+        .Binds => t.name = p.say(if p.copied == .Some(.Binds) { "Copied" } else { "Copy the shortcuts" }),
+        .Group => t.name = p.say("Add me to the input group"),
+        .Allow(i) => t.name = p.say("Allow ${MAC_WANTS[i].1}"),
+        .Voice(a) => t.name = p.say(p.voice_name(a)),
         .Plug(a) => p.plug_named(a, mut t),
-        .Edit => t.name = "Type a name",
-        .Shut => t.name = "Close",
+        .Edit => t.name = p.say("Type a name"),
+        .Shut => t.name = p.say("Close"),
     }
     t
 }
@@ -143,7 +143,7 @@ pub fn Pages.spoken(p: Pages, front: bool) -> bfazai.spoken.Scene {
         let t: bfazai.spoken.Thing = p.named(rows[i], all)
         t.id += 10_000_000
         t.kind = .Option
-        if rows[i] is .Set(f, k) { t.name = p.one_of(all, f).options[k].clone() } else if p.find != "" { t.name = "Use ${p.find}" }
+        if rows[i] is .Set(f, k) { t.name = p.one_of(all, f).options[k].clone() } else if p.find != "" { t.name = p.say("Use “${p.find}”") }
         t.at = p.menu_box
         t.focus = i == p.menu_on
         scene.all.push(t)

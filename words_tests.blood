@@ -1,0 +1,93 @@
+namespace bfazai.words
+
+fn rows() -> Vec<Vec<str>> { TABLE.lines().filter { l => l != "" }.map { l => l.split("|") } }
+
+/// Which kinds of places a form has, in their order.
+fn kinds(form: str) -> Vec<bool> { places(form).1 }
+
+test "every line of the table is whole and says the same things in both languages" {
+    let seen: Set<str> = Set.new()
+    for r in rows() {
+        std.test.assert_eq(r[0], r.len(), 2)
+        assert r[0].trim() == r[0] && r[1].trim() == r[1] && r[0] != "" && r[1] != ""
+        std.test.assert_eq(r[0], kinds(r[1]), kinds(r[0]))
+        std.test.assert_eq(r[0], seen.contains(r[0]), false)
+        seen.insert(r[0].clone())
+    }
+}
+
+test "every line of the table is found, and what was looked up once stays as it is" {
+    let w: Words = words("pt-BR")
+    for r in rows() {
+        let sample: (str, str) = (r[0].replace("{t}", "7").replace("{}", "7"), r[1].replace("{t}", "7").replace("{}", "7"))
+        std.test.assert_eq(sample.0, w.say(sample.0), sample.1)
+        std.test.assert_eq(sample.1, w.say(sample.1), sample.1)
+    }
+}
+
+test "English and languages without words change nothing" {
+    for l in ["", "en", "en-US", "fr"] {
+        let w: Words = words(l)
+        assert w.language == "" && w.say("Settings") == "Settings" && w.lines("Settings\nVoice") == "Settings\nVoice"
+    }
+    for l in ["pt", "pt-BR", "pt_BR.UTF-8", "pt_PT"] { assert words(l).say("Settings") == "Configurações" }
+}
+
+test "what stands in a text is kept as it is, and only bfazai's own words are looked up" {
+    let w: Words = words("pt")
+    for (english, portuguese) in [
+        ("Typing “Cancel”", "Digitando “Cancel”"),
+        ("Clicking “Send” in the browser", "Clicando em “Send” no navegador"),
+        ("Clicking “Send”", "Clicando em “Send”"),
+        ("Dragging from (1, 2) to (3, 4)", "Arrastando de (1, 2) até (3, 4)"),
+        ("Not allowed: Typing “Done”", "Não permitido: Digitando “Done”"),
+        ("Dictation failed: Hex did not answer in time", "O ditado falhou: O Hex não respondeu a tempo"),
+        ("Runs with sh, stops after 30s, in /home/ana", "Roda com sh, para depois de 30s, em /home/ana"),
+        ("Something nobody wrote down", "Something nobody wrote down"),
+        ("Typing “”", "Typing “”"),
+    ] { std.test.assert_eq(english, w.say(english), portuguese) }
+}
+
+test "a list keeps its points" {
+    std.test.assert_eq("list", words("pt").lines("It will be allowed to:\n• Read files in ~/Read files in, ~/b\n• Show its own screens"), "Ele poderá:\n• Ler arquivos em ~/Read files in, ~/b\n• Mostrar as próprias telas")
+}
+
+/// The texts between quotation marks after one of these, as they stand in a source file.
+fn quoted_after(src: str, marks: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in marks {
+        let pieces: Vec<str> = src.split(m)
+        for i in 1..pieces.len() { out.push(pieces[i].split("\"")[0].clone()) }
+    }
+    out
+}
+
+test "what the doctor and the steps say has words" {
+    provide { std.sys.Host } {
+        let w: Words = words("pt")
+        let missing: Vec<str> = []
+        for (file, marks) in [
+            ("doctor.blood", ["ok: \"", "fix: \"", "problem: \"", ".fix = \"", ".problem = \"", "name: \"", "return \""].to_vec()),
+            ("tools/tools.blood", ["title: \""].to_vec()),
+            ("brain.blood", ["title: \"", "b.notice(\""].to_vec()),
+            ("plugin/permissions.blood", ["out.push(\"", "    (\""].to_vec()),
+            ("plugins/automations/main.lua", ["\n  title = \""].to_vec()),
+            ("plugins/canvas/main.lua", ["\n  title = \""].to_vec()),
+            ("plugins/gallery/main.lua", ["\n  title = \""].to_vec()),
+            ("plugins/notes/main.lua", ["\n  title = \""].to_vec()),
+            ("plugins/reminders/main.lua", ["\n  title = \""].to_vec()),
+            ("plugins/ttb/main.lua", ["\n  title = \""].to_vec()),
+            ("safety/agreed.blood", ["weaker.push(\""].to_vec()),
+            ("safety/changes.blood", ["title: \"", "risk: \""].to_vec()),
+        ] {
+            for t in quoted_after(std.sys.Fs.read_text(file)?, marks) {
+                // What has something in it is tested with something in it.
+                if t.contains("$") || t == "" || t == "Codex" { continue }
+                // The names of permissions, and why a command isn't allowed in a manifest.
+                if file == "plugin/permissions.blood" && t.byte(0) >= 'a' && t.byte(0) <= 'z' { continue }
+                if w.say(t) == t && t != "Claude Code" && t != "Hex" && !missing.contains(t) { missing.push(t.clone()) }
+            }
+        }
+        std.test.assert_eq("no words for:\n${std.text.join(missing, "\n")}", missing.len(), 0)
+    }
+}

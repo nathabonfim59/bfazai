@@ -384,6 +384,7 @@ fn Window.carry_out(mut w: Window, j: bfazai.pages.Job, exe: str) needs { bfazai
             w.pages.note = if why == "" { "Saved" } else { why.clone() }
             // What was refused must not look chosen.
             if why != "" { w.pages.settings = bfazai.config.current() catch { bfazai.Fail { .. } => bfazai.config.Settings {} } }
+            w.speak()
         },
         .Forget(id) => {
             let why: str = try { bfazai.config.forget(id)?; "" } catch { bfazai.Fail { msg } => msg }
@@ -591,8 +592,17 @@ fn Window.fresh(mut w: Window, n: bfazai.feed.Fresh) needs { bfazai.sys.Sys, std
         .History => w.read_history(),
         .Plugins(v) => w.pages.plugins_are(v),
         // A setting that changed elsewhere, as with ctl yolo. What is being typed stays.
-        .Settings => w.pages.settings = bfazai.config.current() catch { bfazai.Fail { .. } => return },
+        .Settings => {
+            w.pages.settings = bfazai.config.current() catch { bfazai.Fail { .. } => return }
+            w.speak()
+        },
     }
+}
+
+/// Shows the window in the language that is set.
+fn Window.speak(mut w: Window) needs { bfazai.sys.Sys, std.sys.Env } {
+    let now: bfazai.words.Words = bfazai.words.of(w.pages.settings)
+    if now.language != w.pages.lang.language { w.pages.lang = move now }
 }
 
 fn Window.read_history(mut w: Window) needs { std.sys.Host } {
@@ -654,6 +664,7 @@ pub fn run(page: str) needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail
     w.round()?
     if w.compositor == 0 || w.shm == 0 || w.base == 0 { fail bfazai.Fail { msg: "this compositor has no xdg-shell windows" } }
     w.pages.settings = bfazai.config.current()?
+    w.speak()
     w.read_history()
     w.pages.own_keys = !std.os.linux()
     w.pages.sway = bfazai.windows.find().kind == .Sway

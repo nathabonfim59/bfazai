@@ -47,3 +47,12 @@ test "Talk can be chosen while a task runs, as it interrupts it" {
         std.test.assert_eq(s.name(), all[0].act == .Talk && all[0].on == on, true)
     }
 }
+
+test "the menu is there in Portuguese" {
+    let w: bfazai.words.Words = bfazai.words.words("pt")
+    for s in [bfazai.State.Idle, .Listening, .Paused] {
+        let (en, pt) = (entries(s, true), shown(s, true, w))
+        for i in 0..en.len() { std.test.assert_eq(en[i].label, en[i].label == pt[i].label && en[i].label != "Plugins…", false) }
+    }
+    assert wanted(.Idle, false, ("", ""), w).contains("bfazai: livre") && wanted(.Idle, false, ("", ""), w).contains("Falar")
+}

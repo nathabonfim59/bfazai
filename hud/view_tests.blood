@@ -269,6 +269,7 @@ fn sheet(path: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
     let cells: Vec<bfazai.paint.Canvas> = []
     for i in 0..all.len() {
         let v: View = view()
+        v.lang = bfazai.words.words(std.sys.Env.var("BFAZAI_SHEET_LANG") ?? "")
         for n in all[i] { v.news(n, NS) }
         v.clock = 0.35 * (i + 1).to_f64()
         if i == 13 { v.entry = .Some("Reply to Ana that Thursday works, and ask her which notes she means") }
@@ -312,4 +313,66 @@ test "all that an edited settings.json can weaken fits above the buttons" {
     v.news(.State { state: .Waiting, reason: "" }, 0)
     v.news(.Asked(a), NS)
     assert presses(mut v, mut t) == [.Cancel, .Deny, .Allow]
+}
+
+test "the capsule speaks Portuguese, and shows a command as it is" {
+    let t: bfazai.paint.Type = bfazai.paint.letters(.None)
+    let v: View = view()
+    v.lang = bfazai.words.words("pt-BR")
+    // A command that reads like bfazai's own words is still a command.
+    let a: bfazai.Approval = ask()
+    a.detail = "Cancel"
+    a.note = "Done"
+    v.news(.User("x"), 0)
+    v.news(.State { state: .Waiting, reason: "" }, 0)
+    v.news(.Asked(a.clone()), NS)
+    let _ = look(mut v, mut t, NS)
+    let names: Vec<str> = v.spoken([], bfazai.Rect { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, true, NS).all.map { x => x.name.clone() }
+    assert names == ["Esperando você", "Rodar este comando?", "Cancel", "O agente diz “Done”", "Isto roda um comando no seu computador"]
+    assert v.take_says().any({ s => s.text.contains("Enter permite") })
+    // What bfazai says itself about a plugin is in the user's language.
+    a.ours = true
+    a.detail = "Let Settings read these, from now on:\n• ~/Cancel"
+    v.news(.Asked(a), NS)
+    assert v.asked is .Some(q) && q.detail == "Deixar Settings ler estes, a partir de agora:\n• ~/Cancel"
+}
+
+test "a new turn stays in the language, and an answer is never looked up" {
+    let v: View = view()
+    v.lang = bfazai.words.words("pt-BR")
+    v.news(.State { state: .Listening, reason: "" }, 0)
+    v.news(.User("x"), 0)
+    assert label(v) == "Ouvindo"
+    v.news(.Started(bfazai.Step { id: "1", tool: "type_text", title: "Typing “Stop”" }), 0)
+    v.news(.State { state: .Acting, reason: "" }, 0)
+    assert label(v) == "Digitando “Stop”"
+    v.news(.State { state: .Paused, reason: "You moved the mouse" }, 0)
+    assert v.reason == "Você mexeu no mouse"
+    v.news(.Assistant("Done"), 0)
+    v.news(.State { state: .Done, reason: "" }, 0)
+    assert v.reply == "Done" && label(v) == "Pronto"
+    v.news(.State { state: .Idle, reason: "Nothing was heard" }, 0)
+    assert v.notice == "Não ouvi nada"
+}
+
+test "every state, button and question has words in Portuguese" {
+    let w: bfazai.words.Words = bfazai.words.words("pt")
+    let v: View = view()
+    for s in [bfazai.State.Listening, .Transcribing, .Thinking, .Acting, .Waiting, .Paused, .Done, .Error] {
+        v.state = s
+        assert w.say(title(v)) != title(v) && w.say("bfazai: ${s.name()}") != "bfazai: ${s.name()}"
+    }
+    for p in [Press.Allow, .More, .Deny, .Cancel, .Resume, .Close, .Copy, .Expand] { for open in [true, false] { assert w.say(p.name(open)) != p.name(open) } }
+    for q in bfazai.speech.QUESTIONS { if q != "Allow this for good?" { std.test.assert_eq(q, w.say(q) != q, true) } }
+    // All that a settings.json can weaken, for each agent.
+    for agent in ["codex", "opencode"] {
+        for model in ["", "m"] {
+            for own in [true, false] {
+                for how in [bfazai.config.Approvals.Yolo, .Nothing] {
+                    let weak: bfazai.config.Settings = bfazai.config.Settings { approvals: how, need_takeover: false, allow_html: true, agent: agent.clone(), model: model.clone(), custom_models: own }
+                    for l in bfazai.config.judge(weak, bfazai.config.Settings {}).weaker { std.test.assert_eq(l, w.say(l) != l, true) }
+                }
+            }
+        }
+    }
 }

@@ -331,6 +331,7 @@ fn sheets(dir: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
         all.push(("setup-checking", p.clone(), 980.0, 760.0))
         for a in all {
             let q: Pages = a.1.clone()
+            q.lang = bfazai.words.words(std.sys.Env.var("BFAZAI_SHEET_LANG") ?? "")
             bfazai.paint.sheet("$dir/${a.0}-$name.png", [q.draw(a.2, a.3, 2.0, mut t, now)], 1, (a.3 * 2.0).to_u64())?
         }
         // The same at the smallest size, one beside the other.

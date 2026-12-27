@@ -60,6 +60,8 @@ pub struct Approval {
     pub how: str = ""
     pub note: str = ""
     pub risk: str
+    /// The detail is bfazai's own words and not a command or what a tool was given.
+    pub ours: bool = false
     /// Monotonic time after which nobody answering means no.
     pub expires: u64
 }

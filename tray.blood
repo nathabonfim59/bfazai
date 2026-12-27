@@ -26,6 +26,9 @@ pub struct Tray {
     c: bfazai.bus.Conn
     state: bfazai.State = .Idle
     yolo: bool = false
+    /// What the menu is in, and what it was told in last.
+    pub lang: bfazai.words.Words = bfazai.words.Words {}
+    told_in: str = ""
     /// What was chosen since the caller last looked.
     pub chosen: Vec<Action> = []
     /// The shortcuts to talk and to type, and which of them another program has, for Windows.
@@ -56,6 +59,14 @@ fn entries(state: bfazai.State, yolo: bool) -> Vec<Entry> {
         Entry { id: 6, act: .Quit, label: "Quit" },
     ]
 }
+
+fn shown(state: bfazai.State, yolo: bool, lang: bfazai.words.Words) -> Vec<Entry> {
+    let all: Vec<Entry> = entries(state, yolo)
+    for e in mut all { e.label = lang.say(e.label) }
+    all
+}
+
+fn tip(state: bfazai.State, lang: bfazai.words.Words) -> str { lang.say("bfazai: ${state.name()}") }
 
 fn wants_you(state: bfazai.State) -> bool { state == .Waiting || state == .Paused || state == .Error }
 
@@ -123,9 +134,9 @@ fn text(s: str) -> bfazai.bus.Value { bfazai.bus.text(s) }
 
 fn pair(key: str, sig: str, move v: bfazai.bus.Value) -> bfazai.bus.Value { .List([text(key), bfazai.bus.any(sig, move v)]) }
 
-fn item_props(state: bfazai.State) -> Vec<bfazai.bus.Value> {
+fn item_props(state: bfazai.State, lang: bfazai.words.Words) -> Vec<bfazai.bus.Value> {
     let none: bfazai.bus.Value = .List([])
-    let title: str = "bfazai: ${state.name()}"
+    let title: str = tip(state, lang)
     [
         pair("Category", "s", text("ApplicationStatus")),
         pair("Id", "s", text("bfazai")),
@@ -190,7 +201,7 @@ fn Tray.answer(mut t: Tray, m: bfazai.bus.Msg) -> Said {
     if m.iface == "org.freedesktop.DBus.Introspectable" { return say("s", [text(introspect(item))]) }
     if m.iface == PROPS {
         if word(m, 0) != (if item { ITEM } else { MENU }) { return Said { error: "UnknownInterface" } }
-        let all: Vec<bfazai.bus.Value> = if item { item_props(t.state) } else { menu_props() }
+        let all: Vec<bfazai.bus.Value> = if item { item_props(t.state, t.lang) } else { menu_props() }
         if m.member == "GetAll" { return say("a{sv}", [.List(all)]) }
         if m.member != "Get" { return Said { error: "PropertyReadOnly" } }
         for p in all {
@@ -204,7 +215,7 @@ fn Tray.answer(mut t: Tray, m: bfazai.bus.Msg) -> Said {
         if m.member == "Activate" { t.chosen.push(.Show) }
         return if ["Activate", "SecondaryActivate", "ContextMenu", "Scroll", "ProvideXdgActivationToken"].any({ k => k == m.member }) { Said {} } else { Said { error: "UnknownMethod" } }
     }
-    let all: Vec<Entry> = entries(t.state, t.yolo)
+    let all: Vec<Entry> = shown(t.state, t.yolo, t.lang)
     let id: i64 = number(m, 0)
     match m.member {
         "GetLayout" => {
@@ -301,10 +312,11 @@ pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sy
             t.send(bfazai.bus.Msg { kind: 3, flags: 1, reply_to: m.serial, dest: m.sender.clone(), error: "org.freedesktop.DBus.Error.${a.error}", sig: "s", body: [text(a.error)] })
         } else { t.send(bfazai.bus.Msg { kind: 2, flags: 1, reply_to: m.serial, dest: m.sender.clone(), sig: a.sig.clone(), body: a.body.clone() }) }
     }
-    if state != t.state || yolo != t.yolo {
+    if state != t.state || yolo != t.yolo || t.told_in != t.lang.language {
         let before: bool = wants_you(t.state)
         t.state = state
         t.yolo = yolo
+        t.told_in = t.lang.language.clone()
         t.signal(ITEM_PATH, ITEM, "NewTitle", "", [])
         if before != wants_you(state) {
             t.signal(ITEM_PATH, ITEM, "NewIcon", "", [])
@@ -312,7 +324,7 @@ pub fn Tray.pump(mut t: Tray, state: bfazai.State, yolo: bool) needs { bfazai.sy
             t.signal(ITEM_PATH, ITEM, "NewStatus", "s", [text(if before { "Active" } else { "NeedsAttention" })])
         }
         let rows: Vec<bfazai.bus.Value> = []
-        for e in entries(state, yolo) { rows.push(.List([.Int(e.id), entry_props(e)])) }
+        for e in shown(state, yolo, t.lang) { rows.push(.List([.Int(e.id), entry_props(e)])) }
         t.signal(MENU_PATH, MENU, "ItemsPropertiesUpdated", "a(ia{sv})a(ias)", [.List(rows), .List([])])
     }
     t.c.fill()
