@@ -7,7 +7,12 @@ import { saying, still, system } from './visitor'
 import telas from '../../../docs/images/canvas-prs.webp'
 import navegador from '../../../docs/images/hero/navegador.webp'
 import raioX from '../../../docs/images/hero/navegador-raio-x.webp'
-import agentes from '../../../docs/images/hero/agentes.webp'
+import agentes0 from '../../../docs/images/hero/agentes-0.webp'
+import agentes1 from '../../../docs/images/hero/agentes-1.webp'
+import agentes2 from '../../../docs/images/hero/agentes-2.webp'
+import agentes3 from '../../../docs/images/hero/agentes-3.webp'
+import agentes4 from '../../../docs/images/hero/agentes-4.webp'
+import prontos from '../../../docs/images/hero/agentes-resposta.webp'
 import anotacoes from '../../../docs/images/hero/anotacoes.webp'
 import voz from '../../../docs/images/hero/voz.webp'
 import lembretes from '../../../docs/images/hero/lembretes.webp'
@@ -18,7 +23,7 @@ defineProps<{ repo: string }>()
 const slides = [
   { name: 'Telas sob medida', screen: telas, ask: 'Pega as PRs abertas e cria uma tela para eu ver', alt: 'Tela criada pelo agente com 13 pull requests, uma recomendação para cada uma e botões de merge, esperar e fechar' },
   { name: 'Controle do navegador', screen: navegador, xray: raioX, ask: 'Abre os dez primeiros artigos em abas novas', alt: 'Hacker News no navegador, com os artigos abertos em outras abas. Um corte na diagonal mostra o que o agente recebe da página: a lista de links, cada um com seu número' },
-  { name: 'Seus agentes', screen: agentes, ask: 'Vê como está o agente no ttb e me mostra', alt: 'Painel com o que um agente rodando no ttb já fez, o que falta e um botão para autorizar o commit' },
+  { name: 'Seus agentes, por voz', screen: agentes0, film: [agentes1, agentes2, agentes3, agentes4], ask: 'Manda o Claude corrigir o login e o Codex testar', answer: prontos, alt: 'O ttb com o Claude Code e o Codex lado a lado. O pedido falado entra nos dois terminais, cada agente faz a sua parte e os dois terminam' },
   { name: 'Anotações na tela', screen: anotacoes, ask: 'Marca onde eu vejo as conversas anteriores', alt: 'Janela do bfazai com um retângulo amarelo desenhado em volta de Conversations' },
   { name: 'Resposta em voz alta', screen: voz, ask: 'Resume esse artigo e me conta em voz alta', answer: resposta, alt: 'Resumo de um artigo em tela cheia, com a resposta que o bfazai lê em voz alta' },
   { name: 'Lembretes', screen: lembretes, ask: 'Me lembra de ler esse artigo daqui a pouco', alt: 'Lembrete no canto da tela: hora de ler o artigo, com os botões Feito, Mais 10 minutos e Abrir' },
@@ -33,6 +38,10 @@ const said = ref(count(0))
 const speaking = ref(false)
 const answering = ref(false)
 const playing = ref(false)
+/** How many pictures of the shown slide's film are on top of its first one. */
+const scene = ref(0)
+/** How long each picture of a film stays. */
+const SCENES = [700, 1300, 900, 1900, 900]
 let timer: ReturnType<typeof setTimeout> | undefined
 
 function later(ms: number, then: () => void) {
@@ -44,7 +53,17 @@ function later(ms: number, then: () => void) {
 function effect() {
   shown.value = heard.value
   const next = () => { if (playing.value) hear((heard.value + 1) % slides.length) }
-  if (slides[shown.value].answer) later(1600, () => { answering.value = true; later(4400, next) })
+  const answer = () => { answering.value = true; later(4400, next) }
+  const film = slides[shown.value].film
+  if (film) {
+    scene.value = still() ? film.length : 0
+    const roll = () => {
+      if (scene.value === film.length) return answer()
+      scene.value++
+      later(SCENES[scene.value], roll)
+    }
+    later(SCENES[scene.value], roll)
+  } else if (slides[shown.value].answer) later(1600, answer)
   else later(slides[shown.value].xray ? 6000 : 4400, next)
 }
 
@@ -133,12 +152,16 @@ onBeforeUnmount(() => clearTimeout(timer))
       <div class="screens" @touchstart.passive="touch" @touchend.passive="lift">
         <div v-for="(s, i) in slides" :key="s.name" class="screen" :class="{ on: shown === i }" :aria-hidden="shown !== i">
           <img :src="i === 0 || rest ? s.screen : undefined" :fetchpriority="i === 0 ? 'high' : undefined" width="956" height="580" :alt="s.alt">
+          <template v-if="s.film">
+            <img v-for="(f, k) in s.film" v-show="k < scene" :key="k" class="film" :src="rest ? f : undefined" width="956" height="580" alt="">
+            <i v-for="k in 2" :key="k" class="typed" :class="{ lit: shown === i && scene === 1 }" />
+          </template>
           <div v-if="s.xray" class="xray"><i class="cut" /><img class="cut" :src="rest ? s.xray : undefined" width="956" height="506" alt=""></div>
         </div>
       </div>
       <div class="hud">
         <Transition name="answer">
-          <img v-if="answering" class="answer" :src="slides[heard].answer" width="420" height="94" alt="Cápsula com a resposta que é lida em voz alta">
+          <img v-if="answering" class="answer" :src="slides[heard].answer" width="420" height="94" alt="Cápsula com a resposta do bfazai">
         </Transition>
         <Capsule :ask="slides[heard].ask" :heard="said" :speaking="speaking" />
       </div>
@@ -185,6 +208,11 @@ figcaption { position: relative; display: flex; justify-content: space-between; 
 .screen { position: absolute; inset: 0; opacity: 0; transition: opacity .35s; }
 .screen.on { opacity: 1; }
 .screen > img { width: 100%; height: 100%; object-fit: cover; }
+.screen > .film { position: absolute; inset: 0; }
+/* Around the prompts of the two agents, while what was said arrives there. */
+.typed { position: absolute; left: 22.2%; top: 85%; width: 37.4%; height: 12%; border-radius: 6px; box-shadow: 0 0 0 2px #ff4d62, 0 0 26px #e5142b99; opacity: 0; transition: opacity .3s; }
+.typed + .typed { left: 60.9%; }
+.typed.lit { opacity: 1; }
 .xray { position: absolute; inset: 12.76% 0 0; container-type: size; --cut: 100%; }
 .on .xray { --cut: 16%; transition: --cut 1.3s cubic-bezier(.2, .8, .2, 1) .7s; }
 /* Going up by the page's height while going right by the same is 45 degrees. */
@@ -203,5 +231,5 @@ img.cut { --in: 4px; }
   .stage { margin: 0 auto; width: 100%; }
   .wave { width: calc(100% + 48px); }
 }
-@media (prefers-reduced-motion: reduce) { .screen, .on .xray, .name-enter-active, .name-leave-active, .answer-enter-active, .answer-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .screen, .typed, .on .xray, .name-enter-active, .name-leave-active, .answer-enter-active, .answer-leave-active { transition: none; } }
 </style>
