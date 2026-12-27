@@ -12,22 +12,22 @@ Encoste no mouse ou no teclado e ele para na hora:
 
 ![Cápsula em pausa: “You moved the mouse”, com Cancel e Continue](../docs/images/capsule-paused.webp)
 
-Escolha **Continue** para seguir. No Linux isso depende do [grupo `input`](./instalar#linux). Por padrão, se o bfazai não consegue perceber a sua mão, ele não age.
+Escolha **Continuar** para seguir. No Linux isso depende do [grupo `input`](./instalar#linux). Por padrão, se o bfazai não consegue perceber a sua mão, ele não age.
 
 ## Quando ele pergunta
 
-Em **Settings › Ask before**:
+Em **Configurações › Perguntar antes de**:
 
 | Opção | O que faz |
 |---|---|
-| Important steps | Pergunta nos passos importantes. É o padrão |
-| Every change | Pergunta antes de cada mudança |
-| Commands only | Pergunta só antes de comandos |
+| Passos importantes | Pergunta nos passos importantes. É o padrão |
+| Toda mudança | Pergunta antes de cada mudança |
+| Só comandos | Pergunta só antes de comandos |
 | Yolo | Não pergunta quase nada, nem para comandos |
 
 Fora do Yolo, comandos sempre pedem o seu sim. Com `bfazai ctl yolo off` você volta ao padrão.
 
-![Página Settings com as opções de Ask before](../docs/images/settings.webp)
+![Página Configurações com as opções de Perguntar antes de](../docs/images/settings.webp)
 
 ## O que sai do computador
 

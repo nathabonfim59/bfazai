@@ -42,20 +42,21 @@ O agente pode montar uma tela para você decidir com calma. Este foi um pedido d
 
 ![Tela com 13 PRs, a recomendação para cada uma e os botões Merge, Esperar, Fechar e Abrir](../docs/images/canvas-prs.webp)
 
-Para telas em HTML como esta, ligue **Custom HTML screens** nas configurações. No Linux elas precisam do `webkitgtk-6.0` e do `gtk4-layer-shell`.
+Para telas em HTML como esta, ligue **Telas em HTML** nas configurações. No Linux elas precisam do `webkitgtk-6.0` e do `gtk4-layer-shell`.
 
 ## A janela
 
-`bfazai window` abre as conversas, as configurações, os plugins e o que falta na instalação. A interface está em inglês.
+`bfazai window` abre as conversas, as configurações, os plugins e o que falta na instalação.
 
-![Página Conversations: pedidos à esquerda, passos e respostas à direita](../docs/images/conversations.webp)
+![Página Conversas: pedidos à esquerda, passos e respostas à direita](../docs/images/conversations.webp)
 
-Em **Settings** você escolhe o agente, o modelo e quando ele deve perguntar:
+Em **Configurações** você escolhe o agente, o modelo e quando ele deve perguntar:
 
-![Página Settings: agente, modelo, esforço e quando perguntar](../docs/images/settings.webp)
+![Página Configurações: agente, modelo, esforço e quando perguntar](../docs/images/settings.webp)
 
-- **Conversation language** define o idioma da conversa: português, inglês ou automático.
-- **Voice** liga as [respostas em voz alta](./voz).
+- **Idioma da conversa** define o idioma da conversa: português, inglês ou automático.
+- **Idioma da interface** muda o idioma da janela, da cápsula e do menu da bandeja. No automático, segue o do sistema.
+- **Voz** liga as [respostas em voz alta](./voz).
 
 ## Pelo terminal
 

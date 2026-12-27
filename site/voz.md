@@ -62,18 +62,18 @@ System voices
 |---|---|
 | `speech-dispatcher isn't installed` | Instale o `speech-dispatcher` |
 | `speech-dispatcher has no voice bfazai can use` | Instale o RHVoice ou o eSpeak NG |
-| Nada muda depois de instalar | Clique em **Look again** nos ajustes de voz. Se não bastar, saia da sessão e entre de novo, para o `speech-dispatcher` reiniciar |
+| Nada muda depois de instalar | Clique em **Procurar de novo** nos ajustes de voz. Se não bastar, saia da sessão e entre de novo, para o `speech-dispatcher` reiniciar |
 
 ## Ligar
 
-Abra `bfazai window settings` e vá até **Voice**:
+Abra `bfazai window settings` e vá até **Voz**:
 
 ![Ajustes de voz: motor, voz de cada idioma, velocidade e volume](../docs/images/voice.webp)
 
 1. Escolha o que ler: os passos, a primeira frase da resposta ou a resposta inteira.
-2. Em motor, escolha **System voice**.
-3. Escolha a voz de cada idioma e clique em **Test** para ouvir. Ajuste a velocidade e o volume.
+2. Em motor, escolha **Voz do sistema**.
+3. Escolha a voz de cada idioma e clique em **Testar** para ouvir. Ajuste a velocidade e o volume.
 
-A outra opção, **Local model**, só fala inglês e precisa do programa `fazai-voice`, que ainda não vem no pacote do bfazai. Para português, use a voz do sistema.
+A outra opção, **Modelo local**, só fala inglês e precisa do programa `fazai-voice`, que ainda não vem no pacote do bfazai. Para português, use a voz do sistema.
 
 Código, tabelas, links e o que parece senha nunca são lidos. A voz se cala quando você fala ou mexe no mouse durante uma tarefa.

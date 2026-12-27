@@ -16,8 +16,8 @@ Você precisa de dois: um para falar e outro para digitar. Eles valem em qualque
 
 Os atalhos já funcionam quando o bfazai está aberto. Para trocar:
 
-1. Abra a janela do bfazai pelo ícone perto do relógio e vá em **Settings**.
-2. Desça até **Shortcuts** e clique em **Change…** no atalho que quer trocar.
+1. Abra a janela do bfazai pelo ícone perto do relógio e vá em **Configurações**.
+2. Desça até **Atalhos** e clique em **Mudar…** no atalho que quer trocar.
 
 ![Atalhos nas configurações, com os botões Change e Remove](../docs/images/shortcuts.webp)
 
@@ -31,7 +31,7 @@ Você pode apertar uma vez para começar e outra para enviar, ou segurar enquant
 
 ## macOS
 
-É igual ao [Windows](#windows): **Settings › Shortcuts › Change…** e aperte as teclas novas. As modificadoras são Control, Option, Shift e Command.
+É igual ao [Windows](#windows): **Configurações › Atalhos › Mudar…** e aperte as teclas novas. As modificadoras são Control, Option, Shift e Command.
 
 Se o atalho não responde, confira se o bfazai está ligado em **Ajustes do Sistema › Privacidade e Segurança**, em **Acessibilidade** e em **Monitoramento de Entrada**. Depois feche e abra o app.
 
@@ -70,7 +70,7 @@ Para usar outras teclas, troque o trecho depois de `bindsym`, por exemplo `Ctrl+
 
 ### Outros compositores
 
-Ligue uma tecla a cada comando: `bfazai ctl talk` e `bfazai ctl type`. A página **Setup** da janela tem as linhas do niri ou do sway prontas para copiar.
+Ligue uma tecla a cada comando: `bfazai ctl talk` e `bfazai ctl type`. A página **Instalação** da janela tem as linhas do niri ou do sway prontas para copiar.
 
 ### Escolha teclas livres
 
