@@ -133,7 +133,7 @@ onBeforeUnmount(() => {
   <div class="size">
     <div class="capsule" :class="{ works: step }" role="img" :aria-label="step ? `${w.capsule.step} “${step}”` : `${w.capsule.ask} “${ask}”`">
       <canvas ref="el" />
-      <span v-if="step" class="step">{{ step }}<small>Step 1</small></span>
+      <span v-if="step" class="step">{{ step }}<small>{{ w.capsule.count }}</small></span>
       <span v-else class="words"><span v-for="(word, i) in words.slice(0, heard)" :key="ask + i" :class="{ sure: i < sure }">{{ word }}{{ ' ' }}</span></span>
       <svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></svg>
     </div>

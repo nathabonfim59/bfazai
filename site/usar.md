@@ -20,11 +20,11 @@ A cápsula mostra o que ele entendeu enquanto você fala:
 
 E cada passo que ele dá:
 
-![Cápsula no passo “Opening Pull requests”](../docs/images/capsule-acting.webp)
+![Cápsula no passo “Abrindo Pull requests”](../docs/images/pt/capsule-acting.webp)
 
 No fim, a resposta. Deixe o mouse em cima para ela não sumir. Dá para selecionar e copiar o texto.
 
-![Cápsula com a resposta sobre 13 PRs abertas](../docs/images/capsule-done.webp)
+![Cápsula com a resposta sobre 13 PRs abertas](../docs/images/pt/capsule-done.webp)
 
 Aperte o atalho durante uma tarefa e ele para e ouve. Use isso para corrigir o caminho: “não, no outro repositório”.
 
@@ -32,7 +32,7 @@ Aperte o atalho durante uma tarefa e ele para e ouve. Use isso para corrigir o c
 
 Antes de rodar um comando, o bfazai mostra o comando inteiro. **Enter** permite e **Esc** recusa.
 
-![Cápsula perguntando se pode rodar “gh pr merge 91 --squash”](../docs/images/capsule-approval.webp)
+![Cápsula perguntando se pode rodar “gh pr merge 91 --squash”](../docs/images/pt/capsule-approval.webp)
 
 Quanto ele pergunta é você quem define, em [Segurança e privacidade](./seguranca).
 
@@ -48,11 +48,11 @@ Para telas em HTML como esta, ligue **Telas em HTML** nas configurações. No Li
 
 `bfazai window` abre as conversas, as configurações, os plugins e o que falta na instalação.
 
-![Página Conversas: pedidos à esquerda, passos e respostas à direita](../docs/images/conversations.webp)
+![Página Conversas: pedidos à esquerda, passos e respostas à direita](../docs/images/pt/conversations.webp)
 
 Em **Configurações** você escolhe o agente, o modelo e quando ele deve perguntar:
 
-![Página Configurações: agente, modelo, esforço e quando perguntar](../docs/images/settings.webp)
+![Página Configurações: agente, modelo, esforço e quando perguntar](../docs/images/pt/settings.webp)
 
 - **Idioma da conversa** define o idioma da conversa: português, inglês ou automático.
 - **Idioma da interface** muda o idioma da janela, da cápsula e do menu da bandeja. No automático, segue o do sistema.

@@ -10,7 +10,7 @@ Um plugin dá ao bfazai ferramentas para o agente, frases que rodam na hora e te
 
 Sete já vêm ligados. Ligue e desligue na página **Plugins** da janela.
 
-![Página Plugins com os sete plugins que vêm com o bfazai](../docs/images/plugins.webp)
+![Página Plugins com os sete plugins que vêm com o bfazai](../docs/images/pt/plugins.webp)
 
 | Plugin | O que faz |
 |---|---|

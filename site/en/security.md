@@ -42,4 +42,3 @@ No screenshot is written to disk. The history keeps only the text and a summary 
 
 - **It isn't a sandbox.** A command you approve runs with your permissions.
 - **Pages and documents can try to trick the agent** with hidden instructions. Read the question before you allow it.
-- **Windows, macOS and ARM have seen little use.** See [what was tested on each system](https://github.com/nathabonfim59/bfazai/blob/main/docs/parity.md).

@@ -10,7 +10,7 @@ O bfazai age como você no computador. Estas são as proteções que ele tem, e 
 
 Encoste no mouse ou no teclado e ele para na hora:
 
-![Cápsula em pausa: “You moved the mouse”, com Cancel e Continue](../docs/images/capsule-paused.webp)
+![Cápsula em pausa: “Você mexeu no mouse”, com Cancelar e Continuar](../docs/images/pt/capsule-paused.webp)
 
 Escolha **Continuar** para seguir. No Linux isso depende do [grupo `input`](./instalar#linux). Por padrão, se o bfazai não consegue perceber a sua mão, ele não age.
 
@@ -27,7 +27,7 @@ Em **Configurações › Perguntar antes de**:
 
 Fora do Yolo, comandos sempre pedem o seu sim. Com `bfazai ctl yolo off` você volta ao padrão.
 
-![Página Configurações com as opções de Perguntar antes de](../docs/images/settings.webp)
+![Página Configurações com as opções de Perguntar antes de](../docs/images/pt/settings.webp)
 
 ## O que sai do computador
 
@@ -42,4 +42,3 @@ Nenhuma captura de tela é gravada em disco. O histórico guarda só o texto e o
 
 - **Não é uma sandbox.** Um comando aprovado roda com as suas permissões.
 - **Páginas e documentos podem tentar enganar o agente** com instruções escondidas. Leia a pergunta antes de permitir.
-- **Windows, macOS e ARM foram pouco usados.** Veja [o que foi testado em cada sistema](https://github.com/nathabonfim59/bfazai/blob/main/docs/parity.md).

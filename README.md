@@ -5,7 +5,7 @@
 </p>
 
 <h3 align="center"><a href="https://nathabonfim59.github.io/bfazai/">See it at work: nathabonfim59.github.io/bfazai</a></h3>
-<p align="center">What it does and how to install it, in Portuguese</p>
+<p align="center">What it does and how to install it, in English and Portuguese</p>
 
 Speak or type a request and Claude, Codex or OpenCode carries it out on your desktop (Wayland, Windows or macOS): it looks at the screen,
 clicks, types and runs commands, and stops the moment you touch the mouse or keyboard.

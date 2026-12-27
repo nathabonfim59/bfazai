@@ -19,11 +19,11 @@ Os atalhos já funcionam quando o bfazai está aberto. Para trocar:
 1. Abra a janela do bfazai pelo ícone perto do relógio e vá em **Configurações**.
 2. Desça até **Atalhos** e clique em **Mudar…** no atalho que quer trocar.
 
-![Atalhos nas configurações, com os botões Change e Remove](../docs/images/shortcuts.webp)
+![Atalhos nas configurações, com os botões Mudar e Remover](../docs/images/pt/shortcuts.webp)
 
 3. Aperte as teclas novas, todas juntas. **Esc** mantém as antigas.
 
-![O atalho de falar esperando as teclas novas](../docs/images/shortcuts-change.webp)
+![O atalho de falar esperando as teclas novas](../docs/images/pt/shortcuts-change.webp)
 
 Vale na hora. Use pelo menos duas entre Ctrl, Alt, Shift e Win, mais uma tecla; ou uma delas com uma tecla de função, como Ctrl+F9. Se outro programa já usa a combinação, o bfazai avisa e espera outra. **Remove** deixa sem atalho.
 

@@ -68,7 +68,7 @@ System voices
 
 Abra `bfazai window settings` e vá até **Voz**:
 
-![Ajustes de voz: motor, voz de cada idioma, velocidade e volume](../docs/images/voice.webp)
+![Ajustes de voz: motor, voz de cada idioma, velocidade e volume](../docs/images/pt/voice.webp)
 
 1. Escolha o que ler: os passos, a primeira frase da resposta ou a resposta inteira.
 2. Em motor, escolha **Voz do sistema**.

@@ -25,7 +25,7 @@ Dá para usar um modelo que roda na sua própria máquina, pelo OpenCode:
 3. No bfazai, abra `bfazai window settings`, escolha **OpenCode** em **Agente** e ligue **Modelos próprios e locais**.
 4. Escolha o seu modelo em **Modelo**. O nome vem com o provedor, como `ollama/qwen3-vl:8b`.
 
-![Lista de modelos com os do Ollama e do LM Studio](../docs/images/settings-local.webp)
+![Lista de modelos com os do Ollama e do LM Studio](../docs/images/pt/settings-local.webp)
 
 A opção também vale para os outros agentes. A lista mostra os modelos de sempre e, depois, os que você configurou:
 
@@ -135,11 +135,11 @@ bfazai                # abre agora
 
 A página **Instalação** da janela (`bfazai window setup`) mostra o mesmo que o `doctor`. Quando está tudo certo:
 
-![Página Instalação do bfazai com todos os itens verdes](../docs/images/setup.webp)
+![Página Instalação do bfazai com todos os itens verdes](../docs/images/pt/setup.webp)
 
 Quando falta algo, a linha em vermelho diz o que fazer:
 
-![Página Instalação do bfazai com problemas e a solução de cada um](../docs/images/setup-problems.webp)
+![Página Instalação do bfazai com problemas e a solução de cada um](../docs/images/pt/setup-problems.webp)
 
 Tudo verde? Faça o [primeiro pedido](./usar).
 

@@ -1,11 +1,13 @@
 import { computed } from 'vue'
 import { useData } from 'vitepress'
-import ptApproval from '../../../docs/images/capsule-approval.webp'
-import ptDone from '../../../docs/images/capsule-done.webp'
+import ptApproval from '../../../docs/images/pt/capsule-approval.webp'
+import ptDone from '../../../docs/images/pt/capsule-done.webp'
+import ptPaused from '../../../docs/images/pt/capsule-paused.webp'
 import ptReady from '../../../docs/images/hero/agentes-resposta.webp'
 import ptSummary from '../../../docs/images/hero/resposta.webp'
 import enApproval from '../../../docs/images/en/capsule-approval.webp'
 import enDone from '../../../docs/images/en/capsule-done.webp'
+import enPaused from '../../../docs/images/capsule-paused.webp'
 import enReady from '../../../docs/images/en/capsule-agents.webp'
 import enSummary from '../../../docs/images/en/capsule-summary.webp'
 
@@ -34,7 +36,7 @@ const pt = {
     { is: 'voice', name: 'Resposta em voz alta', ask: 'Resume esse artigo e me conta em voz alta', answer: ptSummary, alt: 'Resumo de um artigo em tela cheia, com a resposta que o bfazai lê em voz alta' },
     { is: 'reminders', name: 'Lembretes', ask: 'Me lembra de ler esse artigo daqui a pouco', alt: 'Lembrete no canto da tela: hora de ler o artigo, com os botões Feito, Mais 10 minutos e Abrir' },
   ] as Slide[],
-  capsule: { step: 'Cápsula do bfazai mostrando o passo', ask: 'Cápsula do bfazai ouvindo:' },
+  capsule: { count: 'Passo 1', step: 'Cápsula do bfazai mostrando o passo', ask: 'Cápsula do bfazai ouvindo:' },
   agents: {
     title: 'Use o agente que você já tem',
     intro: 'O bfazai entra com o seu login, sem assinatura nova. Dá para trocar a qualquer hora.',
@@ -51,10 +53,12 @@ const pt = {
     sayWhat: 'Aperte o atalho e peça do seu jeito. O texto aparece enquanto você fala.',
     ask: 'Pega as PRs abertas e cria uma tela para eu ver',
     act: 'Ele faz',
+    step: 'Abrindo Pull requests',
     actWhat: 'Cada passo aparece na cápsula, no alto ou embaixo da tela.',
     asks: 'Ele pergunta',
     when: 'Quando ele pergunta',
-    // For the app's own names: Important steps, Every change, Commands only and Yolo.
+    // The app's own names, in Configurações > Perguntar antes de, and what each one does.
+    names: ['Passos importantes', 'Toda mudança', 'Só comandos', 'Yolo'],
     modes: [
       'Antes de rodar comandos e de passos importantes, como enviar, apagar ou comprar.',
       'Antes de cada passo que muda alguma coisa no seu computador.',
@@ -62,7 +66,7 @@ const pt = {
       'Quase nunca. Ele faz tudo direto, até rodar comandos.',
     ],
     approval: ptApproval,
-    approvalAlt: 'Cápsula perguntando se pode rodar “gh pr merge 91 --squash”, com os botões Don\'t allow e Allow',
+    approvalAlt: 'Cápsula perguntando se pode rodar “gh pr merge 91 --squash”, com os botões Não permitir e Permitir',
     answers: 'Ele responde',
     answersWhat: 'A resposta fica na tela e, se você quiser, é lida em voz alta.',
     done: ptDone,
@@ -71,7 +75,8 @@ const pt = {
     stop: 'Mexeu no mouse, ele para',
     stopWhat: 'A qualquer momento, encoste no mouse ou no teclado e ele solta tudo na hora.',
     stopHow: 'Como ele se mantém sob controle',
-    pausedAlt: 'Cápsula em pausa: You moved the mouse, com os botões Cancel e Continue',
+    paused: ptPaused,
+    pausedAlt: 'Cápsula em pausa: Você mexeu no mouse, com os botões Cancelar e Continuar',
     cancel: 'Cancelar',
     goOn: 'Continuar',
   },
@@ -147,7 +152,7 @@ const en: typeof pt = {
     { is: 'voice', name: 'Answers out loud', ask: 'Sum up this article and read it out loud', answer: enSummary, alt: 'Summary of an article on the full screen, in Portuguese, with the answer that bfazai reads aloud' },
     { is: 'reminders', name: 'Reminders', ask: 'Remind me to read this article later', alt: 'A reminder in the corner of the screen, in Portuguese: time to read the article, with buttons for done, 10 more minutes and open' },
   ],
-  capsule: { step: 'bfazai\'s capsule showing the step', ask: 'bfazai\'s capsule listening:' },
+  capsule: { count: 'Step 1', step: 'bfazai\'s capsule showing the step', ask: 'bfazai\'s capsule listening:' },
   agents: {
     title: 'Use the agent you already have',
     intro: 'bfazai uses your own login, with no new subscription. You can switch at any time.',
@@ -164,9 +169,11 @@ const en: typeof pt = {
     sayWhat: 'Press the shortcut and ask in your own words. The text appears as you speak.',
     ask: 'Get the open PRs and build me a screen for them',
     act: 'It acts',
+    step: 'Opening Pull requests',
     actWhat: 'Every step shows in the capsule, at the top or bottom of the screen.',
     asks: 'It asks',
     when: 'When it asks',
+    names: ['Important steps', 'Every change', 'Commands only', 'Yolo'],
     modes: [
       'Before running commands and before important steps, such as sending, deleting or buying.',
       'Before every step that changes something on your computer.',
@@ -183,6 +190,7 @@ const en: typeof pt = {
     stop: 'Move the mouse and it stops',
     stopWhat: 'Touch the mouse or the keyboard at any moment and it lets go at once.',
     stopHow: 'How it stays under control',
+    paused: enPaused,
     pausedAlt: 'Paused capsule: You moved the mouse, with the buttons Cancel and Continue',
     cancel: 'Cancel',
     goOn: 'Continue',
