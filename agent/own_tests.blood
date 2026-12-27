@@ -1,0 +1,139 @@
+namespace bfazai.agent
+
+test "claude's own models come from its settings, and so does another server" {
+    let v: std.json.Value = read_json(r#"{"model":"opus[1m]","env":{"ANTHROPIC_BASE_URL":"http://localhost:11434","ANTHROPIC_DEFAULT_SONNET_MODEL":"qwen3-vl:8b","ANTHROPIC_CUSTOM_MODEL_OPTION":"-x"},"modelPicker":{"options":[{"model":"gateway/a"},{"model":"qwen3-vl:8b"},{"model":"two words"}]},"modelOverrides":{"claude-opus-4-8":"mine"}}"#)
+    let own: ClaudeOwn = claude_models(v)
+    assert own.away && own.models == ["opus[1m]", "qwen3-vl:8b", "gateway/a", "mine"]
+    let usual: ClaudeOwn = claude_models(read_json(r#"{"model":"default","env":{"CLAUDE_CODE_USE_BEDROCK":"0"}}"#))
+    assert !usual.away && usual.models.is_empty() && !claude_models(.Null).away
+}
+
+test "an API key is fine only at a server of the user's" {
+    let init: std.json.Value = read_json(INIT.replace("\"apiKeySource\":\"none\"", "\"apiKeySource\":\"ANTHROPIC_API_KEY\""))
+    assert verify(init, false).contains("subscription") && verify(init, true) == ""
+    // The rest is checked all the same.
+    assert verify(read_json(INIT.replace("mcp__bfazai__click", "Bash")), true).contains("unexpected tool")
+}
+
+const MINE: str = """
+model = "qwen"
+model_provider = "box"
+model_context_window = 32000
+
+[model_providers.box]
+name = "My \\"box\\""
+base_url = "http://localhost:11434/v1"
+env_key = "BOX_KEY"
+env_http_headers = { X-A = "A_VAR" }
+request_max_retries = 2
+
+[model_providers.gate]
+base_url = "https://gate"
+requires_openai_auth = true
+experimental_bearer_token = "hush"
+
+[profiles.old]
+model = "gpt-5.5"
+model_provider = "openai"
+
+[profiles.local]
+model = "openai/gpt-oss"
+model_provider = "ollama"
+"""
+
+test "codex's own models are those of other providers, each with its settings" {
+    let layers: Vec<toml.Value> = [toml_of(MINE), toml_of("model = \"big\"\nmodel_provider = \"gate\""), toml_of("not toml =")]
+    let all: Vec<CodexOwn> = codex_named(layers, "/c")
+    assert all.map { o => o.name.clone() } == ["box/qwen", "gate/big", "ollama/openai/gpt-oss"]
+    let box: CodexOwn = all[0].clone()
+    assert box.model == "qwen" && !box.login && box.vars == ["BOX_KEY", "A_VAR"]
+    // What goes into the private settings means the same as what the user wrote.
+    let v: toml.Value = toml.parse(box.config)?
+    assert v.get_str("model_provider") == .Some("box") && v.get_int("model_context_window") == .Some(32000)
+    let empty: toml.Value = toml_of("")
+    let p: toml.Value = (v.get_table("model_providers") ?? empty.clone()).get_table("box") ?? empty
+    assert p.get_str("name") == .Some("My \"box\"") && p.get_int("request_max_retries") == .Some(2) && p.get_table("env_http_headers") is .Some(h) && h.get_str("X-A") == .Some("A_VAR")
+    assert !box.config.contains("gate")
+    assert all[2].model == "openai/gpt-oss" && all[2].config.contains("model_provider = \"ollama\"") && !all[2].config.contains("model_providers")
+    assert all[1].login && all[1].secret == "hush"
+}
+
+test "a provider codex doesn't have is not one" {
+    let layers: Vec<toml.Value> = [toml_of(MINE)]
+    assert codex_one("box/other", layers, "/c") is .Some(o) && o.model == "other"
+    assert codex_one("ollama/qwen", layers, "/c") is .Some(_)
+    for bad in ["openai/gpt-5.5", "nobody/x", "box/", "/x", "gpt-5.5"] { assert codex_one(bad, layers, "/c") is .None }
+    assert codex_named([], "/c").is_empty() && CODEX_CONFIG.starts_with(CODEX_OPENAI)
+}
+
+test "codex at the user's own provider starts without OpenAI" {
+    let a: Agent = codex("qwen")
+    a.rpc.provider = "box"
+    a.rpc.login = false
+    let thread: str = THREAD.replace("\"id\":4", "\"id\":2").replace("m-new", "qwen").replace("\"openai\"", "\"box\"")
+    assert feed(mut a, [hello()[0].clone(), thread.clone(), TOOLS.replace("\"id\":5", "\"id\":3")]) == "verified " && a.model == "qwen"
+    for (from, to) in [("\"box\"", "\"openai\""), ("\"qwen\"", "\"gpt\"")] {
+        let b: Agent = codex("qwen")
+        b.rpc.provider = "box"
+        b.rpc.login = false
+        assert feed(mut b, [hello()[0].clone(), thread.replace(from, to)]).starts_with("end: Codex ")
+    }
+}
+
+test "settings with comments are read" {
+    let v: std.json.Value = read_json(plain_json("{ // one\n \"a\": \"http://x/*y*/\", /* two, */ \"b\": [1, 2, ], \"c\": \"q\\\"//\",\n}"))
+    assert text_of(v, "a") == "http://x/*y*/" && sub(v, "b").len() == 2 && text_of(v, "c") == "q\"//"
+    assert read_json(plain_json("{\"a\": /* no end")) == .Null
+}
+
+const PROVIDERS: str = r#"{"provider":{"box":{"npm":"n","models":{"seer":{}}},"google":{"models":{"mine":{},"blind":{}}}},"providers":{"zen":{"settings":{"apiKey":"k"}}},"env":{"BOX_KEY":"v"}}"#
+const CATALOG: str = r#"{"google":{"models":{"eye":{"modalities":{"input":["text","image"]}},"blind":{"modalities":{"input":["text"]}},"dull":{"modalities":{"input":["text"]}}}},"lmstudio":{"models":{}}}"#
+
+test "opencode's own models are listed after those that see" {
+    let listed: str = "google/blind\ngoogle/dull\ngoogle/eye\ngoogle/mine\ngoogle/new\nbox/seer\nlmstudio/qwen/vl\nollama/qwen3-vl:8b\nother/thing\n"
+    let own: std.json.Value = read_json(PROVIDERS)
+    let all: Vec<str> = merged(seeing(listed, read_json(CATALOG)), owned(listed, read_json(CATALOG), own))
+    assert all == ["google/eye", "google/blind", "google/mine", "google/new", "box/seer", "lmstudio/qwen/vl", "ollama/qwen3-vl:8b", "other/thing"]
+    // Without a catalog, what the settings name and what runs here.
+    assert owned(listed, .Null, own) == ["google/blind", "google/dull", "google/eye", "google/mine", "google/new", "box/seer", "lmstudio/qwen/vl", "ollama/qwen3-vl:8b"]
+}
+
+test "only the chosen provider goes along with a session" {
+    let own: std.json.Value = read_json(PROVIDERS)
+    let v: std.json.Value = std.json.Value.parse(opencode_config("/d", "/b", "/s", "cap", "box/seer", "box", "p", own))?
+    let box: std.json.Value = sub(sub(v, "provider"), "box")
+    assert text_of(box, "npm") == "n" && sub(sub(v, "provider"), "google") == .Null && sub(v, "providers") == .Null
+    assert text_of(v, "model") == "box/seer" && sub(v, "env") == .Null
+    let plain: std.json.Value = std.json.Value.parse(opencode_config("/d", "/b", "/s", "cap", "x/y", "x", "p", .Null))?
+    assert sub(plain, "provider") == .Null
+}
+
+test "a stored login is told from none" {
+    let list: std.json.Value = read_json(r#"[{"id":"a","connections":[{"type":"env"}]},{"id":"b","connections":[{"type":"credential","method":"key"}]}]"#)
+    assert has_login(list, "b") && !has_login(list, "a") && !has_login(list, "c")
+}
+
+test "keys that stand elsewhere are filled in" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let dir: std.r#test.TempDir = std.r#test.TempDir.with_prefix("bfazai-own")?
+        let root: str = dir.path().clone()
+        defer std.r#test.TempDir.close_quiet(move dir)
+        std.sys.Fs.make_dir_all("$root/config/opencode")?
+        std.sys.write_text("$root/config/opencode/opencode.json", r#"{"provider":{"box":{"options":{"baseURL":"http://a","apiKey":"{file:key.txt}"},"models":{"m":{}}}}}"#)?
+        std.sys.write_text("$root/config/opencode/opencode.jsonc", "{\"provider\":{\"box\":{\"options\":{\"baseURL\":\"http://b/$${OWN_HOST}\"}}}, // mine\n\"providers\":{\"new\":{\"env\":[\"OWN_KEY\",\"OWN_GONE\"],\"name\":\"{env:OWN_NAME} {x}\"}},}")?
+        std.sys.write_text("$root/config/opencode/key.txt", "se\"cret\n")?
+        let patch: std.sys.EnvPatch = std.sys.EnvPatch.new().set("HOME", root)?.set("XDG_CONFIG_HOME", "$root/config")?.set("OWN_HOST", "h")?.set("OWN_KEY", "k")?.set("OWN_NAME", "N")?
+        provide { std.sys.Env.Overlay(move patch) } {
+            let v: std.json.Value = std.json.Value.parse(opencode_own())?
+            let box: std.json.Value = sub(sub(v, "provider"), "box")
+            assert text_of(sub(box, "options"), "apiKey") == "se\"cret" && text_of(sub(box, "options"), "baseURL") == "http://b/$${OWN_HOST}" && sub(sub(box, "models"), "m").is_object()
+            assert text_of(sub(sub(v, "providers"), "new"), "name") == "N {x}"
+            assert text_of(sub(v, "env"), "OWN_HOST") == "h" && text_of(sub(v, "env"), "OWN_KEY") == "k" && sub(v, "env").len() == 2
+        }
+    }
+    // A variable of the user's never moves the private folders.
+    let env: Vec<str> = ["HOME=/private"]
+    add_var(mut env, "HOME", "/home/me")
+    add_var(mut env, "KEY", "k")
+    assert env == ["HOME=/private", "KEY=k"]
+}

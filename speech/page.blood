@@ -38,14 +38,14 @@ pub struct Panel {
 }
 
 /// The settings of the group, by the number `Do` knows them by.
-const SPEAK_STEPS: u64 = 12
-const SPEAK_REPLIES: u64 = 13
-const ENGINE: u64 = 14
-const VOICE_EN: u64 = 15
-const VOICE_PT: u64 = 16
-const SPEED: u64 = 17
-const VOLUME: u64 = 18
-const SPEAK_PLUGINS: u64 = 19
+const SPEAK_STEPS: u64 = 13
+const SPEAK_REPLIES: u64 = 14
+const ENGINE: u64 = 15
+const VOICE_EN: u64 = 16
+const VOICE_PT: u64 = 17
+const SPEED: u64 = 18
+const VOLUME: u64 = 19
+const SPEAK_PLUGINS: u64 = 20
 const ENGINES: [str; 2] = ["local", "system"]
 const LANGS: [str; 2] = ["en", "pt"]
 const SPEEDS: [u64; 4] = [75, 100, 125, 150]

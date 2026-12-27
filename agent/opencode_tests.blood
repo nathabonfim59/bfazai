@@ -88,7 +88,7 @@ test "a login is copied without what renews it" {
 }
 
 test "opencode's settings say no to everything else" {
-    let v: std.json.Value = std.json.Value.parse(opencode_config("/d", "/b", "/s", "cap", "p/m", "x", "be \"good\"")) ?? .Null
+    let v: std.json.Value = std.json.Value.parse(opencode_config("/d", "/b", "/s", "cap", "p/m", "x", "be \"good\"", .Null)) ?? .Null
     let rules: std.json.Value = sub(v, "policies")
     let shown: str = ""
     for i in 0..rules.len() {

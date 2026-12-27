@@ -301,7 +301,7 @@ fn sheet(path: str) needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoErr
 test "all that an edited settings.json can weaken fits above the buttons" {
     let v: View = view()
     let t: bfazai.paint.Type = bfazai.paint.letters(.None)
-    let weak: bfazai.config.Settings = bfazai.config.Settings { approvals: .Yolo, need_takeover: false, allow_html: true, agent: "opencode", model: "provider/a-model-with-a-long-name" }
+    let weak: bfazai.config.Settings = bfazai.config.Settings { approvals: .Yolo, need_takeover: false, allow_html: true, agent: "opencode", model: "provider/a-model-with-a-long-name", custom_models: true }
     let a: bfazai.Approval = ask()
     a.detail = "settings.json was changed, and not by bfazai. ${bfazai.brain.bullets(bfazai.config.judge(weak, bfazai.config.Settings {}).weaker)}"
     a.risk = "If that wasn't you, don't allow it"

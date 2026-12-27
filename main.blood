@@ -14,7 +14,7 @@ usage: bfazai [command]
   ctl new           start a new conversation
   ctl show hud      show the capsule again
   ctl show window|conversations|settings|plugins|setup  open the window
-  models [claude|codex|opencode]  list the models an agent offers
+  models [claude|codex|opencode] [custom]  list the models an agent offers, with custom those in its own settings too
   window [conversations|settings|plugins|setup]  open the window
   ctl yolo on|off|toggle  toggle approvals between yolo (ask for nothing) and the default
   ctl status        print the current state as JSON
@@ -79,7 +79,8 @@ fn command(args: Vec<str>) needs { bfazai.sys.Sys, std.sys.ProcSys, std.sys.Host
         "models" => {
             let k: str = if rest.is_empty() { "claude" } else { rest[0].clone() }
             if !["claude", "codex", "opencode"].any({ a => a == k }) { fail Fail { msg: "models: the agents are claude, codex and opencode" } }
-            for m in bfazai.agent.models(bfazai.agent.kind(k))? { std.sys.Stdio.write_out("$m\n")? }
+            if rest.len() > 1 && rest[1] != "custom" { fail Fail { msg: "models: after the agent only custom can follow, for the models in its own settings too" } }
+            for m in bfazai.agent.models(bfazai.agent.kind(k), rest.len() > 1)? { std.sys.Stdio.write_out("$m\n")? }
         },
         "opencode-agent" => bfazai.agent.become_opencode(rest)?,
         "a11y-helper" => if std.os.macos() { bfazai.a11y.serve_mac()? } else { bfazai.a11y.serve()? },

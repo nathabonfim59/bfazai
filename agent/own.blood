@@ -1,0 +1,346 @@
+/// The models the user set up in an agent's own settings: a server on this computer, a gateway, another
+/// provider. They count only with `Settings.custom_models`, and each agent still runs in its private
+/// place: only the chosen model's provider is copied there, with the keys that provider names.
+namespace bfazai.agent
+
+const OWN_MOST: u64 = 1_048_576
+/// Providers these agents know without any settings.
+const CODEX_LOCAL: [str; 2] = ["ollama", "lmstudio"]
+/// In the catalog, but what it has is whatever runs on the user's machine.
+const OPENCODE_LOCAL: [str; 3] = ["lmstudio", "ollama", "vllm"]
+
+fn own_file(path: str) -> str needs { std.sys.Host } {
+    let raw: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "" }
+    if raw.len() > OWN_MOST { return "" }
+    std.text.from_utf8(raw) catch { std.Malformed { .. } => "" }
+}
+
+fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "" }
+
+/// A name that can be a setting, once.
+fn add_name(mut all: Vec<str>, name: str) {
+    if name == "" || name.starts_with("-") || all.contains(name) { return }
+    for i in 0..name.len() { if name.byte(i) <= ' ' || name.byte(i) == 0x7f { return } }
+    all.push(name.clone())
+}
+
+/// Gives a variable that isn't there yet: the private folders stay where they are.
+fn add_var(mut env: Vec<str>, name: str, value: str) { if !env.any({ e => e.starts_with("$name=") }) { env.push("$name=$value") } }
+
+// ---- Claude Code ----
+
+/// What Claude Code's settings say about models.
+struct ClaudeOwn {
+    models: Vec<str> = []
+    /// They send its requests to another server than Anthropic's, so there is no subscription to insist on.
+    away: bool = false
+}
+
+fn claude_own() -> ClaudeOwn needs { std.sys.Host } {
+    let dir: str = std.sys.Env.var("CLAUDE_CONFIG_DIR") ?? ""
+    if dir == "" { dir = "${home()}/.claude" }
+    claude_models(std.json.Value.parse(own_file("$dir/settings.json")) catch { std.json.Bad { .. } => std.json.Value.Null })
+}
+
+/// Whether Claude Code's own settings name another server.
+pub fn claude_away() -> bool needs { std.sys.Host } { claude_own().away }
+
+fn claude_models(v: std.json.Value) -> ClaudeOwn {
+    let own: ClaudeOwn = ClaudeOwn {}
+    let env: std.json.Value = sub(v, "env")
+    for k in ["ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"] {
+        let set: str = text_of(env, k)
+        if set != "" && set != "0" && set != "false" { own.away = true }
+    }
+    let all: Vec<str> = [text_of(v, "model")]
+    for k in ["ANTHROPIC_MODEL", "ANTHROPIC_CUSTOM_MODEL_OPTION", "ANTHROPIC_DEFAULT_MODEL", "ANTHROPIC_DEFAULT_OPUS_MODEL", "ANTHROPIC_DEFAULT_SONNET_MODEL", "ANTHROPIC_DEFAULT_HAIKU_MODEL", "ANTHROPIC_DEFAULT_FABLE_MODEL"] { all.push(text_of(env, k)) }
+    let rows: std.json.Value = sub(sub(v, "modelPicker"), "options")
+    for i in 0..rows.len() { if rows.at_view(i) is .Some(r) { all.push(text_of(r, "model")) } }
+    if sub(v, "modelOverrides") is .Object { values, .. } { for i in 0..values.len() { all.push(values[i].as_str() ?? "") } }
+    for m in all { if !["default", "best", "opusplan"].any({ x => x == m }) { add_name(mut own.models, m) } }
+    own
+}
+
+// ---- Codex ----
+
+/// A model of another provider than OpenAI, as Codex's settings have it.
+struct CodexOwn {
+    /// "provider/model", what the settings of bfazai say.
+    name: str
+    provider: str
+    model: str
+    /// The lines of config.toml it needs, before any table.
+    config: str = ""
+    /// The variables its provider takes keys from.
+    vars: Vec<str> = []
+    /// A key that stands in the settings themselves.
+    secret: str = ""
+    /// It wants the ChatGPT login too.
+    login: bool = false
+}
+
+fn codex_home() -> str needs { std.sys.Env } { std.path.parent(codex_login()) ?? "" }
+
+/// Codex's settings, and the profiles laid over them.
+fn codex_layers() -> Vec<toml.Value> needs { std.sys.Host } {
+    let dir: str = codex_home()
+    let all: Vec<toml.Value> = [toml_of(own_file("$dir/config.toml"))]
+    let names: Vec<str> = []
+    for f in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } { if f.name.ends_with(".config.toml") { names.push(f.name.clone()) } }
+    names.sort()
+    for n in names { all.push(toml_of(own_file("$dir/$n"))) }
+    all
+}
+
+fn toml_of(text: str) -> toml.Value { toml.parse(text) catch { toml.Error { .. } => toml.Value.Table { entries: [] } } }
+
+/// The models the layers name, each once.
+fn codex_named(layers: Vec<toml.Value>, dir: str) -> Vec<CodexOwn> {
+    let all: Vec<CodexOwn> = []
+    if layers.is_empty() { return all }
+    let tops: Vec<toml.Value> = layers.clone()
+    // Older versions have the profiles as tables of the same file.
+    if layers[0].get_table("profiles") is .Some(t) && t is .Table { entries } { for e in entries { tops.push(e.value.clone()) } }
+    for t in tops {
+        let model: str = t.get_str("model") ?? layers[0].get_str("model") ?? ""
+        let provider: str = t.get_str("model_provider") ?? layers[0].get_str("model_provider") ?? "openai"
+        let names: Vec<str> = []
+        add_name(mut names, "$provider/$model")
+        if model == "" || provider == "openai" || names.is_empty() || all.any({ x => x.name == names[0] }) { continue }
+        if codex_one(names[0], layers, dir) is .Some(o) {
+            let window: i64 = t.get_int("model_context_window") ?? layers[0].get_int("model_context_window") ?? 0
+            if window > 0 { o.config.push("model_context_window = $window\n") }
+            all.push(o.clone())
+        }
+    }
+    all
+}
+
+/// What Codex needs to run "provider/model", or nothing when it has no such provider.
+fn codex_one(name: str, layers: Vec<toml.Value>, dir: str) -> Option<CodexOwn> {
+    let at: u64 = name.find("/") catch { std.NotFound => return .None }
+    let provider: str = name[0..at].clone()
+    let model: str = name[at + 1..name.len()].clone()
+    if provider == "" || model == "" || provider == "openai" { return .None }
+    let table: Option<toml.Value> = .None
+    for l in layers { if l.get_table("model_providers") is .Some(p) && p.get_table(provider) is .Some(t) { table = .Some(t.clone()) } }
+    let o: CodexOwn = CodexOwn { name: name.clone(), provider: provider.clone(), model: model.clone(), config: "model_provider = ${toml(provider)}\n" }
+    let .Some(t) = table else { return if CODEX_LOCAL.any({ x => x == provider }) { .Some(o) } else { .None } }
+    o.config.push("model_providers = { ${toml(provider)} = ${inline(t)} }\n")
+    if t.get_str("env_key") is .Some(k) { o.vars.push(k.clone()) }
+    if t.get_table("env_http_headers") is .Some(h) && h is .Table { entries } { for e in entries { if e.value is .Str { v } { o.vars.push(v.clone()) } } }
+    o.secret = t.get_str("experimental_bearer_token") ?? ""
+    o.login = t.get_bool("requires_openai_auth") ?? false
+    for l in layers { if l.get_str("model_catalog_json") is .Some(c) && l.get_str("model_provider") == .Some(provider.clone()) {
+        o.config.push("model_catalog_json = ${toml(if bfazai.sys.rooted(c) { c.clone() } else { "$dir/$c" })}\n")
+        break
+    } }
+    .Some(o)
+}
+
+/// A TOML value on one line.
+fn inline(v: toml.Value) -> str {
+    match v {
+        .Str { v: s } => toml(s),
+        .Int { v: n } => "$n",
+        .Float { v: x } => {
+            let s: str = "$x"
+            if s.contains(".") || s.contains("e") || s.contains("n") { s } else { "$s.0" }
+        },
+        .Bool { v: b } => "$b",
+        .DateTime { raw, .. } => raw.clone(),
+        .Array { items } => "[${std.text.join(items.map { x => inline(x) }, ", ")}]",
+        .Table { entries } => "{ ${std.text.join(entries.map { e => "${toml(e.key)} = ${inline(e.value)}" }, ", ")} }",
+    }
+}
+
+fn codex_own() -> Vec<CodexOwn> needs { std.sys.Host } { codex_named(codex_layers(), codex_home()) }
+
+/// The provider of a name the user chose or typed.
+fn codex_chosen(name: str) -> Option<CodexOwn> needs { std.sys.Host } {
+    if codex_own().find({ x => x.name == name }) is .Some(o) { return .Some(o.clone()) }
+    codex_one(name, codex_layers(), codex_home())
+}
+
+// ---- OpenCode ----
+
+/// JSON as OpenCode's settings may be written: with comments, and commas after the last member.
+fn plain_json(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    let quoted: bool = false
+    // Where a comma stands that only the next character can justify, 0 for none.
+    let comma: u64 = 0
+    while i < text.len() {
+        let c: u8 = text.byte(i)
+        let next: u8 = if i + 1 < text.len() { text.byte(i + 1) } else { 0 }
+        if quoted {
+            out.push(c)
+            if c == '\\' && i + 1 < text.len() {
+                out.push(next)
+                i += 1
+            }
+            if c == '"' { quoted = false }
+            i += 1
+            continue
+        }
+        if c == '/' && next == '/' {
+            while i < text.len() && text.byte(i) != '\n' { i += 1 }
+            continue
+        }
+        if c == '/' && next == '*' {
+            i += 2
+            while i < text.len() && !(text.byte(i) == '*' && i + 1 < text.len() && text.byte(i + 1) == '/') { i += 1 }
+            i += 2
+            continue
+        }
+        if c > ' ' {
+            if comma != 0 && (c == '}' || c == ']') { out[comma - 1] = ' ' }
+            comma = 0
+        }
+        out.push(c)
+        if c == ',' { comma = out.len() }
+        if c == '"' { quoted = true }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// The files OpenCode takes the user's settings from, the later ones going first.
+fn opencode_files() -> Vec<str> needs { std.sys.Env } {
+    let base: str = if bfazai.sys.made_up("XDG_CONFIG_HOME") { "" } else { std.sys.Env.var("XDG_CONFIG_HOME") ?? "" }
+    if !bfazai.sys.rooted(base) { base = "${home()}/.config" }
+    let all: Vec<str> = []
+    for n in ["config.json", "opencode.json", "opencode.jsonc"] { all.push("$base/opencode/$n") }
+    if std.sys.Env.var("OPENCODE_CONFIG") is .Some(f) && f != "" { all.push(f) }
+    if std.sys.Env.var("OPENCODE_CONFIG_DIR") is .Some(d) && d != "" { for n in ["opencode.json", "opencode.jsonc"] { all.push("$d/$n") } }
+    all
+}
+
+/// The providers of those files, as JSON: "provider" as OpenCode 1 wrote them, "providers" as 2 does, and
+/// under "env" the variables they take keys from. Keys that stand in other files are read here, because
+/// OpenCode will run where it can't find them.
+fn opencode_own() -> str needs { std.sys.Host } {
+    let old: str = "{}"
+    let new: str = "{}"
+    let vars: Vec<str> = []
+    for path in opencode_files() {
+        let v: std.json.Value = std.json.Value.parse(plain_json(own_file(path))) catch { std.json.Bad { .. } => continue }
+        let dir: str = std.path.parent(path) ?? ""
+        old = laid_over(old, filled(sub(v, "provider"), dir, mut vars))
+        new = laid_over(new, filled(sub(v, "providers"), dir, mut vars))
+    }
+    let env: Vec<str> = []
+    for name in vars { if std.sys.Env.var(name) is .Some(x) { env.push("${std.json.encode(name)}:${std.json.encode(x)}") } }
+    "{\"provider\":$old,\"providers\":$new,\"env\":{${std.text.join(env, ",")}}}"
+}
+
+fn read_json(text: str) -> std.json.Value { std.json.Value.parse(text) catch { std.json.Bad { .. } => std.json.Value.Null } }
+
+/// Two JSON objects as one: what the second says goes first.
+fn laid_over(under: str, over: str) -> str { laid(read_json(under), read_json(over)) }
+
+fn laid(a: std.json.Value, b: std.json.Value) -> str {
+    if b == .Null { return a.encode() }
+    if !a.is_object() || !b.is_object() { return b.encode() }
+    let parts: Vec<str> = []
+    if a is .Object { keys, values } { for i in 0..keys.len() { parts.push("${std.json.encode(keys[i])}:${if b.get_view(keys[i]) is .Some(x) { laid(values[i], x) } else { values[i].encode() }}") } }
+    if b is .Object { keys, values } { for i in 0..keys.len() { if a.get_view(keys[i]) is .None { parts.push("${std.json.encode(keys[i])}:${values[i].encode()}") } } }
+    "{${std.text.join(parts, ",")}}"
+}
+
+/// The value as JSON, with "{env:NAME}" and "{file:PATH}" filled in. `vars` gets the names OpenCode looks
+/// up itself: "$${NAME}" in a text, and a provider's list "env".
+fn filled(v: std.json.Value, dir: str, mut vars: Vec<str>) -> str needs { std.sys.Host } {
+    match v {
+        .Str { value } => {
+            for part in value.split("$${").slice(1, value.split("$${").len()) { if part.contains("}") { add_name(mut vars, part.split("}")[0]) } }
+            std.json.encode(fill(value, dir))
+        },
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() { parts.push(filled(items[i], dir, mut vars)) }
+            "[${std.text.join(parts, ",")}]"
+        },
+        .Object { keys, values } => {
+            let parts: Vec<str> = []
+            for i in 0..keys.len() {
+                if keys[i] == "env" && values[i].is_array() { for k in 0..values[i].len() { if values[i].at_view(k) is .Some(n) { add_name(mut vars, n.as_str() ?? "") } } }
+                parts.push("${std.json.encode(keys[i])}:${filled(values[i], dir, mut vars)}")
+            }
+            "{${std.text.join(parts, ",")}}"
+        },
+        _ => v.encode(),
+    }
+}
+
+fn fill(text: str, dir: str) -> str needs { std.sys.Host } {
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let from: u64 = text.find_from("{", at) catch { std.NotFound => break }
+        let to: u64 = text.find_from("}", from) catch { std.NotFound => break }
+        let inside: str = text[from + 1..to].clone()
+        out.push(text[at..from])
+        if inside.starts_with("env:") { out.push(std.sys.Env.var(inside[4..inside.len()].clone()) ?? "") } else if inside.starts_with("file:") {
+            let path: str = inside[5..inside.len()].clone()
+            if path.starts_with("~/") { path = "${home()}${path[1..path.len()]}" }
+            out.push(own_file(if bfazai.sys.rooted(path) { path.clone() } else { "$dir/$path" }).trim())
+        } else {
+            // Not a placeholder; what follows the brace may be one.
+            out.push("{")
+            at = from + 1
+            continue
+        }
+        at = to + 1
+    }
+    out.push(text[at..text.len()])
+    out
+}
+
+/// The listed models that are the user's own: of a provider the catalog doesn't have, of one that serves
+/// what runs on this computer, or added to a known one in the settings.
+fn owned(listed: str, data: std.json.Value, own: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in listed.lines() {
+        let id: str = line.trim()
+        let at: u64 = id.find("/") catch { std.NotFound => continue }
+        let provider: str = id[0..at].clone()
+        let model: str = id[at + 1..id.len()].clone()
+        let named: bool = false
+        let there: bool = false
+        for k in ["provider", "providers"] {
+            let p: std.json.Value = sub(sub(own, k), provider)
+            if p != .Null { there = true }
+            if sub(sub(p, "models"), model) != .Null { named = true }
+        }
+        let known: std.json.Value = sub(data, provider)
+        let local: bool = OPENCODE_LOCAL.any({ x => x == provider })
+        // Without a catalog only the settings and the known names tell.
+        let strange: bool = if data == .Null { there } else { known == .Null }
+        if named || local || strange || (there && sub(sub(known, "models"), model) == .Null) { add_name(mut out, id) }
+    }
+    out
+}
+
+/// The settings of one provider alone, as members of a settings file with a comma before each.
+fn only(own: std.json.Value, provider: str) -> str {
+    let out: str = ""
+    for k in ["provider", "providers"] {
+        let p: std.json.Value = sub(sub(own, k), provider)
+        if p != .Null { out.push(",\"$k\":{${std.json.encode(provider)}:${p.encode()}}") }
+    }
+    out
+}
+
+fn every(own: std.json.Value) -> str {
+    let out: str = ""
+    for k in ["provider", "providers"] { if sub(own, k).is_object() { out.push(",\"$k\":${sub(own, k).encode()}") } }
+    out
+}
+
+fn merged(all: Vec<str>, more: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = all.clone()
+    for m in more { if !out.contains(m) { out.push(m.clone()) } }
+    out
+}

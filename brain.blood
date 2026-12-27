@@ -101,6 +101,7 @@ struct Session {
     name: str
     capability: str
     model: str
+    custom: bool = false
     effort: str
     /// In words, as it was told.
     language: str = ""
@@ -713,7 +714,7 @@ fn who(b: Brain) -> str { bfazai.agent.kind(b.settings.agent).name() }
 
 /// Whether the agent's process is gone, or was started with something that is different now.
 fn outdated(b: Brain, s: view Session) -> bool {
-    s.agent.dead != "" || s.name != b.settings.agent || s.model != b.settings.model || s.effort != b.settings.effort || s.language != bfazai.agent.language_name(b.settings.language) || s.revision != b.plugins.revision && b.with_plugins
+    s.agent.dead != "" || s.name != b.settings.agent || s.model != b.settings.model || s.custom != b.settings.custom_models || s.effort != b.settings.effort || s.language != bfazai.agent.language_name(b.settings.language) || s.revision != b.plugins.revision && b.with_plugins
 }
 
 /// Hands the agent the waiting request once it is free, starting a process when there is none that fits.
@@ -731,6 +732,7 @@ fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
             socket: b.socket.clone(),
             capability: capability.clone(),
             model: b.settings.model.clone(),
+            custom: b.settings.custom_models,
             effort: b.settings.effort.clone(),
             past: past(b),
             browser: b.tools.browser.connection() != "",
@@ -747,7 +749,7 @@ fn prompt(mut b: Brain) needs { bfazai.sys.Sys, std.sys.Host } {
             }
         }
         match a {
-            .Some(agent) => b.session.push(Session { agent, name: b.settings.agent.clone(), capability, model: b.settings.model.clone(), effort: b.settings.effort.clone(), language: bfazai.agent.language_name(b.settings.language), ids: Map.new(), revision: b.plugins.revision }),
+            .Some(agent) => b.session.push(Session { agent, name: b.settings.agent.clone(), capability, model: b.settings.model.clone(), custom: b.settings.custom_models, effort: b.settings.effort.clone(), language: bfazai.agent.language_name(b.settings.language), ids: Map.new(), revision: b.plugins.revision }),
             .None => {
                 fail_turn(mut b, "Couldn't start ${who(b)}: $why")
                 return

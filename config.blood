@@ -22,6 +22,8 @@ pub fn Approvals.name(a: Approvals) -> str {
 pub struct Settings {
     pub agent: str = ""
     pub model: str = ""
+    /// Whether the models count that the user set up in the agent's own settings, such as local ones.
+    pub custom_models: bool = false
     pub effort: str = ""
     pub approvals: Approvals = .Consequential
     pub need_takeover: bool = true
@@ -94,6 +96,7 @@ pub fn parse(raw: str) -> Settings fails { bfazai.Fail } {
     let s: Settings = Settings {}
     s.agent = text(v, "agent", s.agent)?
     s.model = text(v, "model", s.model)?
+    s.custom_models = flag(v, "custom_models", s.custom_models)?
     s.effort = text(v, "effort", s.effort)?
     s.language = text(v, "language", s.language)?
     s.hud_edge = text(v, "hud_edge", s.hud_edge)?
@@ -174,6 +177,7 @@ pub fn show(s: Settings) -> str {
     let o: bfazai.Obj = bfazai.obj()
     o.text("agent", s.agent)
     o.text("model", s.model)
+    o.flag("custom_models", s.custom_models)
     o.text("effort", s.effort)
     o.text("approvals", s.approvals.name())
     o.flag("need_takeover", s.need_takeover)

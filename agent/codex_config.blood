@@ -2,6 +2,9 @@
 /// Codex runs with --strict-config, so a name it no longer knows stops it with an error.
 namespace bfazai.agent
 
+/// Its first two lines, which make way for a provider of the user's own.
+const CODEX_OPENAI: str = "model_provider = \"openai\"\nforced_login_method = \"chatgpt\"\n"
+const CODEX_LOGIN: str = "forced_login_method = \"chatgpt\"\n"
 const CODEX_CONFIG: str = """
 model_provider = "openai"
 forced_login_method = "chatgpt"

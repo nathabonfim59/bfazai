@@ -25,6 +25,10 @@ struct Rpc {
     /// Names of the models that can see, the default first.
     seeing: Vec<str> = []
     fallback: str = ""
+    /// One of the user's own providers, or OpenAI with the models it lists.
+    provider: str = "openai"
+    /// It runs on the ChatGPT login.
+    login: bool = true
     /// How hard each model can think.
     efforts: Map<str, Vec<str>>
     /// OpenCode's tool calls of this turn: the name of each id.
@@ -96,7 +100,13 @@ pub fn codex_login() -> str needs { std.sys.Env } {
 fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
     let argv: Vec<str> = located("codex", "install Codex and log in")?
     let login: str = codex_login()
-    if !(std.sys.Fs.exists(login) ?? false) { fail bfazai.Fail { msg: "Codex isn't logged in; run codex login" } }
+    let logged: bool = std.sys.Fs.exists(login) ?? false
+    let model: str = c.model.clone()
+    if c.custom && !c.list && model == "" && !logged { for o in codex_own().slice(0, 1) { model = o.name.clone() } }
+    let own: Option<CodexOwn> = if c.custom && !c.list { codex_chosen(model) } else { .None }
+    if c.custom && !c.list && own is .None && model.contains("/") { fail bfazai.Fail { msg: "Codex's settings have no provider for $model" } }
+    let needs_login: bool = if own is .Some(o) { o.login } else { true }
+    if needs_login && !logged { fail bfazai.Fail { msg: "Codex isn't logged in; run codex login" } }
     let dir: str = private_home()?
     try {
         let mcp: str = "\n[mcp_servers.bfazai]\nargs = [\"mcp\"]\ncommand = ${toml(c.exe)}\nenabled = true\ndefault_tools_approval_mode = \"approve\"\nenv = { BFAZAI_SOCKET = ${toml(c.socket)}, BFAZAI_MCP_SESSION = ${toml(c.capability)} }\nomit_tools_from = [\"code_mode\", \"deferred\"]\nrequired = true\nstartup_readiness = \"connection\"\ntool_timeout_sec = 600.0\n"
@@ -105,25 +115,41 @@ fn start_codex(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fails 
             write_private("$dir/$NO_LOGS", "")?
             first = "log_dir = ${toml("$dir/$NO_LOGS")}\n"
         }
-        write_private("$dir/own/config.toml", "$first$CODEX_CONFIG${if c.list { "" } else { mcp }}")?
+        let config: str = CODEX_CONFIG.clone()
+        if own is .Some(o) { config = CODEX_CONFIG.replace(CODEX_OPENAI, if o.login { "${o.config}$CODEX_LOGIN" } else { o.config.clone() }) }
+        write_private("$dir/own/config.toml", "$first$config${if c.list { "" } else { mcp }}")?
         // A link, so that a login Codex renews is renewed for the user too. Links need a right on
         // Windows that few have: there it is a copy, and `keep_login` brings a renewed one back.
         let was: Vec<u8> = []
-        if std.os.windows() {
+        if !needs_login {} else if std.os.windows() {
             was = std.sys.Fs.read(login)?
             write_private("$dir/own/auth.json", std.text.from_utf8_lossy(was))?
         } else { std.sys.Fs.symlink(login, "$dir/own/auth.json")? }
         let env: Vec<str> = plain_env(dir)
         env.push("CODEX_HOME=$dir/own")
+        let secrets: Vec<str> = [c.capability.clone()]
+        if own is .Some(o) {
+            if o.secret != "" { secrets.push(o.secret.clone()) }
+            for k in o.vars { if std.sys.Env.var(k) is .Some(v) && v != "" {
+                add_var(mut env, k, v)
+                secrets.push(v)
+            } }
+        }
         for w in ["app-server", "--strict-config", "--stdio"] { argv.push(w.clone()) }
         let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "$dir/cwd", stdin: true })?
-        let a: Agent = over(child, dir, [c.capability.clone()], c.past.clone())
+        let a: Agent = over(child, dir, secrets, c.past.clone())
         a.kind = .Codex
-        if std.os.windows() {
+        if std.os.windows() && needs_login {
             a.login = login.clone()
             a.login_was = was
         }
         a.begin(c)
+        a.rpc.model = model
+        if own is .Some(o) {
+            a.rpc.model = o.model.clone()
+            a.rpc.provider = o.provider.clone()
+            a.rpc.login = o.login
+        }
         a.request("initialize", "{\"clientInfo\":{\"name\":\"bfazai\",\"title\":\"bfazai\",\"version\":\"${bfazai.VERSION}\"},\"capabilities\":{\"experimentalApi\":true}}")
         a
     } catch {
@@ -225,11 +251,12 @@ fn codex_line(mut a: Agent, line: Vec<u8>, mut out: Vec<Event>) -> str {
                 if why != "" { return why }
             }
             a.io.put("{\"method\":\"initialized\"}")
-            a.request("account/read", "{\"refreshToken\":false}")
+            if a.rpc.login { a.request("account/read", "{\"refreshToken\":false}") } else { codex_open(mut a, a.rpc.model.clone()) }
         },
         "account/read" => {
             if text_of(sub(r, "account"), "type") != "chatgpt" { return "Codex isn't logged in with a ChatGPT subscription; run codex login" }
-            codex_models(mut a, "null")
+            // What another provider has isn't on Codex's list.
+            if a.rpc.provider == "openai" { codex_models(mut a, "null") } else { codex_open(mut a, a.rpc.model.clone()) }
         },
         "model/list" => return codex_choose(mut a, r, mut out),
         "thread/start" => return codex_thread(mut a, r, mut out),
@@ -292,10 +319,16 @@ fn codex_choose(mut a: Agent, r: std.json.Value, mut out: Vec<Event>) -> str {
         if model != "" { out.push(.Notice("Codex can't use $model, so it uses ${a.rpc.fallback}")) }
         model = a.rpc.fallback.clone()
     }
+    codex_open(mut a, model)
+    ""
+}
+
+/// Starts the thread, closed to everything but bfazai's tools.
+fn codex_open(mut a: Agent, model: str) {
     let o: bfazai.Obj = bfazai.obj()
     o.text("model", model)
-    o.text("modelProvider", "openai")
-    o.flag("allowProviderModelFallback", true)
+    o.text("modelProvider", a.rpc.provider)
+    o.flag("allowProviderModelFallback", a.rpc.provider == "openai")
     o.text("cwd", "${a.dir}/cwd")
     o.text("approvalPolicy", "never")
     o.text("approvalsReviewer", "user")
@@ -305,7 +338,6 @@ fn codex_choose(mut a: Agent, r: std.json.Value, mut out: Vec<Event>) -> str {
     o.raw("environments", "[]")
     o.raw("dynamicTools", "[]")
     a.request("thread/start", o.end())
-    ""
 }
 
 /// Checks that the thread is as closed as it was asked to be.
@@ -313,13 +345,14 @@ fn codex_thread(mut a: Agent, r: std.json.Value, mut out: Vec<Event>) -> str {
     let t: std.json.Value = sub(r, "thread")
     let box: std.json.Value = sub(r, "sandbox")
     let cwd: str = "${a.dir}/cwd"
-    if text_of(r, "modelProvider") != "openai" { return "Codex used another provider" }
+    if text_of(r, "modelProvider") != a.rpc.provider { return "Codex used another provider" }
     if text_of(r, "approvalPolicy") != "never" || text_of(box, "type") != "readOnly" || yes(box, "networkAccess") { return "Codex did not start in its read-only sandbox" }
     if text_of(r, "cwd") != cwd || !nothing(r, "instructionSources") || !nothing(r, "runtimeWorkspaceRoots") { return "Codex loaded instructions or folders bfazai did not give it" }
     if !yes(t, "ephemeral") || !nothing(t, "environments") || sub(t, "path") != .Null { return "Codex would keep the conversation on disk" }
     a.rpc.session = text_of(t, "id")
     let model: str = text_of(r, "model")
-    if a.rpc.session == "" || !a.rpc.seeing.contains(model) { return "Codex chose a model that can't see the screen" }
+    if a.rpc.provider != "openai" && model != a.rpc.model { return "Codex chose another model than the one in Settings" }
+    if a.rpc.session == "" || (a.rpc.provider == "openai" && !a.rpc.seeing.contains(model)) { return "Codex chose a model that can't see the screen" }
     if a.model != "" && a.model != model { out.push(.Notice("Codex uses $model")) }
     a.model = model.clone()
     if a.rpc.effort != "" && !(a.rpc.efforts.lookup(model) ?? []).contains(a.rpc.effort) {
@@ -419,10 +452,17 @@ fn codex_done(mut a: Agent, turn: std.json.Value, mut out: Vec<Event>) -> str {
     ""
 }
 
-/// The models an agent offers, for `bfazai models`.
-pub fn models(k: Kind) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
-    if k == .Claude { return ["opus", "sonnet", "haiku", "fable"] }
-    if k == .OpenCode { return opencode_models()? }
+/// The models an agent offers, for `bfazai models`. With `custom` the user's own follow.
+pub fn models(k: Kind, custom: bool = false) -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    if k == .OpenCode { return opencode_models(custom)? }
+    let more: Vec<str> = if !custom { [] } else if k == .Claude { claude_own().models } else { codex_own().map { o => o.name.clone() } }
+    if k == .Claude { return merged(["opus", "sonnet", "haiku", "fable"], more) }
+    // Somebody with a provider of their own may have no ChatGPT login.
+    merged(codex_listed() catch { bfazai.Fail { msg } => if more.is_empty() { fail bfazai.Fail { msg } } else { [] } }, more)
+}
+
+fn codex_listed() -> Vec<str> needs { bfazai.sys.Sys, std.sys.Host } fails { bfazai.Fail } {
+    let k: Kind = .Codex
     let a: Agent = start(Config { kind: k, exe: "", socket: "", capability: "", list: true })?
     let found: Vec<str> = []
     while a.dead == "" && found.is_empty() {

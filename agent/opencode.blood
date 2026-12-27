@@ -31,6 +31,8 @@ fn start_opencode(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fai
         env.push("BFAZAI_PROMPT=${c.prompt()}")
         env.push("BFAZAI_OPENCODE_DB=${opencode_db()}")
         env.push("BFAZAI_CACHE=${cache_dir()}")
+        // Its being there is what lets the user's own models count.
+        if c.custom { write_private("$dir/own/$OWN_PROVIDERS", opencode_own())? }
         let argv: Vec<str> = [c.exe.clone(), "opencode-agent", dir.clone(), c.model.clone()]
         for w in exe { argv.push(w.clone()) }
         let child: bfazai.sys.Child = bfazai.sys.spawn(bfazai.sys.Spawn { argv, env, cwd: "$dir/cwd", stdin: true })?
@@ -45,7 +47,11 @@ fn start_opencode(c: Config) -> Agent needs { bfazai.sys.Sys, std.sys.Host } fai
         bfazai.sys.SysError { code, what } => {
             remove_dir(dir)
             fail bfazai.Fail { msg: bfazai.sys.SysError { code, what }.text() }
-        }
+        },
+        bfazai.Fail { msg } => {
+            remove_dir(dir)
+            fail bfazai.Fail { msg }
+        },
     }
 }
 
