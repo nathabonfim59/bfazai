@@ -6,10 +6,6 @@ title: Instalar
 
 São três passos: um agente logado, o Hex para a voz e o bfazai. No fim, `bfazai doctor` diz o que ainda falta e como resolver.
 
-::: warning É experimental
-O bfazai controla seu mouse e seu teclado e roda comandos. Fique de olho enquanto ele trabalha. O uso diário é no Linux; no Windows e no macOS ele só foi testado em máquinas de teste.
-:::
-
 ## 1. Tenha um agente logado
 
 Basta um. O bfazai usa o login que já existe no seu computador.

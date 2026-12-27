@@ -6,10 +6,6 @@ title: Install
 
 There are three steps: an agent you're logged in to, Hex for the voice, and bfazai. At the end, `bfazai doctor` says what is still missing and how to fix it.
 
-::: warning It's experimental
-bfazai controls your mouse and keyboard and runs commands. Keep an eye on it while it works. It's used daily on Linux; on Windows and macOS it has only been tried on test machines.
-:::
-
 ## 1. Have an agent you're logged in to
 
 One is enough. bfazai uses the login that is already on your computer.
