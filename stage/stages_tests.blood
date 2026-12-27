@@ -2,6 +2,8 @@ namespace bfazai.stage
 
 /// A stand-in for the program: a shell script that is started as a view.
 fn stand_in(dir: str, script: str) -> Stages needs { bfazai.sys.Sys, std.sys.Host } fails { std.sys.IoError } {
+    // As the daemon does: a view may be gone when it is told something.
+    bfazai.sys.ignore_sigpipe()
     let path: str = "$dir/view"
     std.sys.write_text(path, "#!/bin/sh\n$script\n")?
     assert bfazai.doctor.output(["chmod", "700", path.clone()], bfazai.tools.clean_env()) is .Some(_)
@@ -139,6 +141,24 @@ test "where pages can't be shown the reason comes back" {
         let s: Stages = stand_in(dir, "echo '{\"op\":\"cannot\",\"why\":\"no sandbox\"}'")?
         defer s.close()
         s.show(1, std.json.Value.parse("{\"id\":\"p\",\"mode\":\"window\",\"html\":\"<p>\"}")?)?
+        let got: Vec<Happened> = until(mut s, 2)
+        assert got.len() == 2 && got[0] is .Cannot(why) && why == "no sandbox" && got[1] is .Closed { broke: true, .. }
+    }
+}
+
+test "what a page said is heard, also when it was gone before it was told something" {
+    provide { bfazai.sys.Sys, std.sys.Host } {
+        let t: std.r#test.TempDir = std.r#test.TempDir.with_prefix("stages")?
+        let dir: str = t.path()
+        defer std.r#test.TempDir.close_quiet(move t)
+        let s: Stages = stand_in(dir, "echo '{\"op\":\"cannot\",\"why\":\"no sandbox\"}'")?
+        defer s.close()
+        s.show(1, std.json.Value.parse("{\"id\":\"p\",\"mode\":\"window\",\"html\":\"<p>\"}")?)?
+        // Until it ended, so that nobody reads what it is told next.
+        let end: u64 = std.sys.Clock.now() + 5_000 * bfazai.MS
+        while s.all.len() == 1 && s.all[0].child.try_wait() == .Running && std.sys.Clock.now() < end { bfazai.sys.nap(5) }
+        s.post(1, "p", "7")
+        assert s.all[0].dead
         let got: Vec<Happened> = until(mut s, 2)
         assert got.len() == 2 && got[0] is .Cannot(why) && why == "no sandbox" && got[1] is .Closed { broke: true, .. }
     }
