@@ -77,10 +77,14 @@ q { margin-top: auto; padding-top: 16px; color: var(--vp-c-text-1); font-size: .
 a { color: var(--vp-c-brand-1); font-weight: 550; text-decoration: underline; text-underline-offset: 4px; }
 a:focus-visible { outline: 2px solid #ff8a97; outline-offset: 3px; border-radius: 6px; }
 @media (max-width: 860px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* On a phone the picture sits beside the words, to be shorter. */
 @media (max-width: 560px) {
   .grid { grid-template-columns: minmax(0, 1fr); }
-  li { padding: 22px 20px; }
-  svg { margin-bottom: 14px; }
+  li:not(.more) { display: grid; grid-template-columns: 40px minmax(0, 1fr); column-gap: 14px; }
+  li { padding: 18px 16px; }
+  svg { width: 40px; height: 40px; margin: 0; grid-row: 1 / 4; }
+  p { margin-top: 2px; }
+  q { padding-top: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { li, .hot { transition: none; } li:hover .hot { transform: none; } }
 </style>
