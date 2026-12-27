@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import Capsule from './Capsule.vue'
 import Wave from './Wave.vue'
 import { withBase } from 'vitepress'
 import telas from '../../../docs/images/canvas-prs.webp'
@@ -9,30 +10,26 @@ import agentes from '../../../docs/images/hero/agentes.webp'
 import anotacoes from '../../../docs/images/hero/anotacoes.webp'
 import voz from '../../../docs/images/hero/voz.webp'
 import lembretes from '../../../docs/images/hero/lembretes.webp'
-import falaTelas from '../../../docs/images/hero/fala-telas.webp'
-import falaNavegador from '../../../docs/images/hero/fala-navegador.webp'
-import falaAgentes from '../../../docs/images/hero/fala-agentes.webp'
-import falaAnotacoes from '../../../docs/images/hero/fala-anotacoes.webp'
-import falaVoz from '../../../docs/images/hero/fala-voz.webp'
-import falaLembretes from '../../../docs/images/hero/fala-lembretes.webp'
 import resposta from '../../../docs/images/hero/resposta.webp'
 
 defineProps<{ repo: string }>()
 
-// `said` is a strip of the capsule while it hears the request: FRAMES pictures, one below the other.
-const FRAMES = 6
 const slides = [
-  { name: 'Telas sob medida', screen: telas, said: falaTelas, ask: 'Pega as PRs abertas e cria uma tela para eu ver', alt: 'Tela criada pelo agente com 13 pull requests, uma recomendação para cada uma e botões de merge, esperar e fechar' },
-  { name: 'Controle do navegador', screen: navegador, xray: raioX, said: falaNavegador, ask: 'Abre os dez primeiros artigos em abas novas', alt: 'Hacker News no navegador, com os artigos abertos em outras abas. Um corte na diagonal mostra o que o agente recebe da página: a lista de links, cada um com seu número' },
-  { name: 'Seus agentes', screen: agentes, said: falaAgentes, ask: 'Vê como está o agente no ttb e me mostra', alt: 'Painel com o que um agente rodando no ttb já fez, o que falta e um botão para autorizar o commit' },
-  { name: 'Anotações na tela', screen: anotacoes, said: falaAnotacoes, ask: 'Marca onde eu vejo as conversas anteriores', alt: 'Janela do bfazai com um retângulo amarelo desenhado em volta de Conversations' },
-  { name: 'Resposta em voz alta', screen: voz, said: falaVoz, ask: 'Resume esse artigo e me conta em voz alta', answer: resposta, alt: 'Resumo de um artigo em tela cheia, com a resposta que o bfazai lê em voz alta' },
-  { name: 'Lembretes', screen: lembretes, said: falaLembretes, ask: 'Me lembra de ler esse artigo daqui a pouco', alt: 'Lembrete no canto da tela: hora de ler o artigo, com os botões Feito, Mais 10 minutos e Abrir' },
+  { name: 'Telas sob medida', screen: telas, ask: 'Pega as PRs abertas e cria uma tela para eu ver', alt: 'Tela criada pelo agente com 13 pull requests, uma recomendação para cada uma e botões de merge, esperar e fechar' },
+  { name: 'Controle do navegador', screen: navegador, xray: raioX, ask: 'Abre os dez primeiros artigos em abas novas', alt: 'Hacker News no navegador, com os artigos abertos em outras abas. Um corte na diagonal mostra o que o agente recebe da página: a lista de links, cada um com seu número' },
+  { name: 'Seus agentes', screen: agentes, ask: 'Vê como está o agente no ttb e me mostra', alt: 'Painel com o que um agente rodando no ttb já fez, o que falta e um botão para autorizar o commit' },
+  { name: 'Anotações na tela', screen: anotacoes, ask: 'Marca onde eu vejo as conversas anteriores', alt: 'Janela do bfazai com um retângulo amarelo desenhado em volta de Conversations' },
+  { name: 'Resposta em voz alta', screen: voz, ask: 'Resume esse artigo e me conta em voz alta', answer: resposta, alt: 'Resumo de um artigo em tela cheia, com a resposta que o bfazai lê em voz alta' },
+  { name: 'Lembretes', screen: lembretes, ask: 'Me lembra de ler esse artigo daqui a pouco', alt: 'Lembrete no canto da tela: hora de ler o artigo, com os botões Feito, Mais 10 minutos e Abrir' },
 ]
+
+function count(i: number) { return slides[i].ask.split(' ').length }
 
 const shown = ref(0)
 const heard = ref(0)
-const frame = ref(FRAMES - 1)
+/** How many words of the request were said so far. */
+const said = ref(count(0))
+const speaking = ref(false)
 const answering = ref(false)
 const playing = ref(false)
 let timer: ReturnType<typeof setTimeout> | undefined
@@ -51,21 +48,27 @@ function effect() {
 }
 
 function hear(i: number) {
+  const words = slides[i].ask.split(' ')
   heard.value = i
-  frame.value = 0
+  said.value = 0
+  speaking.value = true
   answering.value = false
   const step = () => {
-    if (frame.value === FRAMES - 1) return later(500, effect)
-    frame.value++
-    later(330, step)
+    if (said.value === words.length) {
+      speaking.value = false
+      return later(550, effect)
+    }
+    // Long words take longer to say.
+    later(110 + 26 * words[said.value++].length, step)
   }
-  later(330, step)
+  later(350, step)
 }
 
 function pick(i: number) {
   playing.value = false
   heard.value = i
-  frame.value = FRAMES - 1
+  said.value = count(i)
+  speaking.value = false
   answering.value = false
   effect()
 }
@@ -99,7 +102,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       </p>
     </div>
     <figure class="stage">
-      <Wave class="wave" :loud="frame < FRAMES - 1" />
+      <Wave class="wave" :loud="speaking" />
       <figcaption>
         <Transition name="name" mode="out-in"><span :key="shown">{{ slides[shown].name }}</span></Transition>
         <span class="keys">
@@ -115,10 +118,10 @@ onBeforeUnmount(() => clearTimeout(timer))
         </div>
       </div>
       <div class="hud">
-        <img v-if="answering" :src="slides[heard].answer" width="420" height="94" alt="Cápsula com a resposta que é lida em voz alta">
-        <div v-else class="said" role="img" :aria-label="`Cápsula do bfazai ouvindo: “${slides[heard].ask}”`">
-          <img v-for="(s, i) in slides" v-show="heard === i" :key="s.name" :src="s.said" :style="{ transform: `translateY(${-100 * frame / FRAMES}%)` }" width="420" height="240" alt="">
-        </div>
+        <Transition name="answer">
+          <img v-if="answering" class="answer" :src="slides[heard].answer" width="420" height="94" alt="Cápsula com a resposta que é lida em voz alta">
+        </Transition>
+        <Capsule :ask="slides[heard].ask" :heard="said" :speaking="speaking" />
       </div>
     </figure>
   </header>
@@ -170,14 +173,16 @@ figcaption { position: relative; display: flex; justify-content: space-between; 
 i.cut { background: #ff4d62; }
 img.cut { --in: 4px; }
 .hud { position: absolute; left: 50%; bottom: -20px; transform: translateX(-50%); width: min(480px, 88%); filter: drop-shadow(0 10px 28px #000c); }
-.hud > img { display: block; width: 100%; height: auto; }
-.said { aspect-ratio: 840 / 80; overflow: hidden; }
-.said img { display: block; width: 100%; height: auto; max-width: none; }
+.answer { position: absolute; z-index: 1; left: 0; bottom: 0; width: 100%; height: auto; transform-origin: bottom; }
+.answer-enter-active { transition: opacity .12s, transform .42s cubic-bezier(.3, 1.35, .5, 1); }
+.answer-leave-active { transition: opacity .12s; }
+.answer-enter-from { opacity: 0; transform: scaleY(.43); }
+.answer-leave-to { opacity: 0; }
 .wave { position: absolute; right: -24px; bottom: -84px; width: calc(100% + 60vw); max-width: 1448px; height: 170px; pointer-events: none; }
 @media (max-width: 960px) {
   .hero { grid-template-columns: minmax(0, 1fr); gap: 26px; margin-inline: 0; }
   .stage { margin: 0 auto; width: 100%; }
   .wave { width: calc(100% + 48px); }
 }
-@media (prefers-reduced-motion: reduce) { .screen, .on .xray, .name-enter-active, .name-leave-active { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .screen, .on .xray, .name-enter-active, .name-leave-active, .answer-enter-active, .answer-leave-active { transition: none; } }
 </style>

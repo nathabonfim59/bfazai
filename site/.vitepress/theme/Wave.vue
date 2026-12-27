@@ -36,9 +36,9 @@ onMounted(() => {
   }
   function loop(now: number) {
     raf = requestAnimationFrame(loop)
-    if (now - last < 32) return
+    const dt = Math.min(0.1, (now - last) / 1000)
     last = now
-    level += ((props.loud ? 1 : 0.45) - level) * 0.07
+    level += ((props.loud ? 1 : 0.45) - level) * (1 - Math.exp(-dt * 2.2))
     draw(now / 1000)
   }
   sized = new ResizeObserver(() => {
