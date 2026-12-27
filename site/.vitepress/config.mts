@@ -29,6 +29,7 @@ export default defineConfig({
     nav: [
       { text: 'Instalar', link: '/instalar' },
       { text: 'Usar', link: '/usar' },
+      { text: 'Atalhos', link: '/atalhos' },
       { text: 'Plugins', link: '/plugins' },
     ],
     sidebar: [

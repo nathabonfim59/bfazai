@@ -32,7 +32,7 @@ Fora do Yolo, comandos sempre pedem o seu sim. Com `bfazai ctl yolo off` você v
 ## O que sai do computador
 
 - **A sua voz fica.** O Hex transcreve na própria máquina.
-- **O texto do pedido vai** para o agente que você escolheu.
+- **O texto do pedido vai** para o agente que você escolheu. Com um [LLM local](./instalar#llm-local), o modelo também roda na sua máquina.
 - **A tela vai como imagem parada** quando o agente precisa olhar. O que estiver visível nela vai junto, então feche o que for privado.
 - **Páginas e arquivos que ele lê** para fazer a tarefa também vão para o agente.
 
@@ -42,5 +42,4 @@ Nenhuma captura de tela é gravada em disco. O histórico guarda só o texto e o
 
 - **Não é uma sandbox.** Um comando aprovado roda com as suas permissões.
 - **Páginas e documentos podem tentar enganar o agente** com instruções escondidas. Leia a pergunta antes de permitir.
-- **LLM local ainda não funciona.** Na v0.5.0 o OpenCode só entra com provedores em que você tem login e com modelos que enxergam imagem.
 - **Windows, macOS e ARM foram pouco usados.** Veja [o que foi testado em cada sistema](https://github.com/nathabonfim59/bfazai/blob/main/docs/parity.md).

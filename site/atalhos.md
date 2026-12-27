@@ -4,16 +4,36 @@ title: Atalhos
 
 # Atalhos
 
-São dois, e valem em qualquer programa:
+Você precisa de dois: um para falar e outro para digitar. Eles valem em qualquer programa. Vá para o seu sistema: [Windows](#windows), [macOS](#macos) ou [Linux](#linux).
 
-| Atalho | Linux (sugestão) | Windows | macOS |
-|---|---|---|---|
-| Falar, e enviar | Mod+Alt+Espaço | Ctrl+Alt+Shift+V | Control+Option+Shift+V |
-| Digitar um pedido | Mod+Alt+Enter | Ctrl+Alt+Shift+Espaço | Control+Option+Shift+Espaço |
+| | Falar | Digitar |
+|---|---|---|
+| **Windows** | Ctrl+Alt+Shift+V | Ctrl+Alt+Shift+Espaço |
+| **macOS** | Control+Option+Shift+V | Control+Option+Shift+Espaço |
+| **Linux** | Você cria | Você cria |
 
-## Windows e macOS
+## Windows
 
-Já funcionam. Para trocar, abra **Settings**, clique em **Change…** e aperte as teclas novas. O bfazai avisa se outro programa já usa a combinação. Segure o atalho enquanto fala e solte para enviar, ou aperte uma vez para começar e outra para enviar.
+Os atalhos já funcionam quando o bfazai está aberto. Para trocar:
+
+1. Abra a janela do bfazai pelo ícone perto do relógio e vá em **Settings**.
+2. Desça até **Shortcuts** e clique em **Change…** no atalho que quer trocar.
+
+![Atalhos nas configurações, com os botões Change e Remove](../docs/images/shortcuts.webp)
+
+3. Aperte as teclas novas, todas juntas. **Esc** mantém as antigas.
+
+![O atalho de falar esperando as teclas novas](../docs/images/shortcuts-change.webp)
+
+Vale na hora. Use pelo menos duas entre Ctrl, Alt, Shift e Win, mais uma tecla; ou uma delas com uma tecla de função, como Ctrl+F9. Se outro programa já usa a combinação, o bfazai avisa e espera outra. **Remove** deixa sem atalho.
+
+Você pode apertar uma vez para começar e outra para enviar, ou segurar enquanto fala e soltar.
+
+## macOS
+
+É igual ao [Windows](#windows): **Settings › Shortcuts › Change…** e aperte as teclas novas. As modificadoras são Control, Option, Shift e Command.
+
+Se o atalho não responde, confira se o bfazai está ligado em **Ajustes do Sistema › Privacidade e Segurança**, em **Acessibilidade** e em **Monitoramento de Entrada**. Depois feche e abra o app.
 
 ## Linux
 
@@ -31,6 +51,8 @@ Mod+Alt+Return hotkey-overlay-title="bfazai: type" { spawn "bfazai" "ctl" "type"
 
 3. Salve. O niri recarrega sozinho. Para achar erros, rode `niri validate`.
 
+Para usar outras teclas, troque só o começo da linha: `Mod+Alt+Space` pode virar `Ctrl+Alt+V` ou `Mod+F9`, por exemplo.
+
 ### sway
 
 1. Cole no fim de `~/.config/sway/config`:
@@ -41,6 +63,8 @@ bindsym $mod+Mod1+Return exec bfazai ctl type
 ```
 
 2. Rode `swaymsg reload`.
+
+Para usar outras teclas, troque o trecho depois de `bindsym`, por exemplo `Ctrl+Mod1+v`.
 
 `Mod` costuma ser a tecla Super (a do Windows), e `Mod1` é o Alt.
 

@@ -64,6 +64,7 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
         <div><dt>Claude Code</dt><dd>Com o seu plano do Claude. É o padrão.</dd></div>
         <div><dt>Codex</dt><dd>Com o seu plano do ChatGPT.</dd></div>
         <div><dt>OpenCode</dt><dd>Com os provedores em que você entrou, nos modelos que enxergam imagem.</dd></div>
+        <div><dt>LLM local</dt><dd>Ligue o Ollama, ou outro programa, ao OpenCode e escolha o modelo na lista. <a :href="withBase('/instalar#llm-local')">Como fazer</a></dd></div>
       </dl>
     </section>
 
@@ -101,7 +102,7 @@ h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); line-height: 1.15; letter-spacing: -
 h3 { font-size: 1.15rem; font-weight: 640; }
 p { max-width: 62ch; }
 section { padding: 72px 0 0; }
-section p a { color: var(--vp-c-brand-1); font-weight: 550; text-underline-offset: 4px; text-decoration: underline; }
+section p a, .data a { color: var(--vp-c-brand-1); font-weight: 550; text-underline-offset: 4px; text-decoration: underline; }
 .lead { margin-top: 22px; font-size: 1.2rem; color: var(--vp-c-text-2); max-width: 54ch; }
 .intro { margin: 14px 0 26px; color: var(--vp-c-text-2); font-size: 1.05rem; }
 .hero { padding-top: 72px; }
