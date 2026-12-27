@@ -5,6 +5,7 @@ import PluginGrid from './PluginGrid.vue'
 import listening from '../../../docs/images/capsule-listening.webp'
 import acting from '../../../docs/images/capsule-acting.webp'
 import approval from '../../../docs/images/capsule-approval.webp'
+import askBefore from '../../../docs/images/ask-before.webp'
 import paused from '../../../docs/images/capsule-paused.webp'
 import done from '../../../docs/images/capsule-done.webp'
 import plugins from '../../../docs/images/plugins.webp'
@@ -21,7 +22,12 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
       <ol class="turn">
         <li><div><h3>Você fala</h3><p>Aperte o atalho e peça do seu jeito. O texto aparece enquanto você fala.</p></div><img :src="listening" width="420" height="40" loading="lazy" alt="Cápsula ouvindo o pedido"></li>
         <li><div><h3>Ele faz</h3><p>Cada passo aparece na cápsula, no alto ou embaixo da tela.</p></div><img :src="acting" width="310" height="40" loading="lazy" alt="Cápsula mostrando o passo “Opening Pull requests”"></li>
-        <li><div><h3>Ele pergunta</h3><p>Antes de rodar um comando, mostra exatamente o que vai rodar e espera o seu sim.</p></div><img :src="approval" width="420" height="229" loading="lazy" alt="Cápsula perguntando se pode rodar “gh pr merge 91 --squash”, com os botões Don't allow e Allow"></li>
+        <li><div><h3>Ele pergunta</h3><p>Antes de rodar um comando, mostra exatamente o que vai rodar e espera o seu sim.</p>
+          <div class="ask">
+            <h4>Você escolhe quando ele pergunta</h4>
+            <img :src="askBefore" width="412" height="28" loading="lazy" alt="Opções de Ask before nas configurações: Important steps, Every change, Commands only e Yolo">
+            <p>Nos passos importantes, a cada mudança, só antes de comandos ou, no Yolo, quase nunca.</p>
+          </div></div><img :src="approval" width="420" height="229" loading="lazy" alt="Cápsula perguntando se pode rodar “gh pr merge 91 --squash”, com os botões Don't allow e Allow"></li>
         <li><div><h3>Ele responde</h3><p>A resposta fica na tela e, se você quiser, é lida em voz alta.</p></div><img :src="done" width="420" height="114" loading="lazy" alt="Cápsula com a resposta: São 13 PRs abertas, 12 podem entrar e uma é melhor esperar"></li>
       </ol>
     </section>
@@ -93,6 +99,10 @@ section p a, .data a { color: var(--vp-c-brand-1); font-weight: 550; text-underl
 .turn { list-style: none; margin: 30px 0 0; padding: 0; }
 .turn li { display: grid; grid-template-columns: 1fr 420px; gap: 40px; align-items: center; padding: 26px 0; border-top: 1px solid var(--vp-c-divider); }
 .turn p { color: var(--vp-c-text-2); max-width: 46ch; margin-top: 4px; }
+.ask { margin-top: 22px; }
+.ask h4 { font-size: .94rem; font-weight: 600; }
+.ask img { margin: 10px 0; }
+.ask p { font-size: .94rem; }
 .split { display: grid; grid-template-columns: 1fr 420px; gap: 40px; align-items: center; }
 .split p { margin-top: 14px; color: var(--vp-c-text-2); }
 .data > div { display: grid; grid-template-columns: 220px 1fr; gap: 24px; padding: 16px 0; border-top: 1px solid var(--vp-c-divider); }
