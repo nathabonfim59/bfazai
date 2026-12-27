@@ -1,0 +1,22 @@
+:root, .dark {
+  --vp-font-family-base: 'Inter Variable', system-ui, sans-serif;
+  --vp-c-bg: #0c0d10;
+  --vp-c-bg-alt: #111318;
+  --vp-c-bg-elv: #17191e;
+  --vp-c-bg-soft: #17191e;
+  --vp-c-divider: #262931;
+  --vp-c-gutter: #000;
+  --vp-c-text-1: #f3f4f6;
+  --vp-c-text-2: #a7abb4;
+  --vp-c-brand-1: #ff7484;
+  --vp-c-brand-2: #ff919d;
+  --vp-c-brand-3: #d8122a;
+  --vp-c-brand-soft: #e5142b2e;
+  --vp-code-block-bg: #111318;
+}
+::selection { background: #e5142b80; }
+.vp-doc img { border-radius: 12px; }
+.vp-doc img[src*='/conversations'], .vp-doc img[src*='/settings'], .vp-doc img[src*='/plugins'], .vp-doc img[src*='/setup'], .vp-doc img[src*='/canvas'], .vp-doc img[src*='/voice'] { border: 1px solid #2a2d34; }
+.vp-doc img[src*='/capsule'] { width: 420px; border-radius: 0; }
+@media (min-width: 640px) { .vp-doc table { display: table; width: 100%; } }
+.vp-doc td a { white-space: nowrap; }

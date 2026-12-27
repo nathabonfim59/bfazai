@@ -4,6 +4,8 @@ Plugins run on Linux, Windows and macOS. [parity.md](./parity.md) says what was 
 
 A plugin adds something to bfazai: tools for the agent, phrases that run right away, and screens of its own. Plugins work the same with Claude Code, Codex and OpenCode.
 
+![The Plugins page of the window, with the seven plugins that come with bfazai](./images/plugins.webp)
+
 bfazai comes with seven. You can install others from a zip, or make your own, by hand or by asking for one.
 
 ## The ones that come with bfazai
@@ -77,6 +79,8 @@ The agent knows which file is in front of you, so *“make this one's title bigg
 ### Canvas
 
 Lets the agent make a screen for you: *“Show me these three designs side by side with their pros and cons”*. It arranges images, texts, figures, progress and buttons. Pressing a button sends your choice to the agent.
+
+![A page the agent made: 13 pull requests, what it recommends for each, and buttons to merge, wait or close](./images/canvas-prs.webp)
 
 | say | |
 |---|---|
