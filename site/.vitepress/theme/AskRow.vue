@@ -1,29 +1,25 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import '@fontsource-variable/noto-sans'
-import approval from '../../../docs/images/capsule-approval.webp'
+import { useWords } from './words'
 
 // The names are the app's own, in Settings > Ask before.
-const modes = [
-  { name: 'Important steps', when: 'Antes de rodar comandos e de passos importantes, como enviar, apagar ou comprar.' },
-  { name: 'Every change', when: 'Antes de cada passo que muda alguma coisa no seu computador.' },
-  { name: 'Commands only', when: 'Só antes de rodar comandos. O resto ele faz direto.' },
-  { name: 'Yolo', when: 'Quase nunca. Ele faz tudo direto, até rodar comandos.' },
-]
+const modes = ['Important steps', 'Every change', 'Commands only', 'Yolo']
+const w = useWords()
 const on = ref(0)
 </script>
 
 <template>
   <li>
     <div>
-      <h3>Ele pergunta</h3>
-      <p aria-live="polite">{{ modes[on].when }}</p>
+      <h3>{{ w.turn.asks }}</h3>
+      <p aria-live="polite">{{ w.turn.modes[on] }}</p>
       <fieldset>
-        <legend>Quando ele pergunta</legend>
-        <label v-for="(m, i) in modes" :key="m.name"><input v-model="on" type="radio" name="ask" :value="i"><span>{{ m.name }}</span></label>
+        <legend>{{ w.turn.when }}</legend>
+        <label v-for="(m, i) in modes" :key="m"><input v-model="on" type="radio" name="ask" :value="i"><span>{{ m }}</span></label>
       </fieldset>
     </div>
-    <img :class="{ off: on === 3 }" :src="approval" width="420" height="229" loading="lazy" alt="Cápsula perguntando se pode rodar “gh pr merge 91 --squash”, com os botões Don't allow e Allow">
+    <img :class="{ off: on === 3 }" :src="w.turn.approval" width="420" height="229" loading="lazy" :alt="w.turn.approvalAlt">
   </li>
 </template>
 

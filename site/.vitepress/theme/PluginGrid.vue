@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { withBase } from 'vitepress'
+import { useWords } from './words'
+
+const w = useWords()
 </script>
 
 <template>
@@ -10,8 +13,8 @@ import { withBase } from 'vitepress'
         <g class="hot"><rect class="fill" x="11" y="22" width="12" height="12" rx="2" /><path d="M29 23h8M29 28h8M29 33h5" /></g>
       </svg>
       <h3>Canvas</h3>
-      <p>O agente monta uma tela em HTML para o seu pedido, com gráficos, botões e formulários.</p>
-      <q>Cria uma tela para eu ver</q>
+      <p>{{ w.plugins.canvas }}</p>
+      <q>{{ w.plugins.canvasAsk }}</q>
     </li>
     <li>
       <svg viewBox="0 0 48 48" aria-hidden="true">
@@ -19,42 +22,40 @@ import { withBase } from 'vitepress'
         <g class="hot"><path d="m11 19 5 5-5 5" /><circle class="fill" cx="34" cy="16" r="2.6" /><circle class="fill" cx="34" cy="32" r="2.6" /></g>
       </svg>
       <h3>ttb</h3>
-      <p>Acompanha e dirige seus agentes de código e terminais no <a href="https://github.com/nathabonfim59/ttb">ttb</a>.</p>
-      <q>Quais agentes precisam de mim?</q>
+      <p>{{ w.plugins.ttb }} <a href="https://github.com/nathabonfim59/ttb">ttb</a>.</p>
+      <q>{{ w.plugins.ttbAsk }}</q>
     </li>
     <li>
       <svg viewBox="0 0 48 48" aria-hidden="true">
         <path d="M43 23V13a5 5 0 0 0-5-5H10a5 5 0 0 0-5 5v22a5 5 0 0 0 5 5h12M5 16h38" />
         <path class="hot fill" d="m27 23 5 18 3.6-7.4L43 30z" />
       </svg>
-      <h3>Navegador</h3>
-      <p>Lê e usa as páginas abertas no seu navegador, pela extensão do bfazai.</p>
-      <q>Abre esses artigos em abas novas</q>
+      <h3>{{ w.plugins.browserName }}</h3>
+      <p>{{ w.plugins.browser }}</p>
+      <q>{{ w.plugins.browserAsk }}</q>
     </li>
     <li>
       <svg viewBox="0 0 48 48" aria-hidden="true">
         <path d="M13 8h25a5 5 0 0 1 5 5v19" /><rect x="5" y="15" width="31" height="25" rx="5" />
         <g class="hot"><circle class="fill" cx="14" cy="23" r="2.6" /><path d="m9 36 8-8 5 5 4-4 6 6" /></g>
       </svg>
-      <h3>Galeria</h3>
-      <p>Mostra os arquivos de uma pasta em tela cheia, para revisar por voz.</p>
-      <q>Mostra os arquivos em downloads</q>
+      <h3>{{ w.plugins.galleryName }}</h3>
+      <p>{{ w.plugins.gallery }}</p>
+      <q>{{ w.plugins.galleryAsk }}</q>
     </li>
     <li>
       <svg viewBox="0 0 48 48" aria-hidden="true">
         <path d="M38 22V11a5 5 0 0 0-5-5H13a5 5 0 0 0-5 5v26a5 5 0 0 0 5 5h8M15 15h16M15 22h10" />
         <path class="hot fill" d="m27 42 1.4-6.4L39 25l5 5-10.6 10.6z" />
       </svg>
-      <h3>Notas por app</h3>
-      <p>Lembra como você gosta das coisas em cada app e segue isso da próxima vez.</p>
-      <q>No Slack sempre responde na thread</q>
+      <h3>{{ w.plugins.notesName }}</h3>
+      <p>{{ w.plugins.notes }}</p>
+      <q>{{ w.plugins.notesAsk }}</q>
     </li>
     <li class="more">
-      <h3>E muito mais</h3>
-      <p><strong>Lembretes</strong> na hora marcada ou quando um agente termina.</p>
-      <p><strong>Automações</strong> que repetem pelo nome um fluxo que deu certo.</p>
-      <p><strong>O seu</strong>, escrito à mão ou por voz.</p>
-      <a :href="withBase('/plugins')">Conhecer os plugins</a>
+      <h3>{{ w.plugins.more }}</h3>
+      <p v-for="[name, what] in w.plugins.moreItems" :key="name"><strong>{{ name }}</strong> {{ what }}</p>
+      <a :href="withBase(w.to.plugins)">{{ w.plugins.all }}</a>
     </li>
   </ul>
 </template>

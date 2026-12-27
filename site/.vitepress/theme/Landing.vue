@@ -7,9 +7,10 @@ import Install from './Install.vue'
 import PluginGrid from './PluginGrid.vue'
 import SayRow from './SayRow.vue'
 import StopRow from './StopRow.vue'
-import done from '../../../docs/images/capsule-done.webp'
+import { useWords } from './words'
 
 const repo = 'https://github.com/nathabonfim59/bfazai'
+const w = useWords()
 </script>
 
 <template>
@@ -17,36 +18,36 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
     <Hero :repo="repo" />
 
     <section>
-      <h2>Use o agente que você já tem</h2>
-      <p class="intro">O bfazai entra com o seu login, sem assinatura nova. Dá para trocar a qualquer hora.</p>
+      <h2>{{ w.agents.title }}</h2>
+      <p class="intro">{{ w.agents.intro }}</p>
       <dl class="agents">
-        <div><dt>Claude Code</dt><dd>Com o seu plano do Claude. É o padrão.</dd></div>
-        <div><dt>Codex</dt><dd>Com o seu plano do ChatGPT.</dd></div>
-        <div><dt>OpenCode</dt><dd>Com os provedores em que você entrou.</dd></div>
-        <div><dt>LLM local</dt><dd>Com o Ollama, o LM Studio ou outro. <a :href="withBase('/instalar#llm-local')">Como ligar</a></dd></div>
+        <div><dt>Claude Code</dt><dd>{{ w.agents.claude }}</dd></div>
+        <div><dt>Codex</dt><dd>{{ w.agents.codex }}</dd></div>
+        <div><dt>OpenCode</dt><dd>{{ w.agents.opencode }}</dd></div>
+        <div><dt>{{ w.agents.localName }}</dt><dd>{{ w.agents.local }} <a :href="withBase(w.to.local)">{{ w.agents.how }}</a></dd></div>
       </dl>
     </section>
 
     <section>
-      <h2>Um pedido, do começo ao fim</h2>
+      <h2>{{ w.turn.title }}</h2>
       <ol class="turn">
         <SayRow />
-        <li><div><h3>Ele faz</h3><p>Cada passo aparece na cápsula, no alto ou embaixo da tela.</p></div><Capsule step="Opening Pull requests" /></li>
+        <li><div><h3>{{ w.turn.act }}</h3><p>{{ w.turn.actWhat }}</p></div><Capsule step="Opening Pull requests" /></li>
         <AskRow />
-        <li><div><h3>Ele responde</h3><p>A resposta fica na tela e, se você quiser, é lida em voz alta.</p></div><img :src="done" width="420" height="114" loading="lazy" alt="Cápsula com a resposta: São 13 PRs abertas, 12 podem entrar e uma é melhor esperar"></li>
+        <li><div><h3>{{ w.turn.answers }}</h3><p>{{ w.turn.answersWhat }}</p></div><img :src="w.turn.done" width="420" :height="w.turn.doneTall" loading="lazy" :alt="w.turn.doneAlt"></li>
         <StopRow />
       </ol>
     </section>
 
     <section>
-      <h2>Do jeito do seu trabalho, com plugins</h2>
-      <p class="intro">Sete já vêm instalados, e você pode criar os seus.</p>
+      <h2>{{ w.plugins.title }}</h2>
+      <p class="intro">{{ w.plugins.intro }}</p>
       <PluginGrid />
       <div class="own">
         <div>
-          <h3>Faça o seu em Lua</h3>
-          <p>Resolveu algo com o agente? Diga “faz um plugin disso” e ele escreve. Ou escreva você: este abre qualquer projeto pelo nome.</p>
-          <p><a :href="`${repo}/blob/main/docs/plugins.md`">Guia de plugins, em inglês</a></p>
+          <h3>{{ w.plugins.own }}</h3>
+          <p>{{ w.plugins.ownWhat }}</p>
+          <p><a :href="`${repo}/blob/main/docs/plugins.md`">{{ w.plugins.guide }}</a></p>
         </div>
         <div class="code vp-doc"><slot /></div>
       </div>
@@ -54,20 +55,18 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
 
     <section class="private">
       <div>
-        <h2>Sua voz não sai do computador</h2>
-        <p class="intro">O Hex transcreve na sua máquina e o agente recebe texto. A tela não é transmitida o tempo todo, então você também gasta menos tokens.</p>
+        <h2>{{ w.data.title }}</h2>
+        <p class="intro">{{ w.data.intro }}</p>
       </div>
       <dl class="data">
-        <div><dt>Sua voz</dt><dd>Fica no computador.</dd></div>
-        <div><dt>O texto do pedido</dt><dd>Vai para o agente que você escolheu.</dd></div>
-        <div><dt>A tela</dt><dd>Vai como imagem parada, só quando o agente precisa olhar. No navegador, a extensão lê a página como texto.</dd></div>
+        <div v-for="[what, where] in w.data.rows" :key="what"><dt>{{ what }}</dt><dd>{{ where }}</dd></div>
       </dl>
     </section>
 
     <Install :repo="repo" />
 
     <footer>
-      <a :href="repo">GitHub</a><a :href="`${repo}/releases`">Versões</a><a :href="`${repo}/blob/main/LICENSE`">Licença MIT</a>
+      <a :href="repo">GitHub</a><a :href="`${repo}/releases`">{{ w.footer.releases }}</a><a :href="`${repo}/blob/main/LICENSE`">{{ w.footer.license }}</a>
     </footer>
   </div>
 </template>

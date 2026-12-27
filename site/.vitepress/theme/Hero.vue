@@ -4,6 +4,7 @@ import Capsule from './Capsule.vue'
 import Wave from './Wave.vue'
 import { withBase } from 'vitepress'
 import { saying, still, system } from './visitor'
+import { useWords, type Slide } from './words'
 import telas from '../../../docs/images/canvas-prs.webp'
 import navegador from '../../../docs/images/hero/navegador.webp'
 import raioX from '../../../docs/images/hero/navegador-raio-x.webp'
@@ -12,22 +13,23 @@ import agentes1 from '../../../docs/images/hero/agentes-1.webp'
 import agentes2 from '../../../docs/images/hero/agentes-2.webp'
 import agentes3 from '../../../docs/images/hero/agentes-3.webp'
 import agentes4 from '../../../docs/images/hero/agentes-4.webp'
-import prontos from '../../../docs/images/hero/agentes-resposta.webp'
 import anotacoes from '../../../docs/images/hero/anotacoes.webp'
 import voz from '../../../docs/images/hero/voz.webp'
 import lembretes from '../../../docs/images/hero/lembretes.webp'
-import resposta from '../../../docs/images/hero/resposta.webp'
 
 defineProps<{ repo: string }>()
 
-const slides = [
-  { name: 'Telas sob medida', screen: telas, ask: 'Pega as PRs abertas e cria uma tela para eu ver', alt: 'Tela criada pelo agente com 13 pull requests, uma recomendação para cada uma e botões de merge, esperar e fechar' },
-  { name: 'Controle do navegador', screen: navegador, xray: raioX, ask: 'Abre os dez primeiros artigos em abas novas', alt: 'Hacker News no navegador, com os artigos abertos em outras abas. Um corte na diagonal mostra o que o agente recebe da página: a lista de links, cada um com seu número' },
-  { name: 'Seus agentes, por voz', screen: agentes0, film: [agentes1, agentes2, agentes3, agentes4], ask: 'Manda o Claude corrigir o login e o Codex testar', answer: prontos, alt: 'O ttb com o Claude Code e o Codex lado a lado. O pedido falado entra nos dois terminais, cada agente faz a sua parte e os dois terminam' },
-  { name: 'Anotações na tela', screen: anotacoes, ask: 'Marca onde eu vejo as conversas anteriores', alt: 'Janela do bfazai com um retângulo amarelo desenhado em volta de Conversations' },
-  { name: 'Resposta em voz alta', screen: voz, ask: 'Resume esse artigo e me conta em voz alta', answer: resposta, alt: 'Resumo de um artigo em tela cheia, com a resposta que o bfazai lê em voz alta' },
-  { name: 'Lembretes', screen: lembretes, ask: 'Me lembra de ler esse artigo daqui a pouco', alt: 'Lembrete no canto da tela: hora de ler o artigo, com os botões Feito, Mais 10 minutos e Abrir' },
-]
+const w = useWords()
+const pictures: Record<Slide['is'], { screen: string, xray?: string, film?: string[] }> = {
+  screens: { screen: telas },
+  browser: { screen: navegador, xray: raioX },
+  agents: { screen: agentes0, film: [agentes1, agentes2, agentes3, agentes4] },
+  marks: { screen: anotacoes },
+  voice: { screen: voz },
+  reminders: { screen: lembretes },
+}
+// Changing the language makes the page anew, so these stay the same.
+const slides = w.value.slides.map(s => ({ ...s, ...pictures[s.is] }))
 
 function count(i: number) { return slides[i].ask.split(' ').length }
 
@@ -132,11 +134,11 @@ onBeforeUnmount(() => clearTimeout(timer))
 <template>
   <header class="hero">
     <div class="words">
-      <h1><span class="past">Digitar código já ficou para trás.</span> <span>Mexer no computador é o próximo.</span></h1>
-      <p class="lead">Você fala e o bfazai faz: olha a tela, clica, digita e roda comandos no seu computador. Grátis, de código aberto, para Windows, macOS e Linux.</p>
+      <h1><span class="past">{{ w.hero.past }}</span> <span>{{ w.hero.next }}</span></h1>
+      <p class="lead">{{ w.hero.lead }}</p>
       <p class="actions">
-        <a class="btn main" :href="withBase(mine ? `/instalar#${mine}` : '/instalar')">Instalar{{ mine ? ` no ${NAMES[mine]}` : '' }}</a>
-        <a class="btn" :href="repo">Ver o código</a>
+        <a class="btn main" :href="withBase(mine ? `${w.to.install}#${mine}` : w.to.install)">{{ w.hero.install }}{{ mine ? ` ${w.hero.on} ${NAMES[mine]}` : '' }}</a>
+        <a class="btn" :href="repo">{{ w.hero.code }}</a>
       </p>
     </div>
     <figure class="stage">
@@ -144,9 +146,9 @@ onBeforeUnmount(() => clearTimeout(timer))
       <figcaption>
         <Transition name="name" mode="out-in"><span :key="shown">{{ slides[shown].name }}</span></Transition>
         <span class="keys">
-          <button type="button" aria-label="Exemplo anterior" @click="move(-1)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg></button>
-          <button type="button" :aria-label="playing ? 'Pausar os exemplos' : 'Passar os exemplos'" @click="toggle"><svg viewBox="0 0 16 16" aria-hidden="true"><path :d="playing ? 'M5.5 3.5v9M10.5 3.5v9' : 'M5 3v10l8-5z'" /></svg></button>
-          <button type="button" aria-label="Próximo exemplo" @click="move(1)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg></button>
+          <button type="button" :aria-label="w.hero.back" @click="move(-1)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M10 3 5 8l5 5" /></svg></button>
+          <button type="button" :aria-label="playing ? w.hero.pause : w.hero.play" @click="toggle"><svg viewBox="0 0 16 16" aria-hidden="true"><path :d="playing ? 'M5.5 3.5v9M10.5 3.5v9' : 'M5 3v10l8-5z'" /></svg></button>
+          <button type="button" :aria-label="w.hero.forth" @click="move(1)"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5" /></svg></button>
         </span>
       </figcaption>
       <div class="screens" @touchstart.passive="touch" @touchend.passive="lift">
@@ -161,7 +163,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       </div>
       <div class="hud">
         <Transition name="answer">
-          <img v-if="answering" class="answer" :src="slides[heard].answer" width="420" height="94" alt="Cápsula com a resposta do bfazai">
+          <img v-if="answering" class="answer" :src="slides[heard].answer" width="420" height="94" :alt="w.hero.answer">
         </Transition>
         <Capsule :ask="slides[heard].ask" :heard="said" :speaking="speaking" />
       </div>

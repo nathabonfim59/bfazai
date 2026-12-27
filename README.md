@@ -1,7 +1,7 @@
 # bfazai (Blood)
 
 <p align="center">
-  <a href="https://nathabonfim59.github.io/bfazai/"><img src="site/public/og.png" width="800" alt="bfazai: control your computer by voice. Free and open source, for Windows, macOS and Linux"></a>
+  <a href="https://nathabonfim59.github.io/bfazai/"><img src="site/public/og-en.png" width="800" alt="bfazai: control your computer by voice. Free and open source, for Windows, macOS and Linux"></a>
 </p>
 
 <h3 align="center"><a href="https://nathabonfim59.github.io/bfazai/">See it at work: nathabonfim59.github.io/bfazai</a></h3>
@@ -25,8 +25,8 @@ all in this repository.
 
 ## Install it
 
-**[nathabonfim59.github.io/bfazai](https://nathabonfim59.github.io/bfazai/instalar)** has the steps for each system, in
-Portuguese. In short:
+**[nathabonfim59.github.io/bfazai/en](https://nathabonfim59.github.io/bfazai/en/install)** has the steps for each system, also
+[in Portuguese](https://nathabonfim59.github.io/bfazai/instalar). In short:
 
 1. Log in to one [agent](#agents): Claude Code, Codex or OpenCode.
 2. Install [Hex](https://github.com/anomalyco/hex/releases/latest) and leave it running, to talk. Without it you can type.
