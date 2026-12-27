@@ -14,8 +14,8 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
 <template>
   <div class="ld">
     <header class="hero">
+      <h1><span>Digitar código já ficou para trás.</span> <span>Mexer no computador é o próximo.</span></h1>
       <div class="hero-text">
-        <h1>Digitar código já ficou para trás. Mexer no computador é o próximo.</h1>
         <p class="lead">Você fala e o bfazai faz: olha a tela, clica, digita e roda comandos no seu computador. Grátis, de código aberto, para Windows, macOS e Linux.</p>
         <p class="actions">
           <a class="btn main" :href="withBase('/instalar')">Instalar</a>
@@ -96,21 +96,23 @@ const repo = 'https://github.com/nathabonfim59/bfazai'
 <style scoped>
 .ld { max-width: 1120px; margin: 0 auto; padding: 0 24px; color: var(--vp-c-text-1); line-height: 1.6; }
 img { height: auto; max-width: 100%; }
-h1 { font-size: clamp(2.1rem, 5vw, 3.7rem); line-height: 1.08; letter-spacing: -.03em; font-weight: 700; max-width: 17ch; text-wrap: balance; }
+h1 { font-size: clamp(2.1rem, 5.5vw, 4rem); line-height: 1.08; letter-spacing: -.035em; font-weight: 700; text-wrap: balance; }
+h1 span { display: block; }
 h2 { font-size: clamp(1.6rem, 3vw, 2.2rem); line-height: 1.15; letter-spacing: -.02em; font-weight: 680; text-wrap: balance; }
 h3 { font-size: 1.15rem; font-weight: 640; }
 p { max-width: 62ch; }
 section { padding: 72px 0 0; }
 section p a, .data a { color: var(--vp-c-brand-1); font-weight: 550; text-underline-offset: 4px; text-decoration: underline; }
-.lead { margin-top: 22px; font-size: 1.2rem; color: var(--vp-c-text-2); max-width: 54ch; }
+.lead { font-size: 1.2rem; color: var(--vp-c-text-2); max-width: 54ch; }
 .intro { margin: 14px 0 26px; color: var(--vp-c-text-2); font-size: 1.05rem; }
-.hero { padding-top: 72px; }
+.hero { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2.1fr); gap: 34px 48px; align-items: start; padding-top: 38px; }
+.hero h1 { grid-column: 1 / -1; }
 .actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 30px; }
 .btn { padding: 11px 22px; border-radius: 10px; font-weight: 620; background: #23262d; color: #fff; transition: background .15s; }
 .btn:hover { background: #2f333c; }
 .btn.main { background: #d8122a; }
 .btn.main:hover { background: #b90e22; }
-.stage { position: relative; margin: 52px 0 0; }
+.stage { position: relative; margin: 0; }
 .screen { width: 100%; border-radius: 14px; border: 1px solid #2a2d34; display: block; }
 .cap { position: absolute; left: 50%; bottom: -20px; transform: translateX(-50%); width: min(460px, 88%); filter: drop-shadow(0 10px 28px #000c); }
 .turn { list-style: none; margin: 30px 0 0; padding: 0; }
@@ -132,7 +134,8 @@ footer { display: flex; flex-wrap: wrap; gap: 24px; margin-top: 72px; padding: 2
 footer a:hover { color: var(--vp-c-text-1); }
 a:focus-visible { outline: 2px solid #ff8a97; outline-offset: 3px; border-radius: 6px; }
 @media (max-width: 860px) {
-  .hero { padding-top: 40px; }
+  .hero { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-top: 40px; }
+  .stage { margin-top: 16px; }
   section { padding-top: 56px; }
   .turn li, .split, .plug { grid-template-columns: minmax(0, 1fr); gap: 18px; }
   .data > div, .os a { grid-template-columns: 1fr; gap: 4px; }
