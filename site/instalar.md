@@ -20,6 +20,16 @@ Basta um. O bfazai usa o login que já existe no seu computador.
 | [Codex](https://github.com/openai/codex) | `codex login`, com o seu plano do ChatGPT |
 | [OpenCode](https://opencode.ai) | `opencode auth login`. Precisa também do `curl` |
 
+### LLM local
+
+Dá para usar um modelo que roda na sua própria máquina, pelo OpenCode:
+
+1. Rode o modelo no Ollama ou em outro programa de LLM local. Escolha um que enxergue imagem, porque o agente precisa olhar a tela.
+2. [Conecte esse programa ao OpenCode](https://opencode.ai/docs/providers/).
+3. No bfazai, abra `bfazai window settings`, escolha **OpenCode** em **Agent** e o seu modelo local na lista de **Model**.
+
+`bfazai models opencode` mostra a mesma lista no terminal. Se você já usa um modelo local no Claude Code ou no Codex, escolha esse agente e faça o mesmo. Modelos locais que controlam bem o computador pedem uma máquina forte.
+
 ## 2. Instale o Hex, para falar
 
 O [Hex](https://github.com/anomalyco/hex/releases/latest) transcreve a sua voz no próprio computador. Instale, abra e deixe rodando. Na primeira vez ele baixa um modelo de voz. O idioma do ditado se escolhe no Hex.
@@ -75,7 +85,7 @@ Mod+Alt+Space hotkey-overlay-title="bfazai: talk" { spawn "bfazai" "ctl" "talk";
 Mod+Alt+Return hotkey-overlay-title="bfazai: type" { spawn "bfazai" "ctl" "type"; }
 ```
 
-Usa sway, quer outras teclas ou não funcionou? Veja [Atalhos](./atalhos).
+Usa sway, quer outras teclas ou não funcionou? Veja [Atalhos](./atalhos#linux).
 
 **Quer respostas faladas?** No Linux é preciso [instalar uma voz](./voz).
 
@@ -92,7 +102,7 @@ Precisa do macOS 15 ou mais novo.
 
 O macOS pede essas permissões de novo a cada versão nova do bfazai.
 
-Os atalhos já vêm prontos: Control+Option+Shift+V para falar e Control+Option+Shift+Espaço para digitar. Para usar os comandos desta documentação no Terminal, crie um apelido:
+Os atalhos já vêm prontos: Control+Option+Shift+V para falar e Control+Option+Shift+Espaço para digitar. [Veja como trocar](./atalhos#macos). Para usar os comandos desta documentação no Terminal, crie um apelido:
 
 ```sh
 alias bfazai=/Applications/bfazai.app/Contents/MacOS/bfazai
@@ -104,7 +114,7 @@ alias bfazai=/Applications/bfazai.app/Contents/MacOS/bfazai
 2. Extraia em uma pasta que vá ficar, por exemplo `C:\bfazai`. Não há instalador.
 3. Abra o `bfazaiw.exe`. Se o SmartScreen avisar, escolha **Mais informações › Executar assim mesmo**.
 
-Os atalhos já vêm prontos: Ctrl+Alt+Shift+V para falar e Ctrl+Alt+Shift+Espaço para digitar. No terminal, use o `bfazai.exe` dessa mesma pasta.
+Os atalhos já vêm prontos: Ctrl+Alt+Shift+V para falar e Ctrl+Alt+Shift+Espaço para digitar. [Veja como trocar](./atalhos#windows). No terminal, use o `bfazai.exe` dessa mesma pasta.
 
 ## 4. Abra e confira {#_4-abra-e-confira}
 
