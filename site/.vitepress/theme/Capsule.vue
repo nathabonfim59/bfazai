@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import '@fontsource-variable/noto-sans'
+import { useWords } from './words'
 
 /** The capsule while it listens, or does `step`, drawn live with the numbers of `hud/view.blood` and `hud/theme.blood`. */
 const props = withDefaults(defineProps<{ ask?: string, heard?: number, speaking?: boolean, step?: string }>(), { ask: '', heard: 0, step: '' })
 
+const w = useWords()
 const words = computed(() => props.ask.split(' '))
 // The newest words may still change, so they are muted until the request ends.
 const sure = computed(() => props.speaking ? Math.max(0, props.heard - 3) : props.heard)
@@ -129,10 +131,10 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="size">
-    <div class="capsule" :class="{ works: step }" role="img" :aria-label="step ? `Cápsula do bfazai mostrando o passo “${step}”` : `Cápsula do bfazai ouvindo: “${ask}”`">
+    <div class="capsule" :class="{ works: step }" role="img" :aria-label="step ? `${w.capsule.step} “${step}”` : `${w.capsule.ask} “${ask}”`">
       <canvas ref="el" />
       <span v-if="step" class="step">{{ step }}<small>Step 1</small></span>
-      <span v-else class="words"><span v-for="(w, i) in words.slice(0, heard)" :key="ask + i" :class="{ sure: i < sure }">{{ w }}{{ ' ' }}</span></span>
+      <span v-else class="words"><span v-for="(word, i) in words.slice(0, heard)" :key="ask + i" :class="{ sure: i < sure }">{{ word }}{{ ' ' }}</span></span>
       <svg viewBox="0 0 16 16"><path d="m4 4 8 8M12 4l-8 8" /></svg>
     </div>
   </div>

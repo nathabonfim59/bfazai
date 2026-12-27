@@ -2,8 +2,10 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import Capsule from './Capsule.vue'
 import { saying, still } from './visitor'
+import { useWords } from './words'
 
-const ask = 'Pega as PRs abertas e cria uma tela para eu ver'
+const w = useWords()
+const ask = w.value.turn.ask
 const words = ask.split(' ')
 const said = ref(words.length)
 const speaking = ref(false)
@@ -35,7 +37,7 @@ onBeforeUnmount(() => { clearTimeout(timer); seen?.disconnect() })
 
 <template>
   <li ref="el">
-    <div><h3>Você fala</h3><p>Aperte o atalho e peça do seu jeito. O texto aparece enquanto você fala.</p></div>
+    <div><h3>{{ w.turn.say }}</h3><p>{{ w.turn.sayWhat }}</p></div>
     <Capsule :ask="ask" :heard="said" :speaking="speaking" />
   </li>
 </template>
