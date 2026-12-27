@@ -1,5 +1,12 @@
 # bfazai (Blood)
 
+<p align="center">
+  <a href="https://nathabonfim59.github.io/bfazai/"><img src="site/public/og.png" width="800" alt="bfazai: control your computer by voice. Free and open source, for Windows, macOS and Linux"></a>
+</p>
+
+<h3 align="center"><a href="https://nathabonfim59.github.io/bfazai/">See it at work: nathabonfim59.github.io/bfazai</a></h3>
+<p align="center">What it does and how to install it, in Portuguese</p>
+
 > [!WARNING]
 > **Very much experimental.** This is just an experiment. It was made for Linux; Windows and macOS have only
 > been tried on test machines ([what was](docs/parity.md)). It
