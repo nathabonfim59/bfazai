@@ -36,11 +36,16 @@ bfazai's browser extension as a plugin. Turn it off and the agent no longer has 
 |---|---|
 | “what are my agents doing” / “o que meus agentes estão fazendo” | each agent, its folder, and what it asks |
 | “which agents need me” / “quais agentes precisam de mim” | only those that wait for you |
+| “go to the agent that needs me” / “mostra o agente que precisa de mim” | brings the one that has waited longest to the front in ttb |
 | “follow my agents” / “acompanhar meus agentes” | a panel that stays up to date, and a line in the capsule when one starts to wait for you |
 | “stop following my agents” / “parar de acompanhar os agentes” | closes the panel |
 | “list my workspaces” / “liste meus workspaces” | the workspaces with their number of tabs |
 
-For the rest, ask in your own words: *“Have Codex fix the login redirect in its own worktree”*, *“Tell the agent in the api folder yes”*. The agent can read panes and wait for them. Typing, pressing keys, running a line, opening a pane and starting an agent ask you every time, with the pane and the exact text. It can't stop ttb's server or close anything.
+For the rest, ask in your own words: *“Have Codex fix the login redirect in its own worktree”*, *“Tell the agent in the api folder yes”*. The agent can read panes and wait for them. Typing, pressing keys, running a line, opening a pane and starting an agent ask you every time, with the pane and the exact text. Closing panes or tabs asks every time too, and says what is in them. It can't stop ttb's server or remove a workspace or worktree.
+
+With ttb 0.3.2 or newer it also arranges: *“Put the api tabs in a blue group”*, *“Move this pane into its own tab”*, *“Bring back the tab I closed”*. It makes, colors, moves, folds and removes groups, renames, moves and reopens tabs, and moves, swaps and resizes panes. This follows your approval setting. Bringing a tab to the front never asks.
+
+It works on the other machines that ttb knows as well: *“What are my agents on devbox doing?”* It asks once for each machine, also in yolo mode, and that holds until bfazai starts again. From then on it can read the terminals there, and what it asks names the machine. Starting an agent in a worktree works on this machine only. Plugins don't get the address of your SSH agent (`SSH_AUTH_SOCK`): a machine whose key is only there needs `IdentityAgent` in `~/.ssh/config`.
 
 ### Gallery
 
