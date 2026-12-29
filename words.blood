@@ -699,6 +699,14 @@ Cancelling a reminder|Cancelando um lembrete
 Checking your agents in ttb|Verificando os seus agentes no ttb
 Listing ttb workspaces|Listando os espaços do ttb
 Listing ttb panes|Listando os painéis do ttb
+Listing closed ttb tabs|Listando as abas fechadas do ttb
+Going to a tab in ttb|Indo para uma aba no ttb
+Arranging tabs in ttb|Organizando as abas no ttb
+Arranging groups in ttb|Organizando os grupos no ttb
+Arranging panes in ttb|Organizando os painéis no ttb
+Closing terminals in ttb|Fechando terminais no ttb
+Listing the machines of ttb|Listando as máquinas do ttb
+Using another machine in ttb|Usando outra máquina no ttb
 Listing worktrees|Listando os worktrees
 Reading ttb pane {}|Lendo o painel {} do ttb
 Waiting for ttb pane {}|Esperando o painel {} do ttb
