@@ -56,23 +56,23 @@ Em processador ARM, troque o nome do arquivo pelo da [tabela](#todos-os-arquivos
 ::: code-group
 
 ```sh [Arch]
-curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-1-x86_64.pkg.tar.zst
-sudo pacman -U ./bfazai-0.6.1-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./bfazai-0.7.0-1-x86_64.pkg.tar.zst
 ```
 
 ```sh [Debian e Ubuntu]
-curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai_0.6.1-1_amd64.deb
-sudo apt install ./bfazai_0.6.1-1_amd64.deb
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai_0.7.0-1_amd64.deb
+sudo apt install ./bfazai_0.7.0-1_amd64.deb
 ```
 
 ```sh [Fedora]
-sudo dnf install https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-1.x86_64.rpm
+sudo dnf install https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-1.x86_64.rpm
 ```
 
 ```sh [Outras]
-curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-linux-x86_64.tar.zst
-tar --zstd -xf bfazai-0.6.1-linux-x86_64.tar.zst
-sudo cp -r bfazai-0.6.1-linux-x86_64/usr/. /usr/
+curl -fLO https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-linux-x86_64.tar.zst
+tar --zstd -xf bfazai-0.7.0-linux-x86_64.tar.zst
+sudo cp -r bfazai-0.7.0-linux-x86_64/usr/. /usr/
 ```
 
 :::
@@ -102,7 +102,7 @@ Agora [abra e confira](#_4-abra-e-confira).
 
 Precisa do macOS 15 ou mais novo.
 
-1. Baixe o zip para [Apple silicon](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-macos-arm64.zip) ou para [Intel](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-macos-x86_64.zip) e abra.
+1. Baixe o zip para [Apple silicon](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-macos-arm64.zip) ou para [Intel](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-macos-x86_64.zip) e abra.
 2. Arraste o `bfazai.app` para **Aplicativos** e abra o app. O macOS vai bloquear, porque o app não é registrado na Apple.
 3. Vá em **Ajustes do Sistema › Privacidade e Segurança** e escolha **Abrir Mesmo Assim**.
 4. Na mesma tela, ligue o bfazai em **Acessibilidade**, **Monitoramento de Entrada** e **Gravação de Tela e Áudio do Sistema**. Depois feche e abra o app.
@@ -117,7 +117,7 @@ alias bfazai=/Applications/bfazai.app/Contents/MacOS/bfazai
 
 ### Windows
 
-1. Baixe o instalador para [x64](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-windows-x86_64-setup.exe) ou para [ARM](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-windows-arm64-setup.exe) e abra.
+1. Baixe o instalador para [x64](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-windows-x86_64-setup.exe) ou para [ARM](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-windows-arm64-setup.exe) e abra.
 2. Se o SmartScreen avisar, escolha **Mais informações › Executar assim mesmo**.
 3. Siga até o fim. Ele instala só para você e não pede administrador.
 
@@ -157,11 +157,11 @@ O comando mostra uma pasta. Abra `chrome://extensions`, ligue o **Modo do desenv
 
 | Sistema | x64 | ARM |
 |---|---|---|
-| Arch | [.pkg.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-1-x86_64.pkg.tar.zst) | [.pkg.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-1-aarch64.pkg.tar.zst) |
-| Debian e Ubuntu | [.deb](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai_0.6.1-1_amd64.deb) | [.deb](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai_0.6.1-1_arm64.deb) |
-| Fedora | [.rpm](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-1.x86_64.rpm) | [.rpm](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-1.aarch64.rpm) |
-| Outros Linux | [.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-linux-x86_64.tar.zst) | [.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-linux-arm64.tar.zst) |
-| macOS | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-macos-x86_64.zip) | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-macos-arm64.zip) |
-| Windows | [.exe](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-windows-x86_64-setup.exe), [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-windows-x86_64.zip) | [.exe](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-windows-arm64-setup.exe), [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/bfazai-0.6.1-windows-arm64.zip) |
+| Arch | [.pkg.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-1-x86_64.pkg.tar.zst) | [.pkg.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-1-aarch64.pkg.tar.zst) |
+| Debian e Ubuntu | [.deb](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai_0.7.0-1_amd64.deb) | [.deb](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai_0.7.0-1_arm64.deb) |
+| Fedora | [.rpm](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-1.x86_64.rpm) | [.rpm](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-1.aarch64.rpm) |
+| Outros Linux | [.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-linux-x86_64.tar.zst) | [.tar.zst](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-linux-arm64.tar.zst) |
+| macOS | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-macos-x86_64.zip) | [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-macos-arm64.zip) |
+| Windows | [.exe](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-windows-x86_64-setup.exe), [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-windows-x86_64.zip) | [.exe](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-windows-arm64-setup.exe), [.zip](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/bfazai-0.7.0-windows-arm64.zip) |
 
-Para conferir o que baixou, use o [SHA256SUMS](https://github.com/nathabonfim59/bfazai/releases/download/v0.6.1/SHA256SUMS). Versões novas saem na [página de releases](https://github.com/nathabonfim59/bfazai/releases).
+Para conferir o que baixou, use o [SHA256SUMS](https://github.com/nathabonfim59/bfazai/releases/download/v0.7.0/SHA256SUMS). Versões novas saem na [página de releases](https://github.com/nathabonfim59/bfazai/releases).
